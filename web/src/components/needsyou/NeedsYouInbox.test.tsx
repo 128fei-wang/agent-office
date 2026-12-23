@@ -1290,3 +1290,125 @@ describe('NeedsYouInbox unified items mode', () => {
     expect(screen.queryByTestId('needs-you-filter-empty')).not.toBeInTheDocument();
   });
 });
+
+describe('NeedsYouInbox unified keyboard navigation', () => {
+  const makeThreeItems = (): NeedsYouItem[] => [
+    makeNeedsYouItem({ id: 'perm-1', kind: 'permission', title: '主会话权限审批' }),
+    makeNeedsYouItem({ id: 'gate-1', kind: 'gate', title: 'Worker 提问' }),
+    makeNeedsYouItem({ id: 'fail-1', kind: 'dispatch_failed', title: 'Worker 失败' })
+  ];
+
+  it('moves focus across visible item actions with j/k, arrows, Home and End', () => {
+    renderInbox(makeTranscript(), { items: makeThreeItems() });
+    const body = screen.getByTestId('needs-you-body');
+    const first = screen.getByTestId('needs-you-item-action-perm-1');
+    const second = screen.getByTestId('needs-you-item-action-gate-1');
+    const third = screen.getByTestId('needs-you-item-action-fail-1');
+
+    expect(fireEvent.keyDown(body, { key: 'j' })).toBe(false);
+    expect(document.activeElement).toBe(first);
+    fireEvent.keyDown(body, { key: 'j' });
+    expect(document.activeElement).toBe(second);
+    fireEvent.keyDown(body, { key: 'j' });
+    expect(document.activeElement).toBe(third);
+    fireEvent.keyDown(body, { key: 'j' });
+    expect(document.activeElement).toBe(third);
+
+    fireEvent.keyDown(body, { key: 'k' });
+    expect(document.activeElement).toBe(second);
+    fireEvent.keyDown(body, { key: 'k' });
+    expect(document.activeElement).toBe(first);
+    fireEvent.keyDown(body, { key: 'k' });
+    expect(document.activeElement).toBe(first);
+
+    fireEvent.keyDown(body, { key: 'End' });
+    expect(document.activeElement).toBe(third);
+    fireEvent.keyDown(body, { key: 'Home' });
+    expect(document.activeElement).toBe(first);
+
+    fireEvent.keyDown(body, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(second);
+    fireEvent.keyDown(body, { key: 'ArrowUp' });
+    expect(document.activeElement).toBe(first);
+
+    fireEvent.keyDown(body, { key: 'J' });
+    expect(document.activeElement).toBe(second);
+    fireEvent.keyDown(body, { key: 'K' });
+    expect(document.activeElement).toBe(first);
+  });
+
+  it('also works when focus starts on the modal close button (outside the body)', () => {
+    renderInbox(makeTranscript(), { items: makeThreeItems() });
+    const close = screen.getByTestId('needsyou-close');
+    const first = screen.getByTestId('needs-you-item-action-perm-1');
+    close.focus();
+    expect(document.activeElement).toBe(close);
+
+    fireEvent.keyDown(close, { key: 'j' });
+    expect(document.activeElement).toBe(first);
+    fireEvent.keyDown(first, { key: 'j' });
+    expect(document.activeElement).toBe(screen.getByTestId('needs-you-item-action-gate-1'));
+  });
+
+  it('enters at the last item with k/ArrowUp and the first item with j/ArrowDown', () => {
+    renderInbox(makeTranscript(), { items: makeThreeItems() });
+    const body = screen.getByTestId('needs-you-body');
+    const first = screen.getByTestId('needs-you-item-action-perm-1');
+    const third = screen.getByTestId('needs-you-item-action-fail-1');
+
+    fireEvent.keyDown(body, { key: 'k' });
+    expect(document.activeElement).toBe(third);
+
+    (document.activeElement as HTMLElement).blur();
+    fireEvent.keyDown(body, { key: 'ArrowUp' });
+    expect(document.activeElement).toBe(third);
+
+    (document.activeElement as HTMLElement).blur();
+    fireEvent.keyDown(body, { key: 'j' });
+    expect(document.activeElement).toBe(first);
+
+    (document.activeElement as HTMLElement).blur();
+    fireEvent.keyDown(body, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(first);
+  });
+
+  it('navigates only the items visible under the active kind filter', () => {
+    renderInbox(makeTranscript(), { items: makeThreeItems() });
+
+    fireEvent.click(screen.getByTestId('needs-you-kind-chip-gate'));
+    const body = screen.getByTestId('needs-you-body');
+    fireEvent.keyDown(body, { key: 'j' });
+    expect(document.activeElement).toBe(screen.getByTestId('needs-you-item-action-gate-1'));
+    fireEvent.keyDown(body, { key: 'End' });
+    expect(document.activeElement).toBe(screen.getByTestId('needs-you-item-action-gate-1'));
+  });
+
+  it('leaves focus untouched when typing in an editable target', () => {
+    renderInbox(makeTranscript(), { items: makeThreeItems() });
+    const body = screen.getByTestId('needs-you-body');
+    const input = document.createElement('input');
+    body.appendChild(input);
+    input.focus();
+    expect(document.activeElement).toBe(input);
+
+    fireEvent.keyDown(input, { key: 'j' });
+    expect(document.activeElement).toBe(input);
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(input);
+    fireEvent.keyDown(input, { key: 'End' });
+    expect(document.activeElement).toBe(input);
+  });
+
+  it('ignores navigation keys while modifier keys are held', () => {
+    renderInbox(makeTranscript(), { items: makeThreeItems() });
+    const body = screen.getByTestId('needs-you-body');
+    const first = screen.getByTestId('needs-you-item-action-perm-1');
+    first.focus();
+
+    fireEvent.keyDown(body, { key: 'j', ctrlKey: true });
+    fireEvent.keyDown(body, { key: 'j', metaKey: true });
+    fireEvent.keyDown(body, { key: 'j', altKey: true });
+    fireEvent.keyDown(body, { key: 'End', ctrlKey: true });
+    expect(document.activeElement).toBe(first);
+  });
+});

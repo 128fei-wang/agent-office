@@ -53,6 +53,7 @@ import { StatusBar } from './components/shell/StatusBar';
 import { useThemeController } from './components/shell/useThemeController';
 import { WorkspaceSidebar } from './components/sidebar/WorkspaceSidebar';
 import { useWorkspaceStore } from './store/workspaceStore';
+import { formatDocumentTitle } from './utils/documentTitle';
 import { RunUpdateStream, type RunStreamStatus } from './utils/eventStream';
 import { errorMessage } from './utils/format';
 import {
@@ -583,6 +584,14 @@ export default function App() {
     [needsYouData, needsYouError]
   );
   const needsYouCount = unifiedNeedsYou ? unifiedNeedsYou.counts.total : countAttention(attention);
+
+  useEffect(() => {
+    document.title = formatDocumentTitle({
+      pendingNeedsYou: needsYouCount,
+      running: selectedRun?.status === 'running'
+    });
+  }, [needsYouCount, selectedRun]);
+
   const notificationBackgrounded = notificationVisibility === 'hidden' || !windowFocused;
   const modalOpen =
     removeRunOpen ||
@@ -1470,6 +1479,18 @@ export default function App() {
     }
   ];
 
+  const workspaceView: WorkspaceView = worktreesOpen
+    ? 'worktrees'
+    : botsOpen
+      ? 'bots'
+      : timelineOpen
+        ? 'timeline'
+        : workflowsOpen
+          ? 'workflows'
+          : ecosystemOpen
+            ? 'ecosystem'
+            : 'main';
+
   const commandActions: CommandAction[] = [
     ...buildNavigationCommands({
       onSelectView: (view) => {
@@ -1492,7 +1513,8 @@ export default function App() {
         setCommandPaletteOpen(false);
         setShortcutsHelpOpen(true);
       },
-      themePreference
+      themePreference,
+      activeView: workspaceView
     }),
     ...buildSessionCommands(mainSessions, {
       selectedSessionId,
@@ -1630,18 +1652,6 @@ export default function App() {
     setEcosystemOpen(false);
     setSidebarOpen(false);
   }
-
-  const workspaceView: WorkspaceView = worktreesOpen
-    ? 'worktrees'
-    : botsOpen
-      ? 'bots'
-      : timelineOpen
-        ? 'timeline'
-        : workflowsOpen
-          ? 'workflows'
-          : ecosystemOpen
-            ? 'ecosystem'
-            : 'main';
 
   function selectWorkspaceView(view: WorkspaceView) {
     saveViewPreference(view);

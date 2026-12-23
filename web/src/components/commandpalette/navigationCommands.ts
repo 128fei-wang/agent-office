@@ -1,13 +1,14 @@
 import type { CommandAction } from './CommandPalette';
 
+export type NavigationView = 'main' | 'worktrees' | 'bots' | 'timeline' | 'workflows' | 'ecosystem';
+
 export interface NavigationHandlers {
-  onSelectView: (
-    view: 'main' | 'worktrees' | 'bots' | 'timeline' | 'workflows' | 'ecosystem'
-  ) => void;
+  onSelectView: (view: NavigationView) => void;
   onOpenExternalAgents: () => void;
   onOpenRemoteHosts: () => void;
   onCycleTheme: () => void;
   themePreference?: string;
+  activeView?: NavigationView;
   onOpenShortcutsHelp?: () => void;
 }
 
@@ -23,12 +24,16 @@ export function themeCommandLabel(themePreference?: string): string {
 }
 
 export function buildNavigationCommands(handlers: NavigationHandlers): CommandAction[] {
+  const currentHint = (view: NavigationView) =>
+    handlers.activeView === view ? { hint: '当前' } : {};
+
   const commands: CommandAction[] = [
     {
       id: 'view-main',
       label: '主会话',
       keywords: ['main', 'session', 'chat', '主会话', '工作台', 'home'],
       group: '导航',
+      ...currentHint('main'),
       run: () => handlers.onSelectView('main')
     },
     {
@@ -36,6 +41,7 @@ export function buildNavigationCommands(handlers: NavigationHandlers): CommandAc
       label: '工作树',
       keywords: ['worktree', 'worktrees', 'diff', 'race', 'pr', '工作树', '竞速', '改动'],
       group: '导航',
+      ...currentHint('worktrees'),
       run: () => handlers.onSelectView('worktrees')
     },
     {
@@ -43,6 +49,7 @@ export function buildNavigationCommands(handlers: NavigationHandlers): CommandAc
       label: 'AI 同事',
       keywords: ['bot', 'bots', 'colleague', 'colleagues', 'ai', '同事', '智能体'],
       group: '导航',
+      ...currentHint('bots'),
       run: () => handlers.onSelectView('bots')
     },
     {
@@ -50,6 +57,7 @@ export function buildNavigationCommands(handlers: NavigationHandlers): CommandAc
       label: '协作时间线',
       keywords: ['timeline', 'trace', 'replay', '时间线', '回放', '追踪'],
       group: '导航',
+      ...currentHint('timeline'),
       run: () => handlers.onSelectView('timeline')
     },
     {
@@ -57,6 +65,7 @@ export function buildNavigationCommands(handlers: NavigationHandlers): CommandAc
       label: '流程与自动化',
       keywords: ['workflow', 'workflows', 'automation', 'automations', '流程', '工作流', '自动化'],
       group: '导航',
+      ...currentHint('workflows'),
       run: () => handlers.onSelectView('workflows')
     },
     {
@@ -64,6 +73,7 @@ export function buildNavigationCommands(handlers: NavigationHandlers): CommandAc
       label: '生态中心',
       keywords: ['ecosystem', 'mcp', 'plugin', 'plugins', 'radar', '生态', '插件', '雷达'],
       group: '导航',
+      ...currentHint('ecosystem'),
       run: () => handlers.onSelectView('ecosystem')
     },
     {

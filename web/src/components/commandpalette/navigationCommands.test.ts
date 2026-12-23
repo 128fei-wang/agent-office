@@ -132,6 +132,79 @@ describe('buildNavigationCommands', () => {
     expect(actions.map((action) => action.id)).not.toContain('shortcuts-help');
   });
 
+  it('activeView 命中的视图命令带「当前」hint，其余命令无 hint', () => {
+    const viewIds = [
+      'view-main',
+      'view-worktrees',
+      'view-bots',
+      'view-timeline',
+      'view-workflows',
+      'view-ecosystem'
+    ];
+    const actions = buildNavigationCommands({ ...makeHandlers(), activeView: 'worktrees' });
+    const byId = new Map(actions.map((action) => [action.id, action]));
+
+    expect(byId.get('view-worktrees')?.hint).toBe('当前');
+    for (const id of viewIds) {
+      if (id === 'view-worktrees') continue;
+      expect(byId.get(id)?.hint).toBeUndefined();
+    }
+    for (const id of ['open-external-agents', 'open-remote-hosts', 'cycle-theme']) {
+      expect(byId.get(id)?.hint).toBeUndefined();
+    }
+  });
+
+  it('activeView 为 main 时 view-main 带「当前」hint', () => {
+    const actions = buildNavigationCommands({ ...makeHandlers(), activeView: 'main' });
+    const byId = new Map(actions.map((action) => [action.id, action]));
+
+    expect(byId.get('view-main')?.hint).toBe('当前');
+    for (const id of [
+      'view-worktrees',
+      'view-bots',
+      'view-timeline',
+      'view-workflows',
+      'view-ecosystem'
+    ]) {
+      expect(byId.get(id)?.hint).toBeUndefined();
+    }
+  });
+
+  it('不传 activeView 时所有视图命令无 hint，外部与主题命令不受影响', () => {
+    const actions = buildNavigationCommands({
+      ...makeHandlers('dark'),
+      onOpenShortcutsHelp: vi.fn()
+    });
+    const byId = new Map(actions.map((action) => [action.id, action]));
+
+    for (const id of [
+      'view-main',
+      'view-worktrees',
+      'view-bots',
+      'view-timeline',
+      'view-workflows',
+      'view-ecosystem',
+      'open-external-agents',
+      'open-remote-hosts',
+      'cycle-theme',
+      'shortcuts-help'
+    ]) {
+      expect(byId.get(id)?.hint).toBeUndefined();
+    }
+    expect(byId.get('cycle-theme')?.label).toContain('深色');
+  });
+
+  it('主题命令 hint 与 activeView 无关且保持原样', () => {
+    const actions = buildNavigationCommands({ ...makeHandlers('light'), activeView: 'ecosystem' });
+    const byId = new Map(actions.map((action) => [action.id, action]));
+
+    expect(byId.get('view-ecosystem')?.hint).toBe('当前');
+    expect(byId.get('cycle-theme')?.hint).toBeUndefined();
+    expect(byId.get('cycle-theme')?.label).toContain('浅色');
+    expect(byId.get('open-external-agents')?.hint).toBeUndefined();
+    expect(byId.get('open-remote-hosts')?.hint).toBeUndefined();
+  });
+
   it('切换主题文案反映当前主题偏好', () => {
     expect(themeCommandLabel('light')).toContain('浅色');
     expect(themeCommandLabel('dark')).toContain('深色');
