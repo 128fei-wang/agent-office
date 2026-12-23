@@ -1,0 +1,9 @@
+# v2.1.0 工作台作业证据（2026-12-23）
+
+- 工作台：本机 Agent Office 2.0.1 基线 → 打磨 v2.1.0（Orca 式顺手：键盘导航 + 快捷键帮助 + 记住上次视图）→ 同步部署 2.1.0；开发主会话 `ags-6aca9e97759b`；任务单 `docs/workbench/tasks/v2.1/`；分支 `feature/v2.1-orca-polish`（从 `dev` `b80980d` 切出），主线程复测后 `accept`（`mergedToBase=true`）。
+- 任务（Claude Code Worker）：T210-1（`web/src/utils/viewPreference.ts`、`components/shell/shortcuts.ts`、`ShortcutsHelpModal.tsx` + `shortcutsHelp.css`、`App.tsx` 全局键盘/视图持久化、`WorkspaceNav.tsx` 提示、`navigationCommands.ts` 快捷键命令，12 文件 +838 -14）：`disp-f092421f19ad` → `cr-a953a1add0` → `1a9a178`。
+- E2E 适配（主线程，新行为导致旧断言变化）：`real-bridge-worktrees.mjs` 导航 tooltip 断言允许 `（g 然后 w）` 后缀（`70838e4`）、刷新后若「记住上次视图」已恢复工作树遮罩则不再点击被遮住的导航（`7c5ebed`）；其余 20 套真实 E2E 全部通过。
+- 独立复验（提交 `7c5ebed` 干净 worktree）：`python3 -m unittest discover -s tests` 1152 项 OK（465.9s）；`bash scripts/check-web.sh` 全绿（128 测试文件 / 1451 项 Vitest、mock E2E + 20 套真实 bridge E2E）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
+- 发布门禁：`ROUNDS=3 CHROME_BIN=... bash scripts/release-gate.sh` → `RELEASE GATE: PASS (2.1.0)` 3/3 轮（约 35 分钟；S1 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1152 项 OK 459.211s；S2 隔离 bridge 3/3 页面 1.4s；S5 安装副本 3/3 页面 1.1s；S6 三轮 1152 项 OK 454.133s / 453.495s / 457.192s + 45/45 浏览器自检页 32.3s / 29.6s / 89.0s；S7 无密钥样式字符串；S8 health version=2.1.0 bootId=aac05c1d；S9 通过）。
+- 部署（2026-12-23）：`scripts/sync-local.sh "$HOME/Applications/AgentOffice.app/Contents/Resources/app"` 同步 2.1.0；重启 bridge（pid 54030）/ serve（pid 54033）；`/health` `version=2.1.0 bootId=cdde7bb22dddab03`，根页面 200。真实入口验证（无头浏览器 `wt/func/verify_210.cjs`）：页面 v2.1.0；`g` 然后 `w` → 工作树看板打开且导航 active；`g` 然后 `b` → AI 同事视图；此时刷新 → 仍恢复 AI 同事（localStorage `agent-office.workspace.view.v1=bots`）；按 `?` → 「键盘快捷键」弹层（导航/全局/输入三组 keycap，Esc 关闭）；`g` 然后 `m` → 主会话且 stored=main；全程零控制台/页面错误（截图 `wt/func/out/v210-shortcuts-help.png`）。
+- 发布证据：`docs/ACCEPTANCE.md` §2.1.0、`docs/GLOBAL_CHECK.md` §2.1.0；机器可读摘要 `workers.json`（脱敏）。

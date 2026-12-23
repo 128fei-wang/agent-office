@@ -417,7 +417,7 @@ bash scripts/deep-check.sh
 - 新增（2.1.0，Orca 式顺手打磨）：键盘导航 `g` 序列（m/w/b/t/f/e → 6 视图）、`?` 快捷键帮助弹层、记住上次视图（`agent-office.workspace.view.v1`）、命令面板「键盘快捷键」命令、导航 tooltip 快捷键提示；新增 `viewPreference.ts`/`shortcuts.ts`/`ShortcutsHelpModal.tsx` + 测试，Vitest 全量 1451 项；无后端改动（bridge.py 21564 ≤ 21564）。
 - Python 全量（2026-12-23）：`python3 -m unittest discover -s tests` **1152 项 OK（465.9s）**。
 - 前端检查（2026-12-23）：`bash scripts/check-web.sh` 全绿（typecheck、**128 个测试文件 / 1451 项 Vitest**、lint、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
-- 三轮发布门禁：待回填。
-- 部署与真实入口走查：待回填。
+- 三轮发布门禁（2026-12-23）：`RELEASE GATE: PASS (2.1.0)` **3/3 轮**（约 35 分钟；S1 行数预算 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1152 项 OK 459.211s；S2 隔离 bridge 3/3 页面 1.4s；S5 安装副本 3/3 页面 1.1s；S6 三轮 Python 套件 1152 项 OK 454.133s / 453.495s / 457.192s + 45/45 浏览器自检页 32.3s / 29.6s / 89.0s；S7 无密钥样式字符串；S8 health version=2.1.0 bootId=aac05c1d；S9 交付验收通过）。
+- 部署与真实入口走查（2026-12-23）：同步安装副本到 `AgentOffice.app/Contents/Resources/app`（Synced 2.1.0），重启 bridge（pid 54030）/ serve（pid 54033）；`/health` `ok=true version=2.1.0 bootId=cdde7bb22dddab03`，根页面 200；真实入口验证：`g` 然后 `w` 打开工作树看板、`g` 然后 `b` 切 AI 同事、刷新仍恢复 AI 同事（stored=bots）、`?` 打开「键盘快捷键」弹层（导航/全局/输入三组，Esc 关闭）、`g` 然后 `m` 回主会话（stored=main）；零控制台/页面错误（截图 `wt/func/out/v210-shortcuts-help.png`）。
 - 2.1.0 尚未完成：快捷键清单只读不可自定义；`g` 序列不含动作类命令；视图记忆为全局单一偏好。
 

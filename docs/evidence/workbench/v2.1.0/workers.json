@@ -1,0 +1,39 @@
+{
+  "version": "2.1.0",
+  "sessionId": "ags-6aca9e97759b",
+  "source": "Agent Office workbench /agent-sessions/<id>/workers",
+  "note": "v2.1.0 Orca 式顺手打磨：键盘导航 g 序列（m/w/b/t/f/e）、? 快捷键帮助弹层、记住上次视图（localStorage）、命令面板「键盘快捷键」命令、导航 tooltip 快捷键提示。T210-1 由 Claude Code Worker 完成并经主线程复测 accept（mergedToBase=true）；E2E real-bridge-worktrees.mjs 同步适配快捷键提示与视图恢复（70838e4、7c5ebed）。",
+  "workers": [
+    {
+      "title": "T210-1 · Orca 式顺手打磨：键盘导航（g 序列）+ 快捷键帮助（?）+ 记住上次视图 + 命令面板入口",
+      "dispatchId": "disp-f092421f19ad",
+      "runId": "run-88d7f9309684",
+      "taskId": "otask-51fdaf1886ce",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-a953a1add0",
+      "baseBranch": "feature/v2.1-orca-polish",
+      "diffStat": "12 files changed, +838 -14",
+      "changedFiles": [
+        "web/src/App.tsx",
+        "web/src/components/commandpalette/navigationCommands.test.ts",
+        "web/src/components/commandpalette/navigationCommands.ts",
+        "web/src/components/shell/ShortcutsHelpModal.test.tsx",
+        "web/src/components/shell/ShortcutsHelpModal.tsx",
+        "web/src/components/shell/WorkspaceNav.test.tsx",
+        "web/src/components/shell/WorkspaceNav.tsx",
+        "web/src/components/shell/shortcuts.test.ts",
+        "web/src/components/shell/shortcuts.ts",
+        "web/src/components/shell/shortcutsHelp.css",
+        "web/src/utils/viewPreference.test.ts",
+        "web/src/utils/viewPreference.ts"
+      ],
+      "error": "",
+      "createdAt": "2026-12-23T12:46:03Z",
+      "endedAt": "2026-12-23T12:49:46Z",
+      "elapsedMs": 223000
+    }
+  ]
+}
