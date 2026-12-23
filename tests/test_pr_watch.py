@@ -1416,9 +1416,11 @@ class PrWatchBridgeTest(unittest.TestCase):
 
 class PrWatchAutopollTest(unittest.TestCase):
     def test_autopoll_triggers_without_manual_check_and_stops_cleanly(self):
+        # 第一次自动轮询在到期后 ~1s 内发生；之后下一轮间隔 60s，避免门禁加压时
+        # 取状态前已跑出第二的 "duplicate" 轮询把 lastActionInfo.reason 覆盖。
         harness = BridgeHarness(extra_env={
             "AO_PR_WATCH_AUTOPOLL": "1",
-            "AO_PR_WATCH_INTERVAL": "1",
+            "AO_PR_WATCH_INTERVAL": "60",
         }).start()
         try:
             run = harness.create_run(coordinator_cmd="true")["id"]
