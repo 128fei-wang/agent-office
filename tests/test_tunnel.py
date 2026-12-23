@@ -21,7 +21,10 @@ if str(ROOT) not in sys.path:
 
 import tunnel  # noqa: E402
 from tunnel import (  # noqa: E402
+    ANSI_ESCAPE_RE,
+    DEFAULT_LOCALHOST_RUN_HOST,
     DEFAULT_URL_TIMEOUT,
+    LOCALHOST_RUN_URL_RE,
     TUNNEL_HOST,
     TUNNEL_URL_RE,
     TunnelError,
@@ -131,6 +134,17 @@ class TunnelErrorTest(unittest.TestCase):
         self.assertEqual(
             TUNNEL_URL_RE.search("x https://a-b-1.trycloudflare.com y").group(0),
             "https://a-b-1.trycloudflare.com")
+        self.assertEqual(DEFAULT_LOCALHOST_RUN_HOST, "nokey@localhost.run")
+        self.assertEqual(
+            LOCALHOST_RUN_URL_RE.findall(
+                "8d3169ad537600.app.lhr.life free tier"),
+            ["8d3169ad537600.app.lhr.life"])
+        self.assertEqual(
+            LOCALHOST_RUN_URL_RE.findall(
+                "https://a.app.lhr.life then b-2.app.lhr.life"),
+            ["a.app.lhr.life", "b-2.app.lhr.life"])
+        self.assertEqual(
+            ANSI_ESCAPE_RE.sub("", "\x1b[32mok\x1b[0m\r"), "ok")
 
 
 class BinaryResolutionTest(TunnelTestBase):
@@ -349,19 +363,22 @@ class StartStopTest(TunnelTestBase):
             self.assertEqual(status["binary"], str(script))
             self.assertIs(status["available"], True)
             self.assertTrue(status["startedAt"])
+            self.assertEqual(status["provider"], "cloudflared")
             self.assertEqual(
                 set(status),
                 {"running", "url", "port", "pid", "startedAt",
-                 "binary", "available"})
+                 "binary", "available", "provider"})
             self.assertEqual(len(created), 1)
 
             stopped = mgr.stop()
             self.assertIs(stopped["running"], False)
             self.assertEqual(stopped["url"], "")
             self.assertEqual(stopped["pid"], 0)
+            self.assertEqual(stopped["provider"], "")
             status = mgr.status()
             self.assertIs(status["running"], False)
             self.assertEqual(status["url"], "")
+            self.assertEqual(status["provider"], "")
             self.assertEqual(created[0].poll() is not None, True)
         finally:
             mgr.stop()
@@ -383,6 +400,7 @@ class StartStopTest(TunnelTestBase):
             self.assertIs(stopped["running"], False)
             self.assertEqual(stopped["url"], "")
             self.assertEqual(stopped["pid"], 0)
+            self.assertEqual(stopped["provider"], "")
         finally:
             mgr.stop()
 
@@ -391,6 +409,9 @@ class StartStopTest(TunnelTestBase):
         created = []
         mgr = TunnelManager(
             self.state, binary=str(script), url_timeout=0.4,
+            env=self.isolated_env(
+                AGENT_OFFICE_TUNNEL_NO_DOWNLOAD="1",
+                AGENT_OFFICE_TUNNEL_PROVIDER="cloudflared"),
             popen=self.recording_popen(created))
         began = time.monotonic()
         exc = self.assert_tunnel_error(
@@ -410,7 +431,10 @@ class StartStopTest(TunnelTestBase):
             self.root / "cloudflared-exit",
             'echo "ERROR tunnel failed to start" >&2\nexit 1')
         mgr = TunnelManager(
-            self.state, binary=str(script), url_timeout=5)
+            self.state, binary=str(script), url_timeout=5,
+            env=self.isolated_env(
+                AGENT_OFFICE_TUNNEL_NO_DOWNLOAD="1",
+                AGENT_OFFICE_TUNNEL_PROVIDER="cloudflared"))
         exc = self.assert_tunnel_error(
             "tunnel_timeout", 503, mgr.start, 8790)
         self.assertTrue(exc.message.startswith("公网隧道启动超时/失败："))
@@ -509,6 +533,270 @@ class StartStopTest(TunnelTestBase):
             self.assertEqual(status["startedAt"], "2026-05-06T01:02:03Z")
         finally:
             mgr2.stop()
+
+
+class FallbackProviderTest(TunnelTestBase):
+    def _capturing_popen(self, created, commands):
+        def _popen(*args, **kwargs):
+            if args:
+                commands.append(list(args[0]))
+            proc = subprocess.Popen(*args, **kwargs)
+            created.append(proc)
+            return proc
+        return _popen
+
+    def test_auto_prefers_cloudflared_by_default(self):
+        script = make_script(
+            self.root / "cloudflared-auto",
+            'echo "INF Thank you for trying Cloudflare Tunnel; errors '
+            'are expected." >&2\n'
+            'echo "INF |  %s  |" >&2\nexec sleep 30' % FAKE_URL)
+        created = []
+        mgr = TunnelManager(
+            self.state, url_timeout=5,
+            env=self.isolated_env(
+                AGENT_OFFICE_TUNNEL_NO_DOWNLOAD="1",
+                AGENT_OFFICE_CLOUDFLARED_BIN=str(script)),
+            popen=self.recording_popen(created))
+        try:
+            status = mgr.start(8790)
+            self.assertEqual(status["url"], FAKE_URL)
+            self.assertEqual(status["provider"], "cloudflared")
+            self.assertEqual(status["available"], True)
+            self.assertEqual(len(created), 1)
+            second = mgr.start(8790)
+            self.assertEqual(second["pid"], status["pid"])
+            self.assertEqual(second["provider"], "cloudflared")
+            self.assertEqual(len(created), 1)
+            stopped = mgr.stop()
+            self.assertIs(stopped["running"], False)
+            self.assertEqual(stopped["provider"], "")
+        finally:
+            mgr.stop()
+
+    def test_localhost_run_provider_parses_ansi(self):
+        fake_ssh = make_script(
+            self.root / "fake-ssh-lhr",
+            "printf '\\033[32m8d3169ad537600.app.lhr.life\\033[0m\\n'\n"
+            "echo 'free tier is busy'\n"
+            "sleep 30")
+        created = []
+        commands = []
+        env = self.isolated_env(
+            AGENT_OFFICE_TUNNEL_NO_DOWNLOAD="1",
+            AGENT_OFFICE_TUNNEL_PROVIDER="localhost_run",
+            AGENT_OFFICE_SSH_BIN=str(fake_ssh))
+        mgr = TunnelManager(
+            self.state, env=env, url_timeout=5,
+            popen=self._capturing_popen(created, commands))
+        try:
+            status = mgr.start(8790)
+            self.assertEqual(
+                status["url"], "https://8d3169ad537600.app.lhr.life")
+            self.assertEqual(status["provider"], "localhost_run")
+            self.assertIs(status["running"], True)
+            self.assertEqual(status["available"], True)
+            self.assertEqual(status["binary"], "")
+            self.assertEqual(len(created), 1)
+            self.assertEqual(commands, [[
+                str(fake_ssh),
+                "-o", "StrictHostKeyChecking=no",
+                "-o", "UserKnownHostsFile=/dev/null",
+                "-o", "BatchMode=yes",
+                "-o", "ConnectTimeout=10",
+                "-o", "ServerAliveInterval=15",
+                "-o", "LogLevel=ERROR",
+                "-R", "80:127.0.0.1:8790",
+                "nokey@localhost.run",
+            ]])
+            stopped = mgr.stop()
+            self.assertIs(stopped["running"], False)
+            self.assertEqual(stopped["url"], "")
+            self.assertEqual(stopped["provider"], "")
+            self.assertIsNotNone(created[0].poll())
+        finally:
+            mgr.stop()
+
+    def test_localhost_run_takes_last_url_in_line(self):
+        fake_ssh = make_script(
+            self.root / "fake-ssh-multi",
+            "echo 'https://old.app.lhr.life -> https://new-2.app.lhr.life'\n"
+            "exec sleep 30")
+        env = self.isolated_env(
+            AGENT_OFFICE_TUNNEL_NO_DOWNLOAD="1",
+            AGENT_OFFICE_TUNNEL_PROVIDER="localhost_run",
+            AGENT_OFFICE_SSH_BIN=str(fake_ssh))
+        mgr = TunnelManager(self.state, env=env, url_timeout=5)
+        try:
+            status = mgr.start(8790)
+            self.assertEqual(status["url"], "https://new-2.app.lhr.life")
+            self.assertEqual(status["provider"], "localhost_run")
+        finally:
+            mgr.stop()
+
+    def test_auto_fallback_fast_fail_on_429(self):
+        fake_cloudflared = make_script(
+            self.root / "cloudflared-429",
+            "printf 'ERR | quick tunnel provisioning failed with status 429"
+            "\\n' >&2\nsleep 30")
+        fake_ssh = make_script(
+            self.root / "ssh-ok",
+            "printf '\\033[32m8d3169ad537600.app.lhr.life\\033[0m\\n'\n"
+            "sleep 30")
+        created = []
+        env = self.isolated_env(
+            AGENT_OFFICE_TUNNEL_NO_DOWNLOAD="1",
+            AGENT_OFFICE_CLOUDFLARED_BIN=str(fake_cloudflared),
+            AGENT_OFFICE_SSH_BIN=str(fake_ssh))
+        mgr = TunnelManager(
+            self.state, env=env, url_timeout=10,
+            popen=self.recording_popen(created))
+        try:
+            began = time.monotonic()
+            status = mgr.start(8790)
+            elapsed = time.monotonic() - began
+            self.assertLess(elapsed, 4.0)
+            self.assertEqual(
+                status["url"], "https://8d3169ad537600.app.lhr.life")
+            self.assertEqual(status["provider"], "localhost_run")
+            self.assertEqual(len(created), 2)
+            self.assertIsNotNone(created[0].poll())
+        finally:
+            mgr.stop()
+
+    def test_auto_all_failed_reports_both_summaries(self):
+        fake_cloudflared = make_script(
+            self.root / "cloudflared-fail",
+            "printf 'ERR | quick tunnel provisioning failed with status 429"
+            "\\n' >&2\nsleep 30")
+        fake_ssh = make_script(
+            self.root / "ssh-fail",
+            "printf '\\033[31mPermission denied (publickey)\\033[0m\\n' >&2\n"
+            "exit 1")
+        env = self.isolated_env(
+            AGENT_OFFICE_TUNNEL_NO_DOWNLOAD="1",
+            AGENT_OFFICE_CLOUDFLARED_BIN=str(fake_cloudflared),
+            AGENT_OFFICE_SSH_BIN=str(fake_ssh))
+        mgr = TunnelManager(self.state, env=env, url_timeout=10)
+        began = time.monotonic()
+        exc = self.assert_tunnel_error(
+            "tunnel_timeout", 503, mgr.start, 8790)
+        self.assertLess(time.monotonic() - began, 4.0)
+        self.assertTrue(exc.message.startswith("公网隧道启动失败："))
+        self.assertIn("cloudflared", exc.message)
+        self.assertIn("localhost.run", exc.message)
+        self.assertIn("429", exc.message)
+        self.assertIn("Permission denied (publickey)", exc.message)
+        self.assertNotIn("\x1b", exc.message)
+        self.assertLessEqual(len(exc.message), 200)
+        self.assertIs(mgr.status()["running"], False)
+
+    def test_auto_all_failed_without_ssh_reports_both(self):
+        fake_cloudflared = make_script(
+            self.root / "cloudflared-fail2",
+            "printf 'ERR | provisioning failed with status 429\\n' >&2\n"
+            "sleep 30")
+        env = self.isolated_env(
+            AGENT_OFFICE_TUNNEL_NO_DOWNLOAD="1",
+            AGENT_OFFICE_CLOUDFLARED_BIN=str(fake_cloudflared))
+        mgr = TunnelManager(self.state, env=env, url_timeout=10)
+        began = time.monotonic()
+        exc = self.assert_tunnel_error(
+            "tunnel_timeout", 503, mgr.start, 8790)
+        self.assertLess(time.monotonic() - began, 4.0)
+        self.assertIn("cloudflared", exc.message)
+        self.assertIn("localhost.run", exc.message)
+        self.assertIn("429", exc.message)
+        self.assertIn("ssh", exc.message)
+        self.assertNotIn("\x1b", exc.message)
+        self.assertLessEqual(len(exc.message), 200)
+
+    def test_localhost_run_without_ssh_is_binary_unavailable(self):
+        env = self.isolated_env(
+            AGENT_OFFICE_TUNNEL_NO_DOWNLOAD="1",
+            AGENT_OFFICE_TUNNEL_PROVIDER="localhost_run")
+        mgr = TunnelManager(self.state, env=env, url_timeout=5)
+        exc = self.assert_tunnel_error(
+            "tunnel_binary_unavailable", 503, mgr.start, 8790)
+        self.assertEqual(
+            exc.message,
+            "未找到 ssh，无法使用 localhost.run 隧道（macOS/Linux 自带）")
+        status = mgr.status()
+        self.assertIs(status["available"], False)
+        self.assertEqual(status["provider"], "")
+        self.assertIs(status["running"], False)
+
+    def test_cloudflared_provider_never_tries_ssh(self):
+        fake_cloudflared = make_script(
+            self.root / "cloudflared-only-fail",
+            "printf 'ERR | provisioning failed with status 429\\n' >&2\n"
+            "sleep 30")
+        marker = self.root / "ssh-was-called"
+        fake_ssh = make_script(
+            self.root / "ssh-marker",
+            "echo ran > '%s'\n"
+            "echo '8d3169ad537600.app.lhr.life'\nsleep 30" % marker)
+        created = []
+        env = self.isolated_env(
+            AGENT_OFFICE_TUNNEL_NO_DOWNLOAD="1",
+            AGENT_OFFICE_TUNNEL_PROVIDER="cloudflared",
+            AGENT_OFFICE_CLOUDFLARED_BIN=str(fake_cloudflared),
+            AGENT_OFFICE_SSH_BIN=str(fake_ssh))
+        mgr = TunnelManager(
+            self.state, env=env, url_timeout=10,
+            popen=self.recording_popen(created))
+        began = time.monotonic()
+        exc = self.assert_tunnel_error(
+            "tunnel_timeout", 503, mgr.start, 8790)
+        self.assertLess(time.monotonic() - began, 4.0)
+        self.assertTrue(exc.message.startswith("公网隧道启动超时/失败："))
+        self.assertIn("429", exc.message)
+        self.assertFalse(marker.exists())
+        self.assertEqual(len(created), 1)
+        self.assertIsNotNone(created[0].poll())
+
+    def test_status_provider_empty_and_available_reflects_ssh(self):
+        fake_ssh = make_script(self.root / "ssh-any", "exit 0")
+        env = self.isolated_env(
+            AGENT_OFFICE_TUNNEL_NO_DOWNLOAD="1",
+            AGENT_OFFICE_SSH_BIN=str(fake_ssh))
+        mgr = TunnelManager(self.state, env=env)
+        status = mgr.status()
+        self.assertEqual(status["provider"], "")
+        self.assertIs(status["running"], False)
+        self.assertIs(status["available"], True)
+        self.assertEqual(status["binary"], "")
+
+        no_ssh = TunnelManager(
+            self.state,
+            env=self.isolated_env(AGENT_OFFICE_TUNNEL_NO_DOWNLOAD="1"))
+        self.assertIs(no_ssh.status()["available"], False)
+        self.assertEqual(no_ssh.status()["provider"], "")
+
+    def test_unknown_provider_value_falls_back_to_auto(self):
+        script = make_script(
+            self.root / "cloudflared-bogus",
+            'echo "INF |  %s  |" >&2\nexec sleep 30' % FAKE_URL)
+        env = self.isolated_env(
+            AGENT_OFFICE_TUNNEL_NO_DOWNLOAD="1",
+            AGENT_OFFICE_TUNNEL_PROVIDER="bogus",
+            AGENT_OFFICE_CLOUDFLARED_BIN=str(script))
+        mgr = TunnelManager(self.state, env=env, url_timeout=5)
+        try:
+            status = mgr.start(8790)
+            self.assertEqual(status["url"], FAKE_URL)
+            self.assertEqual(status["provider"], "cloudflared")
+        finally:
+            mgr.stop()
+
+    def test_cloudflared_no_download_explicit_raises_binary_unavailable(self):
+        env = self.isolated_env(
+            AGENT_OFFICE_TUNNEL_NO_DOWNLOAD="1",
+            AGENT_OFFICE_TUNNEL_PROVIDER="cloudflared")
+        mgr = TunnelManager(self.state, env=env, url_timeout=5)
+        exc = self.assert_tunnel_error(
+            "tunnel_binary_unavailable", 503, mgr.start, 8790)
+        self.assertTrue(exc.message.startswith("未安装 cloudflared"))
 
 
 if __name__ == "__main__":

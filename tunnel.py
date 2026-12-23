@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Cloudflare quick tunnel lifecycle manager (T200-1).
+"""Public tunnel lifecycle manager (T200-1 / F1).
 
-Spawns ``cloudflared tunnel --no-autoupdate --url http://127.0.0.1:<port>``,
-watches its merged output for the public ``https://*.trycloudflare.com`` URL
-and, when cloudflared is not installed, downloads the latest release binary
-into ``<state_dir>/bin/``.  Pure standard library; no bridge/frontend imports.
+Supports two providers: Cloudflare quick tunnel
+(``cloudflared tunnel --no-autoupdate --url http://127.0.0.1:<port>``) and a
+localhost.run SSH reverse tunnel (``ssh -R 80:127.0.0.1:<port>
+nokey@localhost.run``).  The default ``auto`` mode tries cloudflared first
+and falls back to localhost.run when cloudflared fails quickly, is missing or
+times out.  Pure standard library; no bridge/frontend imports.
 """
 from __future__ import annotations
 
@@ -25,6 +27,18 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 TUNNEL_URL_RE = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
+LOCALHOST_RUN_URL_RE = re.compile(
+    r"(?:https?://)?([a-z0-9-]+(?:\.[a-z0-9-]+)*\.lhr\.life)")
+ANSI_ESCAPE_RE = re.compile(
+    r"\x1b\[[0-?]*[ -/]*[@-~]"
+    r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"
+    r"|\x1b[@-Z\\-_]"
+    r"|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]"
+    r"|\r")
+DEFAULT_LOCALHOST_RUN_HOST = "nokey@localhost.run"
+CLOUDFLARED_FAILURE_RE = re.compile(
+    r"failed with status|provisioning failed|status 429|ERR|error",
+    re.IGNORECASE)
 DEFAULT_URL_TIMEOUT = 25.0
 DEFAULT_DOWNLOAD_TIMEOUT = 60.0
 TUNNEL_HOST = "https://github.com/cloudflare/cloudflared/releases/latest/download/"
@@ -142,6 +156,22 @@ def _parse_timeout(value, default):
     return result
 
 
+def _strip_ansi(text):
+    return ANSI_ESCAPE_RE.sub("", str(text or ""))
+
+
+def _cloudflared_failure_line(line):
+    """True when a cleaned output line signals a quick tunnel failure."""
+    text = _strip_ansi(line).strip()
+    if not text:
+        return False
+    lowered = text.lower()
+    if (lowered.startswith("inf thank you")
+            or "thank you for trying cloudflare tunnel" in lowered):
+        return False
+    return bool(CLOUDFLARED_FAILURE_RE.search(text))
+
+
 class TunnelManager:
     """Owns at most one cloudflared quick-tunnel subprocess."""
 
@@ -171,6 +201,7 @@ class TunnelManager:
         self._port = 0
         self._pid = 0
         self._started_at = ""
+        self._provider = ""
         self._pending_url = ""
         self._url_event = threading.Event()
         self._tail = deque(maxlen=12)
@@ -227,6 +258,29 @@ class TunnelManager:
                 "binary": path,
                 "source": source,
             }
+
+    def _resolve_ssh(self):
+        raw = self._env.get("AGENT_OFFICE_SSH_BIN")
+        candidate = "" if raw is None else str(raw).strip()
+        if candidate:
+            expanded = os.path.expanduser(candidate)
+            if _is_executable_file(expanded):
+                return expanded
+            found = self._which(expanded)
+            if found and _is_executable_file(found):
+                return found
+            return ""
+        found = self._which("ssh")
+        if found and _is_executable_file(found):
+            return found
+        return ""
+
+    def _provider_choice(self):
+        raw = self._env.get("AGENT_OFFICE_TUNNEL_PROVIDER")
+        value = "" if raw is None else str(raw).strip().lower()
+        if value in ("cloudflared", "localhost_run", "auto"):
+            return value
+        return "auto"
 
     def _no_download(self):
         return str(
@@ -383,6 +437,7 @@ class TunnelManager:
         self._port = 0
         self._pid = 0
         self._started_at = ""
+        self._provider = ""
 
     def _alive_locked(self, proc):
         if proc is None:
@@ -476,14 +531,21 @@ class TunnelManager:
             text = text[-TAIL_LIMIT:]
         return text
 
-    def _spawn_reader(self, proc, token):
+    def _error_summary_locked(self, limit=120):
+        for line in reversed(self._tail):
+            text = _strip_ansi(line).strip()
+            if text:
+                return text[:limit]
+        return ""
+
+    def _spawn_reader(self, proc, token, provider="cloudflared"):
         thread = threading.Thread(
-            target=self._read_output, args=(proc, token),
-            name="ao-cloudflared-reader", daemon=True)
+            target=self._read_output, args=(proc, token, provider),
+            name="ao-tunnel-reader", daemon=True)
         thread.start()
         return thread
 
-    def _read_output(self, proc, token):
+    def _read_output(self, proc, token, provider="cloudflared"):
         stream = getattr(proc, "stdout", None)
         try:
             if stream is not None:
@@ -494,17 +556,26 @@ class TunnelManager:
                         text = raw.decode("utf-8", "replace")
                     else:
                         text = str(raw)
+                    cleaned = _strip_ansi(text)
                     with self._lock:
                         if self._token is not token:
                             break
-                        line = text.strip()
+                        line = cleaned.strip()
                         if line:
                             self._tail.append(line)
                         if not self._pending_url:
-                            match = TUNNEL_URL_RE.search(text)
-                            if match:
-                                self._pending_url = match.group(0)
-                                self._url_event.set()
+                            if provider == "localhost_run":
+                                hosts = LOCALHOST_RUN_URL_RE.findall(cleaned)
+                                if hosts:
+                                    self._pending_url = "https://" + hosts[-1]
+                                    self._url_event.set()
+                            else:
+                                match = TUNNEL_URL_RE.search(cleaned)
+                                if match:
+                                    self._pending_url = match.group(0)
+                                    self._url_event.set()
+                                elif _cloudflared_failure_line(line):
+                                    self._url_event.set()
         except Exception:
             pass
         finally:
@@ -557,6 +628,157 @@ class TunnelManager:
                 # Event fired without a URL: output stream closed / exited.
                 return ""
 
+    def _launch_provider(self, provider, command, port):
+        popen_fn = self._popen or subprocess.Popen
+        try:
+            proc = popen_fn(
+                command, stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT, text=True, bufsize=1)
+        except Exception as exc:
+            raise TunnelError(
+                "公网隧道启动失败：%s" % exc, "tunnel_failed", 503)
+        token = object()
+        event = threading.Event()
+        with self._lock:
+            self._proc = proc
+            self._token = token
+            self._pending_url = ""
+            self._tail.clear()
+            self._url_event = event
+            self._clear_state_locked()
+            reader = self._spawn_reader(proc, token, provider)
+            self._reader_thread = reader
+        url = self._wait_for_url(token, event)
+        with self._lock:
+            if (url and self._token is token
+                    and self._proc is proc
+                    and self._alive_locked(proc)):
+                self._running = True
+                self._url = url
+                self._port = port
+                self._provider = provider
+                try:
+                    self._pid = int(getattr(proc, "pid", 0) or 0)
+                except (TypeError, ValueError):
+                    self._pid = 0
+                value = self._now() if callable(self._now) else self._now
+                self._started_at = _format_time(value)
+                started = True
+            else:
+                started = False
+        if started:
+            return self.status()
+        self._terminate_process(proc)
+        if reader is not None and reader is not threading.current_thread():
+            reader.join(timeout=0.5)
+        if reader is None or not reader.is_alive():
+            self._close_stream(proc)
+        with self._lock:
+            detail = self._error_summary_locked()
+            if self._token is token or self._proc is proc:
+                self._token = None
+                self._proc = None
+                self._reader_thread = None
+            self._pending_url = ""
+            self._clear_state_locked()
+        raise TunnelError(
+            detail or "未获取到公网地址", "tunnel_timeout", 503)
+
+    def _start_cloudflared(self, port):
+        binary = self.ensure_binary()
+        command = [
+            binary, "tunnel", "--no-autoupdate", "--url",
+            "http://127.0.0.1:%d" % port,
+        ]
+        return self._launch_provider("cloudflared", command, port)
+
+    def _start_localhost_run(self, port):
+        ssh = self._resolve_ssh()
+        if not ssh:
+            raise TunnelError(
+                "未找到 ssh，无法使用 localhost.run 隧道（macOS/Linux 自带）",
+                "tunnel_binary_unavailable", 503)
+        command = [
+            ssh,
+            "-o", "StrictHostKeyChecking=no",
+            "-o", "UserKnownHostsFile=/dev/null",
+            "-o", "BatchMode=yes",
+            "-o", "ConnectTimeout=10",
+            "-o", "ServerAliveInterval=15",
+            "-o", "LogLevel=ERROR",
+            "-R", "80:127.0.0.1:%d" % port,
+            DEFAULT_LOCALHOST_RUN_HOST,
+        ]
+        return self._launch_provider("localhost_run", command, port)
+
+    def _format_single_error(self, provider, exc):
+        if exc.code != "tunnel_timeout":
+            return exc
+        detail = _strip_ansi(exc.message or "").strip()
+        if not detail:
+            detail = "未获取到公网地址"
+        prefix = ("公网隧道启动超时/失败："
+                  if provider == "cloudflared"
+                  else "公网隧道启动失败：")
+        room = 200 - len(prefix)
+        if len(detail) > room:
+            detail = detail[:room]
+        return TunnelError(prefix + detail, "tunnel_timeout", 503)
+
+    def _combined_binary_error(self, cloud_exc, ssh_exc):
+        first = _strip_ansi(getattr(cloud_exc, "message", "") or cloud_exc)
+        second = _strip_ansi(getattr(ssh_exc, "message", "") or ssh_exc)
+        first = first.strip() or "未安装 cloudflared"
+        second = second.strip() or "未找到 ssh"
+        message = first + "；localhost.run：" + second
+        if len(message) > 200:
+            message = message[:200]
+        return TunnelError(message, "tunnel_binary_unavailable", 503)
+
+    def _combined_timeout_error(self, failures):
+        prefix = "公网隧道启动失败："
+        labels = {
+            "cloudflared": "cloudflared：",
+            "localhost_run": "localhost.run：",
+        }
+        pairs = []
+        for provider, exc in failures:
+            text = _strip_ansi(
+                getattr(exc, "message", "") or str(exc)).strip()
+            if not text:
+                text = "未获取到公网地址"
+            pairs.append([labels.get(provider, provider + "："), text])
+        separators = max(0, len(pairs) - 1)
+        budget = 200 - len(prefix) - sum(
+            len(item[0]) for item in pairs) - separators
+        if budget < 0:
+            budget = 0
+        limits = [0] * len(pairs)
+        remaining = budget
+        pending = list(range(len(pairs)))
+        while pending:
+            share = remaining // len(pending)
+            trimmed = []
+            for index in pending:
+                if len(pairs[index][1]) <= share:
+                    remaining -= len(pairs[index][1])
+                    limits[index] = len(pairs[index][1])
+                else:
+                    trimmed.append(index)
+            if len(trimmed) == len(pending):
+                extra = remaining - share * len(pending)
+                for position, index in enumerate(trimmed):
+                    limits[index] = share + (1 if position < extra else 0)
+                break
+            pending = trimmed
+        parts = []
+        for index, (label, text) in enumerate(pairs):
+            parts.append(label + text[:limits[index]])
+        message = prefix + "；".join(parts)
+        if len(message) > 200:
+            message = message[:200]
+        return TunnelError(message, "tunnel_timeout", 503)
+
     def start(self, port):
         port = _validate_port(port)
         with self._start_lock:
@@ -564,68 +786,27 @@ class TunnelManager:
                 self._refresh_locked()
                 if self._running and self._proc is not None:
                     return self.status()
-            binary = self.ensure_binary()
-            command = [
-                binary, "tunnel", "--no-autoupdate", "--url",
-                "http://127.0.0.1:%d" % port,
-            ]
-            popen_fn = self._popen or subprocess.Popen
-            try:
-                proc = popen_fn(
-                    command, stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT, text=True, bufsize=1)
-            except Exception as exc:
-                raise TunnelError(
-                    "公网隧道启动失败：%s" % exc, "tunnel_failed", 503)
-            token = object()
-            event = threading.Event()
-            with self._lock:
-                self._proc = proc
-                self._token = token
-                self._pending_url = ""
-                self._tail.clear()
-                self._url_event = event
-                self._clear_state_locked()
-                self._reader_thread = self._spawn_reader(proc, token)
-            url = self._wait_for_url(token, event)
-            with self._lock:
-                if (url and self._token is token
-                        and self._proc is proc
-                        and self._alive_locked(proc)):
-                    self._running = True
-                    self._url = url
-                    self._port = port
-                    try:
-                        self._pid = int(getattr(proc, "pid", 0) or 0)
-                    except (TypeError, ValueError):
-                        self._pid = 0
-                    value = self._now() if callable(self._now) else self._now
-                    self._started_at = _format_time(value)
-                    started = True
-                else:
-                    started = False
-                tail = self._tail_text_locked()
-            if started:
-                return self.status()
-            self._terminate_process(proc)
-            reader = self._reader_thread
-            if reader is not None and reader is not threading.current_thread():
-                reader.join(timeout=0.5)
-            if reader is None or not reader.is_alive():
-                self._close_stream(proc)
-            with self._lock:
-                if self._token is token or self._proc is proc:
-                    self._token = None
-                    self._proc = None
-                    self._reader_thread = None
-                self._pending_url = ""
-                self._clear_state_locked()
-            detail = tail or "未获取到公网地址"
-            prefix = "公网隧道启动超时/失败："
-            room = 200 - len(prefix)
-            if len(detail) > room:
-                detail = detail[-room:]
-            raise TunnelError(prefix + detail, "tunnel_timeout", 503)
+            choice = self._provider_choice()
+            if choice == "auto":
+                providers = ["cloudflared", "localhost_run"]
+            else:
+                providers = [choice]
+            failures = []
+            for provider in providers:
+                try:
+                    if provider == "cloudflared":
+                        return self._start_cloudflared(port)
+                    return self._start_localhost_run(port)
+                except TunnelError as exc:
+                    if choice != "auto":
+                        raise self._format_single_error(provider, exc)
+                    failures.append((provider, exc))
+            if (len(failures) == 2
+                    and failures[0][1].code == "tunnel_binary_unavailable"
+                    and failures[1][1].code == "tunnel_binary_unavailable"):
+                raise self._combined_binary_error(
+                    failures[0][1], failures[1][1])
+            raise self._combined_timeout_error(failures)
 
     def stop(self):
         with self._start_lock:
@@ -653,6 +834,7 @@ class TunnelManager:
         with self._lock:
             self._refresh_locked()
             path, _source = self._resolve_binary()
+            ssh = self._resolve_ssh()
             running = bool(self._running)
             return {
                 "running": running,
@@ -661,5 +843,6 @@ class TunnelManager:
                 "pid": int(self._pid) if running else 0,
                 "startedAt": self._started_at if running else "",
                 "binary": path,
-                "available": bool(path),
+                "available": bool(path or ssh),
+                "provider": self._provider if running else "",
             }
