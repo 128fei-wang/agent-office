@@ -410,7 +410,14 @@ export function filterWorktreeCards(
   return cards.filter((card) => {
     if (!matchesWorktreeStatus(card, opts.status)) return false;
     if (!query) return true;
-    const fields = [card.title, card.branch, card.agentName, card.agentKind];
+    const fields = [
+      card.title,
+      card.branch,
+      card.agentName,
+      card.agentKind,
+      card.model,
+      STATUS_LABELS[card.status]
+    ];
     return fields.some((value) => typeof value === 'string' && value.toLowerCase().includes(query));
   });
 }

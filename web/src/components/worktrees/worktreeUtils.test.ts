@@ -585,6 +585,58 @@ describe('worktreeUtils status filters', () => {
     // 输入非法字符不崩溃，返回空
     expect(filterWorktreeCards(cards, { status: 'all', query: '.*' })).toEqual([]);
   });
+
+  it('filterWorktreeCards 搜索中文状态标签', () => {
+    const cards: WorktreeCardData[] = [
+      makeCard({ id: 'review-card', status: 'review', title: 'A' }),
+      makeCard({ id: 'failed-card', status: 'failed', title: 'B' }),
+      makeCard({ id: 'done-card', status: 'done', title: 'C' }),
+      makeCard({ id: 'working-card', status: 'working', title: 'D' })
+    ];
+
+    expect(filterWorktreeCards(cards, { status: 'all', query: '待验收' }).map((c) => c.id)).toEqual(
+      ['review-card']
+    );
+    expect(filterWorktreeCards(cards, { status: 'all', query: '失败' }).map((c) => c.id)).toEqual([
+      'failed-card'
+    ]);
+    expect(filterWorktreeCards(cards, { status: 'all', query: '已完成' }).map((c) => c.id)).toEqual(
+      ['done-card']
+    );
+    expect(filterWorktreeCards(cards, { status: 'all', query: '进行中' }).map((c) => c.id)).toEqual(
+      ['working-card']
+    );
+
+    // chip 状态过滤与状态标签搜索叠加
+    expect(
+      filterWorktreeCards(cards, { status: 'review', query: '待验收' }).map((c) => c.id)
+    ).toEqual(['review-card']);
+    expect(filterWorktreeCards(cards, { status: 'failed', query: '待验收' })).toEqual([]);
+    expect(filterWorktreeCards(cards, { status: 'done', query: '失败' })).toEqual([]);
+  });
+
+  it('filterWorktreeCards 搜索模型名', () => {
+    const cards: WorktreeCardData[] = [
+      makeCard({ id: 'opus-card', status: 'working', title: 'A', model: 'opus-4' }),
+      makeCard({ id: 'sonnet-card', status: 'review', title: 'B', model: 'sonnet-4.5' }),
+      makeCard({ id: 'no-model-card', status: 'idle', title: 'C' })
+    ];
+
+    expect(filterWorktreeCards(cards, { status: 'all', query: 'opus' }).map((c) => c.id)).toEqual([
+      'opus-card'
+    ]);
+    expect(filterWorktreeCards(cards, { status: 'all', query: 'OPUS-4' }).map((c) => c.id)).toEqual(
+      ['opus-card']
+    );
+    expect(filterWorktreeCards(cards, { status: 'all', query: 'sonnet' }).map((c) => c.id)).toEqual(
+      ['sonnet-card']
+    );
+    // 模型名与状态 chip 叠加
+    expect(filterWorktreeCards(cards, { status: 'review', query: 'opus' })).toEqual([]);
+    expect(
+      filterWorktreeCards(cards, { status: 'all', query: '  opus  ' }).map((c) => c.id)
+    ).toEqual(['opus-card']);
+  });
 });
 
 describe('worktreeUtils filter persistence', () => {

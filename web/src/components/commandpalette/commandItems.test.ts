@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { RunSummary } from '../../api/types';
+import { statusLabel } from '../../utils/format';
 import { buildCommandItems, filterCommandItems, MAX_COMMAND_ITEMS } from './commandItems';
 
 describe('buildCommandItems', () => {
@@ -94,6 +95,45 @@ describe('buildCommandItems', () => {
     expect(items[46].id).toBe('run:run-46');
   });
 
+  it('运行 keywords 包含中文状态标签并保留英文原值', () => {
+    const [completedItem] = buildCommandItems([
+      { id: 'run-completed', objective: '完成的任务', status: 'completed' }
+    ]);
+    expect(completedItem.keywords).toContain(statusLabel('completed'));
+    expect(completedItem.keywords).toContain('已完成');
+    expect(completedItem.keywords).toContain('completed');
+
+    const [doneItem] = buildCommandItems([{ id: 'run-done', objective: '任务', status: 'done' }]);
+    expect(doneItem.keywords).toContain(statusLabel('done'));
+    expect(doneItem.keywords).toContain('done');
+
+    const [failedItem] = buildCommandItems([
+      { id: 'run-failed', objective: '失败的任务', status: 'failed' }
+    ]);
+    expect(failedItem.keywords).toContain(statusLabel('failed'));
+    expect(failedItem.keywords).toContain('失败');
+    expect(failedItem.keywords).toContain('failed');
+
+    const [runningItem] = buildCommandItems([
+      { id: 'run-running', objective: '进行中的任务', status: 'running' }
+    ]);
+    expect(runningItem.keywords).toContain(statusLabel('running'));
+    expect(runningItem.keywords).toContain('运行中');
+    expect(runningItem.keywords).toContain('running');
+  });
+
+  it('运行 status 缺失或为空时 keywords 不包含「未知」', () => {
+    const items = buildCommandItems([
+      { id: 'run-no-status', objective: '无状态任务' },
+      { id: 'run-empty-status', objective: '空状态任务', status: '' },
+      { id: 'run-space-status', objective: '空白状态任务', status: '   ' }
+    ]);
+
+    for (const item of items) {
+      expect(item.keywords).not.toContain('未知');
+    }
+  });
+
   it('actions 超过上限时只保留前 50 条且不破坏原数组顺序', () => {
     const actions = Array.from({ length: 60 }, (_, index) => ({
       id: `action:${index}`,
@@ -157,6 +197,28 @@ describe('filterCommandItems', () => {
     expect(filterCommandItems(items, '移动端').map((item) => item.id)).toEqual(['run:run-beta']);
     expect(filterCommandItems(items, 'RUN-ALPHA').map((item) => item.id)).toEqual([
       'run:run-alpha'
+    ]);
+  });
+
+  it('可按中文状态标签搜索运行项', () => {
+    const statusRuns: RunSummary[] = [
+      { id: 'run-completed', objective: '部署任务', status: 'completed' },
+      { id: 'run-failed', objective: '发布任务', status: 'failed' },
+      { id: 'run-running', objective: '构建任务', status: 'running' },
+      { id: 'run-waiting', objective: '审核任务', status: 'waiting_approval' }
+    ];
+    const items = buildCommandItems(statusRuns, []);
+
+    expect(filterCommandItems(items, statusLabel('completed')).map((item) => item.id)).toEqual([
+      'run:run-completed'
+    ]);
+    expect(filterCommandItems(items, '已完成').map((item) => item.id)).toEqual([
+      'run:run-completed'
+    ]);
+    expect(filterCommandItems(items, '失败').map((item) => item.id)).toEqual(['run:run-failed']);
+    expect(filterCommandItems(items, '运行中').map((item) => item.id)).toEqual(['run:run-running']);
+    expect(filterCommandItems(items, '等待审批').map((item) => item.id)).toEqual([
+      'run:run-waiting'
     ]);
   });
 
