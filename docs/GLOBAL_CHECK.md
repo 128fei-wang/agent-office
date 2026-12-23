@@ -387,7 +387,7 @@ bash scripts/deep-check.sh
 - 新增（1.99.0，AI 同事 v1）：`bots.py`（8 模板 / bots.json 0600 / bots/<id>/SOUL.md+MEMORY.md 文件即真相 / CRUD·停用启用·删除 confirm / 记忆 append·overwrite / 绑定解绑自动化 / 运行聚合）；`extension_runtime.py` `/extensions/workbench/bots*` 路由与 `automations` 参数；`bridge.py` 既有单行追加 `automations=AUTOMATIONS`（0 行增长）；前端 `components/bots/`（botsUtils / BotCard / BotsBoard / BotEditor + CSS）与主导航第 3 项「AI 同事」、`App.tsx` 接线与对话流程、`api/client.ts`/`types.ts` 11 个 bots API；真实 bridge E2E `real-bridge-bots.mjs`。
 - Python 全量（2026-12-23）：`python3 -m unittest discover -s tests` **1112 项 OK（620.5s；较 v1.98 新增 24 项）**。
 - 前端检查（2026-12-23）：`bash scripts/check-web.sh` 全绿（typecheck、**124 个测试文件 / 1419 项 Vitest**、lint、format:check、build、mock E2E + **20 套真实 bridge E2E**，含新增 `real-bridge-bots.mjs`）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
-- 三轮发布门禁：待回填。
-- 部署与真实入口走查：待回填。
+- 三轮发布门禁（2026-12-23）：`RELEASE GATE: PASS (1.99.0)` **3/3 轮**（约 47 分钟，干净 worktree `wt/v199-rel` @ `5c73827`；S1 行数预算 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1112 项 OK 626.695s；S2 隔离 bridge 3/3 页面 4.0s；S5 安装副本 3/3 页面 3.7s；S6 三轮 Python 套件 1112 项 OK 622.296s / 633.197s / 624.743s + 45/45 浏览器自检页 88.2s / 88.6s / 88.5s；S7 无密钥样式字符串；S8 health version=1.99.0 bootId=4182729c；S9 交付验收通过）。
+- 部署与真实入口走查（2026-12-23）：dev 上重新构建 web 后同步安装副本到 `AgentOffice.app/Contents/Resources/app`（Synced 1.99.0），用 App 启动脚本重启 bridge（pid 42751）/ serve（pid 42754）；`/health` `ok=true version=1.99.0 bootId=0dcea0f8`，根页面 200、`/workspace/` 200，对外接入服务 `127.0.0.1:8790` 已监听；无头浏览器走查：状态栏 v1.99.0 → 导航 6 项 +「一个工作区，六个入口」→ AI 同事看板 → 模板「审阅」新建「Review 同事」→ 追加 MEMORY.md → 绑定 webhook 自动化「Review 巡检（webhook）」→ 刷新持久化；390px 无横向溢出；控制台/页面错误 0（截图 `wt/ao-look-v199/`）；真实 state `bots.json` / `SOUL.md` / `MEMORY.md` 均 0600。
 - 1.99.0 尚未完成：AI 同事无群聊/多同事协作、无外部连接器（Slack/Linear）与 eval 集/预算；自动化绑定不注入 SOUL/MEMORY 到自动化 run；无记忆自动沉淀；运行记录仅最近 20 条无分页；模板不预置工作流/自动化；停用仅阻止界面「对话」。
 

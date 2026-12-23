@@ -1,0 +1,123 @@
+{
+  "version": "1.99.0",
+  "sessionId": "ags-6aca9e97759b",
+  "source": "Agent Office workbench /agent-sessions/<id>/workers",
+  "note": "v1.99.0 AI 同事 v1（T99-1..5）。T99-1/2/3/4/5 全部由 Claude Code Worker 完成并 accept（主工作树当时在 dev，accept 返回 base_mismatch 后由主线程在 feature/v1.99-ai-colleagues worktree git merge --no-ff 合入：T99-1 7c18a23→37fb362、T99-2 c41b6bf→c8efae8、T99-3 fbdfbfc→73ccc0b、T99-4 c347274→5909ece、T99-5 fd6275f→f996825）；T99-2/T99-3 原计划 Gemini，因 Gemini 当日免费额度耗尽（约 16:00 CST 重置前）改派 Claude 同一任务单。契约冻结由主线程提交 263cbf0（api/types.ts + api/client.ts bots 类型与 11 个方法）与 639d538（任务单 docs/workbench/tasks/v1.99/）；T99-4 任务单补充内层 Suspense BotEditorSlot（29a1861）。",
+  "workers": [
+    {
+      "title": "T99-1 · AI 同事后端核心（bots.py：模板 / 存储 / 记忆 / 自动化绑定 / 运行聚合 + 路由）",
+      "dispatchId": "disp-708d6daa75c5",
+      "runId": "run-3a9848010879",
+      "taskId": "otask-e59d3af5f038",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-04213fd47c",
+      "baseBranch": "feature/v1.99-ai-colleagues",
+      "diffStat": "4 files changed, +1731 -2",
+      "changedFiles": [
+        "bots.py",
+        "bridge.py",
+        "extension_runtime.py",
+        "tests/test_bots.py"
+      ],
+      "error": "",
+      "createdAt": "2026-12-23T07:38:11Z",
+      "endedAt": "2026-12-23T07:42:26Z",
+      "elapsedMs": 255000
+    },
+    {
+      "title": "T99-2 · AI 同事看板/卡片前端（BotsBoard / BotCard / botsUtils / bots.css）",
+      "dispatchId": "disp-5638a29db2bc",
+      "runId": "run-3921c9a5a641",
+      "taskId": "otask-d8da990360d2",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-5b505f8533",
+      "baseBranch": "feature/v1.99-ai-colleagues",
+      "diffStat": "7 files changed, +3213 -0",
+      "changedFiles": [
+        "web/src/components/bots/BotCard.test.tsx",
+        "web/src/components/bots/BotCard.tsx",
+        "web/src/components/bots/BotsBoard.test.tsx",
+        "web/src/components/bots/BotsBoard.tsx",
+        "web/src/components/bots/bots.css",
+        "web/src/components/bots/botsUtils.test.ts",
+        "web/src/components/bots/botsUtils.ts"
+      ],
+      "error": "",
+      "createdAt": "2026-12-23T07:38:18Z",
+      "endedAt": "2026-12-23T07:48:13Z",
+      "elapsedMs": 595000
+    },
+    {
+      "title": "T99-3 · AI 同事编辑器前端（BotEditor.tsx + botsEditor.css）",
+      "dispatchId": "disp-9e8d8b5c8f87",
+      "runId": "run-1d1056dc37b5",
+      "taskId": "otask-1917bfb8aee5",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-9588fa5f55",
+      "baseBranch": "feature/v1.99-ai-colleagues",
+      "diffStat": "3 files changed, +1145 -0",
+      "changedFiles": [
+        "web/src/components/bots/BotEditor.test.tsx",
+        "web/src/components/bots/BotEditor.tsx",
+        "web/src/components/bots/botsEditor.css"
+      ],
+      "error": "",
+      "createdAt": "2026-12-23T07:49:22Z",
+      "endedAt": "2026-12-23T07:52:19Z",
+      "elapsedMs": 176000
+    },
+    {
+      "title": "T99-4 · AI 同事导航与 App 接线（WorkspaceNav + App + worktrees E2E 断言）",
+      "dispatchId": "disp-a1b895064af8",
+      "runId": "run-f9a7f0de656f",
+      "taskId": "otask-215119d1b25b",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-b1cb4ad892",
+      "baseBranch": "feature/v1.99-ai-colleagues",
+      "diffStat": "4 files changed, +147 -19",
+      "changedFiles": [
+        "web/src/App.tsx",
+        "web/src/components/shell/WorkspaceNav.test.tsx",
+        "web/src/components/shell/WorkspaceNav.tsx",
+        "web/tests/e2e/real-bridge-worktrees.mjs"
+      ],
+      "error": "",
+      "createdAt": "2026-12-23T07:53:09Z",
+      "endedAt": "2026-12-23T07:55:17Z",
+      "elapsedMs": 128000
+    },
+    {
+      "title": "T99-5 · 真实 bridge E2E（real-bridge-bots.mjs：AI 同事全流程）",
+      "dispatchId": "disp-5b7bb07278ba",
+      "runId": "run-5a79cd9d8f08",
+      "taskId": "otask-af512aaca35f",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-28badbeedd",
+      "baseBranch": "feature/v1.99-ai-colleagues",
+      "diffStat": "2 files changed, +766 -1",
+      "changedFiles": [
+        "scripts/check-web.sh",
+        "web/tests/e2e/real-bridge-bots.mjs"
+      ],
+      "error": "",
+      "createdAt": "2026-12-23T07:56:26Z",
+      "endedAt": "2026-12-23T08:03:13Z",
+      "elapsedMs": 407000
+    }
+  ]
+}
