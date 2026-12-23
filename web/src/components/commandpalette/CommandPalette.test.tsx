@@ -1,7 +1,9 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ReactElement } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RunSummary } from '../../api/types';
 import { CommandPalette, type CommandAction, type CommandPaletteProps } from './CommandPalette';
+import { RECENT_COMMANDS_KEY } from './recentCommands';
 
 const runs: RunSummary[] = [
   { id: 'run-1', objective: '修复登录页面溢出', status: 'running' },
@@ -61,11 +63,65 @@ function selectedOptionId(): string | null {
   );
 }
 
+function optionElement(id: string): HTMLElement | undefined {
+  return screen
+    .getAllByTestId('command-palette-item')
+    .find((item) => item.getAttribute('data-command-id') === id);
+}
+
+function reopen(rerender: (ui: ReactElement) => void, props: CommandPaletteProps): void {
+  rerender(<CommandPalette {...props} open={false} />);
+  rerender(<CommandPalette {...props} open />);
+}
+
+function ensureLocalStorage(): Storage {
+  let existing: Storage | undefined;
+  try {
+    existing = window.localStorage;
+  } catch {
+    existing = undefined;
+  }
+  if (existing) return existing;
+
+  const store = new Map<string, string>();
+  const fallback: Storage = {
+    get length() {
+      return store.size;
+    },
+    clear() {
+      store.clear();
+    },
+    getItem(key: string) {
+      return store.has(key) ? store.get(key)! : null;
+    },
+    key(index: number) {
+      return Array.from(store.keys())[index] ?? null;
+    },
+    removeItem(key: string) {
+      store.delete(key);
+    },
+    setItem(key: string, value: string) {
+      store.set(key, String(value));
+    }
+  };
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    writable: true,
+    value: fallback
+  });
+  return fallback;
+}
+
+beforeEach(() => {
+  ensureLocalStorage().clear();
+});
+
 afterEach(() => {
   cleanup();
   document.body.innerHTML = '';
   document.body.style.overflow = '';
   document.body.style.paddingRight = '';
+  ensureLocalStorage().clear();
 });
 
 describe('CommandPalette', () => {
@@ -326,6 +382,142 @@ describe('CommandPalette', () => {
     expect(reopenedInput).toHaveFocus();
     expect(optionIds()).toHaveLength(4);
     expect(selectedOptionId()).toBe('run:run-1');
+  });
+
+  it('执行 action 后关闭再打开，最近使用分组置顶并写入 localStorage', () => {
+    const worktreesRun = vi.fn();
+    const { actions } = makeActions();
+    actions.push({
+      id: 'view-worktrees',
+      label: '工作树',
+      keywords: ['worktree'],
+      group: '导航',
+      run: worktreesRun
+    });
+    const { rerender, props } = setup({ actions });
+
+    fireEvent.click(optionElement('view-worktrees')!);
+
+    expect(worktreesRun).toHaveBeenCalledTimes(1);
+    expect(window.localStorage.getItem(RECENT_COMMANDS_KEY)).toBe(
+      JSON.stringify(['view-worktrees'])
+    );
+
+    reopen(rerender, props);
+
+    const groups = screen.getAllByTestId('command-palette-group');
+    expect(groups[0]).toHaveTextContent('最近使用');
+    expect(optionIds()).toEqual([
+      'view-worktrees',
+      'run:run-1',
+      'run:run-2',
+      'action:new',
+      'action:mailbox'
+    ]);
+    expect(optionIds().filter((id) => id === 'view-worktrees')).toHaveLength(1);
+  });
+
+  it('键盘 Enter 执行 action 同样记录最近使用', () => {
+    const worktreesRun = vi.fn();
+    const { rerender, props } = setup({
+      runs: [],
+      actions: [{ id: 'view-worktrees', label: '工作树', group: '导航', run: worktreesRun }]
+    });
+
+    fireEvent.keyDown(screen.getByTestId('command-palette-input'), { key: 'Enter' });
+
+    expect(worktreesRun).toHaveBeenCalledTimes(1);
+    expect(window.localStorage.getItem(RECENT_COMMANDS_KEY)).toBe(
+      JSON.stringify(['view-worktrees'])
+    );
+
+    reopen(rerender, props);
+
+    expect(screen.getAllByTestId('command-palette-group')[0]).toHaveTextContent('最近使用');
+    expect(optionIds()).toEqual(['view-worktrees']);
+  });
+
+  it('多次执行按 MRU 顺序排列，重复执行移到最前', () => {
+    const { actions } = makeActions();
+    actions.push(
+      { id: 'view-worktrees', label: '工作树', group: '导航', run: vi.fn() },
+      { id: 'view-bots', label: 'AI 同事', group: '导航', run: vi.fn() }
+    );
+    const { rerender, props } = setup({ actions });
+
+    fireEvent.click(optionElement('view-worktrees')!);
+    reopen(rerender, props);
+    expect(optionIds().slice(0, 2)).toEqual(['view-worktrees', 'run:run-1']);
+
+    fireEvent.click(optionElement('action:mailbox')!);
+    reopen(rerender, props);
+    expect(optionIds().slice(0, 3)).toEqual(['action:mailbox', 'view-worktrees', 'run:run-1']);
+
+    fireEvent.click(optionElement('view-worktrees')!);
+    reopen(rerender, props);
+    expect(optionIds().slice(0, 3)).toEqual(['view-worktrees', 'action:mailbox', 'run:run-1']);
+    expect(optionIds().filter((id) => id === 'view-worktrees')).toHaveLength(1);
+    expect(optionIds().filter((id) => id === 'action:mailbox')).toHaveLength(1);
+    expect(window.localStorage.getItem(RECENT_COMMANDS_KEY)).toBe(
+      JSON.stringify(['view-worktrees', 'action:mailbox'])
+    );
+  });
+
+  it('输入查询时按普通过滤展示，不出现重复项也不出现最近使用分组', () => {
+    const { actions } = makeActions();
+    actions.push({ id: 'view-worktrees', label: '工作树', group: '导航', run: vi.fn() });
+    window.localStorage.setItem(
+      RECENT_COMMANDS_KEY,
+      JSON.stringify(['view-worktrees', 'action:new'])
+    );
+    setup({ actions });
+    const input = screen.getByTestId('command-palette-input');
+
+    expect(screen.getAllByTestId('command-palette-group')[0]).toHaveTextContent('最近使用');
+
+    fireEvent.change(input, { target: { value: '工作树' } });
+    expect(optionIds()).toEqual(['view-worktrees']);
+    expect(
+      screen.getAllByTestId('command-palette-group').map((group) => group.textContent)
+    ).toEqual(['导航']);
+
+    fireEvent.change(input, { target: { value: 'action' } });
+    expect(optionIds()).toEqual(['action:new', 'action:mailbox']);
+
+    fireEvent.change(input, { target: { value: '' } });
+    expect(optionIds()).toEqual([
+      'view-worktrees',
+      'action:new',
+      'run:run-1',
+      'run:run-2',
+      'action:mailbox'
+    ]);
+  });
+
+  it('disabled 项点击不记录，运行项执行也不记录', () => {
+    const disabledRun = vi.fn();
+    const onSelectRun = vi.fn();
+    const { rerender, props } = setup({
+      actions: [
+        { id: 'action:disabled', label: '不可用操作', disabled: true, run: disabledRun },
+        { id: 'view-worktrees', label: '工作树', group: '导航', run: vi.fn() }
+      ],
+      onSelectRun
+    });
+
+    fireEvent.click(optionElement('action:disabled')!);
+    expect(disabledRun).not.toHaveBeenCalled();
+    expect(window.localStorage.getItem(RECENT_COMMANDS_KEY)).toBeNull();
+
+    reopen(rerender, props);
+    fireEvent.keyDown(screen.getByTestId('command-palette-input'), { key: 'Enter' });
+    expect(onSelectRun).toHaveBeenCalledWith('run-1');
+    expect(window.localStorage.getItem(RECENT_COMMANDS_KEY)).toBeNull();
+
+    reopen(rerender, props);
+    expect(
+      screen.getAllByTestId('command-palette-group').map((group) => group.textContent)
+    ).toEqual(['运行', '操作', '导航']);
   });
 
   it('同一打开周期内只执行一次，关闭后重新打开恢复可执行', () => {

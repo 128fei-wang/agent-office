@@ -10,6 +10,12 @@ import {
 import type { RunSummary } from '../../api/types';
 import { Modal } from '../modal/Modal';
 import { buildCommandItems, filterCommandItems, type CommandPaletteItem } from './commandItems';
+import {
+  applyRecentCommands,
+  loadRecentCommandIds,
+  recordRecentCommandId,
+  saveRecentCommandIds
+} from './recentCommands';
 import './commandpalette.css';
 
 export interface CommandAction {
@@ -102,12 +108,16 @@ export function CommandPalette({
   const executedRef = useRef(false);
   const [query, setQuery] = useState('');
   const [activeId, setActiveId] = useState<string | null>(null);
+  const [recentIds, setRecentIds] = useState<string[]>(() => loadRecentCommandIds());
 
   const allItems = useMemo(
     () => buildCommandItems(runs, actions, selectedRunId),
     [actions, runs, selectedRunId]
   );
-  const filteredItems = useMemo(() => filterCommandItems(allItems, query), [allItems, query]);
+  const filteredItems = useMemo(() => {
+    const sourceItems = query.trim() === '' ? applyRecentCommands(allItems, recentIds) : allItems;
+    return filterCommandItems(sourceItems, query);
+  }, [allItems, query, recentIds]);
   const groups = useMemo(() => groupCommandItems(filteredItems), [filteredItems]);
   const allItemsRef = useRef(allItems);
   allItemsRef.current = allItems;
@@ -131,8 +141,12 @@ export function CommandPalette({
     if (wasOpenRef.current) return;
     wasOpenRef.current = true;
     executedRef.current = false;
+    const storedRecentIds = loadRecentCommandIds();
+    setRecentIds(storedRecentIds);
     setQuery('');
-    setActiveId(firstEnabledItem(allItemsRef.current)?.id ?? null);
+    setActiveId(
+      firstEnabledItem(applyRecentCommands(allItemsRef.current, storedRecentIds))?.id ?? null
+    );
     inputRef.current?.focus();
   }, [open]);
 
@@ -163,6 +177,12 @@ export function CommandPalette({
       }
     } else {
       if (!item.action) return;
+      const actionId = item.action.id;
+      setRecentIds((prev) => {
+        const next = recordRecentCommandId(prev, actionId);
+        saveRecentCommandIds(next);
+        return next;
+      });
       try {
         result = item.action.run();
       } catch {
@@ -178,7 +198,9 @@ export function CommandPalette({
   function handleQueryChange(event: ChangeEvent<HTMLInputElement>): void {
     const nextQuery = event.target.value;
     setQuery(nextQuery);
-    const nextItems = filterCommandItems(allItems, nextQuery);
+    const sourceItems =
+      nextQuery.trim() === '' ? applyRecentCommands(allItems, recentIds) : allItems;
+    const nextItems = filterCommandItems(sourceItems, nextQuery);
     setActiveId(firstEnabledItem(nextItems)?.id ?? null);
   }
 
