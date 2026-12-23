@@ -1,12 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildDeliverySummary,
+  buildReworkFeedback,
   deliveryScopeLabel,
   deliveryStatusLabel,
   formatTail,
+  latestVerdict,
   normalizeDelivery,
+  reworkBudgetText,
   shortSha,
-  type DeliveryData
+  verdictLabel,
+  verdictTone,
+  type DeliveryData,
+  type DeliveryVerdict
 } from './deliveryUtils';
 
 type DeliveryOverrides = {
@@ -17,7 +23,7 @@ type DeliveryOverrides = {
   };
   comments?: Partial<DeliveryData['comments']>;
   annotations?: Partial<DeliveryData['annotations']>;
-  verdicts?: unknown[];
+  verdicts?: DeliveryVerdict[];
   rework?: Partial<DeliveryData['rework']>;
   evidence?: DeliveryData['evidence'];
   actions?: DeliveryData['actions'];
@@ -212,8 +218,31 @@ describe('deliveryUtils normalizeDelivery', () => {
         },
         comments: { total: 5, open: 2, sent: 2 },
         annotations: { count: 3 },
-        verdicts: [{ id: 'v-1' }],
-        rework: { attempts: 1, max: 3, history: [{ at: '2026-12-23T03:00:00Z' }] },
+        verdicts: [
+          {
+            id: ' v-1 ',
+            verdict: ' request_changes ',
+            summary: ' 缺少边界测试 ',
+            findings: [
+              { severity: 'major', file: ' src/a.js ', line: 3, body: ' 请补充空输入测试 ' },
+              { severity: '', file: '', line: -1, body: '' }
+            ],
+            provider: ' openai ',
+            model: ' gpt-4o ',
+            tokensIn: 120.9,
+            tokensOut: 80,
+            createdAt: ' 2026-12-23T03:00:00Z '
+          }
+        ],
+        rework: {
+          attempts: 1,
+          max: 3,
+          budgetTokens: 200000,
+          spentTokens: 1234.7,
+          escalated: false,
+          escalatedAt: ' 2026-12-23T04:00:00Z ',
+          history: [{ at: '2026-12-23T03:00:00Z', newCodeRunId: 'cr-2' }]
+        },
         evidence: [{ id: 'diff', label: '改动', value: '2 个文件 +12 -4' }],
         actions: [
           { id: 'copy_summary', label: '复制摘要' },
@@ -262,11 +291,27 @@ describe('deliveryUtils normalizeDelivery', () => {
     });
     expect(normalized?.comments).toEqual({ total: 5, open: 2, sent: 2 });
     expect(normalized?.annotations).toEqual({ count: 3 });
-    expect(normalized?.verdicts).toEqual([{ id: 'v-1' }]);
+    expect(normalized?.verdicts).toEqual([
+      {
+        id: 'v-1',
+        verdict: 'request_changes',
+        summary: '缺少边界测试',
+        findings: [{ severity: 'major', file: 'src/a.js', line: 3, body: '请补充空输入测试' }],
+        provider: 'openai',
+        model: 'gpt-4o',
+        tokensIn: 120,
+        tokensOut: 80,
+        createdAt: '2026-12-23T03:00:00Z'
+      }
+    ]);
     expect(normalized?.rework).toEqual({
       attempts: 1,
       max: 3,
-      history: [{ at: '2026-12-23T03:00:00Z' }]
+      history: [{ at: '2026-12-23T03:00:00Z', newCodeRunId: 'cr-2' }],
+      budgetTokens: 200000,
+      spentTokens: 1234,
+      escalated: false,
+      escalatedAt: '2026-12-23T04:00:00Z'
     });
     expect(normalized?.evidence).toEqual([{ id: 'diff', label: '改动', value: '2 个文件 +12 -4' }]);
     expect(normalized?.actions).toEqual([
@@ -298,7 +343,16 @@ describe('deliveryUtils normalizeDelivery', () => {
       comments: { total: 2.9, open: Number.POSITIVE_INFINITY, sent: -1 },
       annotations: { count: '3' },
       verdicts: 'bad',
-      rework: { attempts: 1.8, max: '3', history: 'bad' },
+      rework: {
+        attempts: 1.8,
+        max: '3',
+        maxAttempts: '3',
+        budgetTokens: 'bad',
+        spentTokens: -5,
+        escalated: 'true',
+        escalatedAt: 123,
+        history: 'bad'
+      },
       evidence: [
         null,
         'x',
@@ -346,6 +400,92 @@ describe('deliveryUtils normalizeDelivery', () => {
     ]);
   });
 
+  it('verdicts 逐项规范化并丢弃非对象与空记录，findings 安全降级', () => {
+    const normalized = normalizeDelivery({
+      verdicts: [
+        null,
+        'bad',
+        {},
+        {
+          id: 'v-1',
+          verdict: 'approve',
+          summary: '没有问题',
+          findings: 'bad',
+          tokensIn: -1,
+          tokensOut: '9'
+        },
+        {
+          id: 'v-2',
+          verdict: 'comment',
+          findings: [
+            null,
+            'bad',
+            { severity: 'minor', file: 'a.ts', line: '7', body: '建议改写' },
+            {}
+          ]
+        }
+      ],
+      rework: {
+        attempts: 2,
+        maxAttempts: 4,
+        budgetTokens: 1000,
+        spentTokens: 0,
+        escalated: true,
+        escalatedAt: ' 2026-12-23T05:00:00Z ',
+        history: [null, 'bad', { at: '2026-12-23T05:00:00Z', error: '启动失败' }]
+      }
+    });
+    expect(normalized?.verdicts).toEqual([
+      {
+        id: 'v-1',
+        verdict: 'approve',
+        summary: '没有问题',
+        findings: [],
+        provider: '',
+        model: '',
+        tokensIn: 0,
+        tokensOut: 0,
+        createdAt: ''
+      },
+      {
+        id: 'v-2',
+        verdict: 'comment',
+        summary: '',
+        findings: [{ severity: 'minor', file: 'a.ts', line: 7, body: '建议改写' }],
+        provider: '',
+        model: '',
+        tokensIn: 0,
+        tokensOut: 0,
+        createdAt: ''
+      }
+    ]);
+    expect(normalized?.rework).toEqual({
+      attempts: 2,
+      max: 4,
+      history: [{ at: '2026-12-23T05:00:00Z', error: '启动失败' }],
+      budgetTokens: 1000,
+      spentTokens: 0,
+      escalated: true,
+      escalatedAt: '2026-12-23T05:00:00Z'
+    });
+  });
+
+  it('rework 新字段缺省或非法时安全省略，max 可回退 maxAttempts', () => {
+    const normalized = normalizeDelivery({
+      rework: {
+        attempts: 0,
+        budgetTokens: Number.NaN,
+        spentTokens: '12',
+        escalated: 'false',
+        escalatedAt: 123
+      }
+    });
+    expect(normalized?.rework).toEqual({ attempts: 0, max: 0, history: [] });
+
+    const fallback = normalizeDelivery({ rework: { maxAttempts: 3 } });
+    expect(fallback?.rework.max).toBe(3);
+  });
+
   it('prWatch 字段按布尔/对象严格归一化', () => {
     const fromGarbage = normalizeDelivery({
       checks: {
@@ -364,6 +504,84 @@ describe('deliveryUtils normalizeDelivery', () => {
     const fromEmptyObject = normalizeDelivery({ checks: { prWatch: {} } });
     expect(fromEmptyObject?.checks.prWatch).not.toBeNull();
     expect(fromEmptyObject?.checks.prWatch?.enabled).toBe(false);
+  });
+});
+
+describe('deliveryUtils verdict and rework helpers', () => {
+  const verdict: DeliveryVerdict = {
+    id: 'v-1',
+    verdict: 'request_changes',
+    summary: '缺少边界测试',
+    findings: [
+      { severity: 'major', file: 'src/a.js', line: 3, body: '请补充空输入测试' },
+      { severity: 'minor', file: 'src/b.js', line: 0, body: '命名可更清晰' }
+    ],
+    provider: 'openai',
+    model: 'gpt-4o',
+    tokensIn: 120,
+    tokensOut: 80,
+    createdAt: '2026-12-23T03:00:00Z'
+  };
+
+  it('verdictLabel 映射三种 verdict，支持对象与字符串输入', () => {
+    expect(verdictLabel({ ...verdict, verdict: 'approve' })).toBe('通过');
+    expect(verdictLabel({ ...verdict, verdict: 'request_changes' })).toBe('需修改');
+    expect(verdictLabel({ ...verdict, verdict: 'comment' })).toBe('有建议');
+    expect(verdictLabel(' approve ')).toBe('通过');
+    expect(verdictLabel('REQUEST_CHANGES')).toBe('需修改');
+    expect(verdictLabel('comment')).toBe('有建议');
+    expect(verdictLabel('mystery')).toBe('mystery');
+    expect(verdictLabel(undefined)).toBe('未知');
+  });
+
+  it('verdictTone 映射 verdict 到既有 tone', () => {
+    expect(verdictTone('approve')).toBe('success');
+    expect(verdictTone({ ...verdict, verdict: 'request_changes' })).toBe('danger');
+    expect(verdictTone('comment')).toBe('warn');
+    expect(verdictTone('mystery')).toBe('neutral');
+    expect(verdictTone(null)).toBe('neutral');
+  });
+
+  it('reworkBudgetText 输出预算文案并在缺省时降级', () => {
+    expect(reworkBudgetText({ spentTokens: 120, budgetTokens: 200000 })).toBe(
+      '已用 120 / 200000 tokens'
+    );
+    expect(reworkBudgetText({ spentTokens: 120 })).toBe('已用 120 tokens');
+    expect(reworkBudgetText({})).toBe('已用 0 tokens');
+    expect(reworkBudgetText({ spentTokens: 0, budgetTokens: 0 })).toBe('已用 0 / 0 tokens');
+    expect(reworkBudgetText(undefined)).toBe('已用 0 tokens');
+  });
+
+  it('latestVerdict 返回最后一条，空数组返回 null', () => {
+    const older: DeliveryVerdict = {
+      ...verdict,
+      id: 'v-0',
+      verdict: 'approve',
+      createdAt: '2026-12-23T02:00:00Z'
+    };
+    expect(latestVerdict([])).toBeNull();
+    expect(latestVerdict(undefined)).toBeNull();
+    expect(latestVerdict([older, verdict])).toBe(verdict);
+  });
+
+  it('buildReworkFeedback 拼接 summary 与 findings 纯文本', () => {
+    expect(buildReworkFeedback(verdict)).toBe(
+      [
+        '缺少边界测试',
+        '[major] src/a.js:3 请补充空输入测试',
+        '[minor] src/b.js:0 命名可更清晰'
+      ].join('\n')
+    );
+    expect(buildReworkFeedback({ ...verdict, summary: '  仅摘要  ', findings: [] })).toBe('仅摘要');
+    expect(
+      buildReworkFeedback({
+        ...verdict,
+        summary: '',
+        findings: [{ severity: 'critical', file: 'x.ts', line: 9, body: '修复崩溃' }]
+      })
+    ).toBe('[critical] x.ts:9 修复崩溃');
+    expect(buildReworkFeedback({ ...verdict, summary: '', findings: [] })).toBe('');
+    expect(buildReworkFeedback(null)).toBe('');
   });
 });
 

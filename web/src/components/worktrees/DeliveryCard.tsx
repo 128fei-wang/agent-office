@@ -1,10 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   buildDeliverySummary,
+  buildReworkFeedback,
   deliveryScopeLabel,
   deliveryStatusLabel,
   formatTail,
+  latestVerdict,
+  reworkBudgetText,
   shortSha,
+  verdictLabel,
+  verdictTone,
   type DeliveryData
 } from './deliveryUtils';
 import './deliveryCard.css';
@@ -18,6 +23,23 @@ export interface DeliveryCardProps {
   onOpenWorker?: (codeRunId: string) => void;
   onOpenPr?: (url: string) => void;
   copyText?: (text: string) => Promise<void> | void;
+  onReview?: (providerId?: string) => void | Promise<void>;
+  onRequestRework?: (feedback?: string) => void | Promise<void>;
+  reviewing?: boolean;
+  reworking?: boolean;
+  reviewError?: string;
+  reworkError?: string;
+}
+
+function invokeAction(action: () => void | Promise<void>): void {
+  try {
+    const result: unknown = action();
+    if (result && typeof (result as { then?: unknown }).then === 'function') {
+      void (result as Promise<unknown>).catch(() => undefined);
+    }
+  } catch {
+    // 错误由上层通过 reviewError / reworkError 展示。
+  }
 }
 
 const MAX_FILES = 50;
@@ -65,7 +87,13 @@ export function DeliveryCard({
   onClose,
   onOpenWorker,
   onOpenPr,
-  copyText
+  copyText,
+  onReview,
+  onRequestRework,
+  reviewing = false,
+  reworking = false,
+  reviewError = '',
+  reworkError = ''
 }: DeliveryCardProps): JSX.Element {
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
@@ -169,6 +197,12 @@ export function DeliveryCard({
           onClose={onClose}
           onOpenWorker={onOpenWorker}
           onOpenPr={openPr}
+          onReview={onReview}
+          onRequestRework={onRequestRework}
+          reviewing={reviewing}
+          reworking={reworking}
+          reviewError={reviewError}
+          reworkError={reworkError}
         />
       ) : null}
     </section>
@@ -182,6 +216,12 @@ interface DeliveryBodyProps {
   onClose?: () => void;
   onOpenWorker?: (codeRunId: string) => void;
   onOpenPr: (url: string) => void;
+  onReview?: (providerId?: string) => void | Promise<void>;
+  onRequestRework?: (feedback?: string) => void | Promise<void>;
+  reviewing: boolean;
+  reworking: boolean;
+  reviewError: string;
+  reworkError: string;
 }
 
 function DeliveryBody({
@@ -190,9 +230,35 @@ function DeliveryBody({
   onCopySummary,
   onClose,
   onOpenWorker,
-  onOpenPr
+  onOpenPr,
+  onReview,
+  onRequestRework,
+  reviewing,
+  reworking,
+  reviewError,
+  reworkError
 }: DeliveryBodyProps): JSX.Element {
   const { target, diff, checks, comments, annotations, evidence, actions } = delivery;
+  const verdicts = Array.isArray(delivery.verdicts) ? delivery.verdicts : [];
+  const rework = delivery.rework ?? { attempts: 0, max: 0, history: [] };
+  const latest = latestVerdict(verdicts);
+  const orderedVerdicts = [...verdicts].reverse();
+  const historyRows = Array.isArray(rework.history) ? rework.history.slice(-3).reverse() : [];
+  const reworkReachedLimit = rework.attempts >= rework.max;
+  const reworkDisabled = Boolean(reworking) || reworkReachedLimit;
+  const showReviewSection = Boolean(onReview || onRequestRework);
+
+  const handleReview = useCallback(() => {
+    if (!onReview || reviewing) return;
+    invokeAction(() => onReview());
+  }, [onReview, reviewing]);
+
+  const handleRequestRework = useCallback(() => {
+    if (!onRequestRework || reworking || reworkReachedLimit) return;
+    const feedback = latest ? buildReworkFeedback(latest) : undefined;
+    invokeAction(() => onRequestRework(feedback));
+  }, [latest, onRequestRework, reworkReachedLimit, reworking]);
+
   const title = target.title || target.codeRunId || '未命名任务';
   const agentParts = [target.agentKind, target.model].filter((part) => part.trim().length > 0);
   const agentText = agentParts.length > 0 ? agentParts.join(' · ') : '—';
@@ -401,6 +467,183 @@ function DeliveryBody({
           )}
         </section>
 
+        {showReviewSection ? (
+          <section
+            className="ao-delivery-card__section"
+            data-testid="delivery-ai-review-section"
+            aria-label="AI 审阅"
+          >
+            <h3 className="ao-delivery-card__section-title">AI 审阅</h3>
+            <div className="ao-delivery-card__actions">
+              {onReview ? (
+                <button
+                  type="button"
+                  className="ao-delivery-card__button is-primary"
+                  data-testid="delivery-ai-review"
+                  disabled={reviewing}
+                  aria-busy={reviewing || undefined}
+                  onClick={handleReview}
+                >
+                  {reviewing ? 'AI 审阅中…' : 'AI 审阅'}
+                </button>
+              ) : null}
+              {onRequestRework ? (
+                <button
+                  type="button"
+                  className="ao-delivery-card__button"
+                  data-testid="delivery-request-rework"
+                  disabled={reworkDisabled}
+                  aria-busy={reworking || undefined}
+                  onClick={handleRequestRework}
+                >
+                  发回返工
+                </button>
+              ) : null}
+            </div>
+
+            {reviewError ? (
+              <p
+                className="ao-delivery-card__watch-error"
+                data-testid="delivery-review-error"
+                role="alert"
+              >
+                {reviewError}
+              </p>
+            ) : null}
+
+            {orderedVerdicts.length > 0 ? (
+              <div className="ao-delivery-card__verdicts">
+                {orderedVerdicts.map((verdict, index) => {
+                  const tone = verdictTone(verdict);
+                  const findings = Array.isArray(verdict.findings) ? verdict.findings : [];
+                  const providerModel = [verdict.provider, verdict.model]
+                    .filter((part) => typeof part === 'string' && part.trim().length > 0)
+                    .join('/');
+                  return (
+                    <article
+                      key={`${verdict.id || 'verdict'}-${index}`}
+                      className="ao-delivery-card__watch"
+                      data-testid="delivery-verdict"
+                      data-tone={tone}
+                    >
+                      <div className="ao-delivery-card__row">
+                        <span
+                          className="ao-delivery-card__scope"
+                          data-testid="delivery-verdict-badge"
+                          data-tone={tone}
+                        >
+                          {verdictLabel(verdict)}
+                        </span>
+                        <span
+                          className="ao-delivery-card__line"
+                          data-testid="delivery-verdict-summary"
+                        >
+                          {verdict.summary}
+                        </span>
+                      </div>
+                      {findings.length > 0 ? (
+                        <ul
+                          className="ao-delivery-card__files"
+                          data-testid="delivery-verdict-findings"
+                        >
+                          {findings.map((finding, findingIndex) => (
+                            <li
+                              key={`${finding.file || 'finding'}-${findingIndex}`}
+                              data-testid="delivery-verdict-finding"
+                            >
+                              {`[${finding.severity}] ${finding.file}:${finding.line} ${finding.body}`}
+                            </li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <p
+                          className="ao-delivery-card__line is-muted"
+                          data-testid="delivery-verdict-empty-findings"
+                        >
+                          无具体问题
+                        </p>
+                      )}
+                      <div
+                        className="ao-delivery-card__meta-row"
+                        data-testid="delivery-verdict-meta"
+                      >
+                        <span className="ao-delivery-card__meta-value">{providerModel || '—'}</span>
+                        <span
+                          className="ao-delivery-card__meta-value"
+                          data-testid="delivery-verdict-tokens"
+                        >
+                          {`tokens ${verdict.tokensIn} / ${verdict.tokensOut}`}
+                        </span>
+                        {verdict.createdAt ? (
+                          <time
+                            className="ao-delivery-card__meta-value"
+                            dateTime={verdict.createdAt}
+                          >
+                            {verdict.createdAt}
+                          </time>
+                        ) : null}
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            ) : null}
+
+            <div className="ao-delivery-card__watch" data-testid="delivery-rework-progress">
+              <div className="ao-delivery-card__row">
+                <span className="ao-delivery-card__label">返工进度</span>
+                <span
+                  className="ao-delivery-card__value"
+                  data-testid="delivery-rework-count"
+                >{`返工 ${rework.attempts}/${rework.max}`}</span>
+              </div>
+              <div className="ao-delivery-card__row">
+                <span className="ao-delivery-card__label">Token 预算</span>
+                <span className="ao-delivery-card__value" data-testid="delivery-rework-budget">
+                  {reworkBudgetText(rework)}
+                </span>
+              </div>
+              {historyRows.length > 0 ? (
+                <ul className="ao-delivery-card__files" data-testid="delivery-rework-history">
+                  {historyRows.map((entry, index) => {
+                    const row =
+                      entry && typeof entry === 'object' ? (entry as Record<string, unknown>) : {};
+                    const at = typeof row.at === 'string' ? row.at : '';
+                    const newCodeRunId =
+                      typeof row.newCodeRunId === 'string' ? row.newCodeRunId : '';
+                    const errorText = typeof row.error === 'string' ? row.error : '';
+                    const detail = newCodeRunId || errorText;
+                    return (
+                      <li key={`history-${index}`} data-testid="delivery-rework-history-item">
+                        {[at, detail].filter((part) => part.length > 0).join(' · ') || '—'}
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : null}
+              {rework.escalated ? (
+                <p
+                  className="ao-delivery-card__notice"
+                  data-testid="delivery-rework-escalated"
+                  role="status"
+                >
+                  返工已达上限，已升级到 Needs You
+                </p>
+              ) : null}
+            </div>
+
+            {reworkError ? (
+              <p
+                className="ao-delivery-card__watch-error"
+                data-testid="delivery-rework-error"
+                role="alert"
+              >
+                {reworkError}
+              </p>
+            ) : null}
+          </section>
+        ) : null}
+
         {actions.length > 0 ? (
           <section
             className="ao-delivery-card__section"
@@ -451,6 +694,38 @@ function DeliveryBody({
                       onClick={() => onOpenWorker?.(target.codeRunId)}
                     >
                       {action.label || '查看 Worker 详情'}
+                    </button>
+                  );
+                }
+                if (action.id === 'ai_review') {
+                  if (!onReview) return null;
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      className="ao-delivery-card__button"
+                      data-testid="delivery-action-ai_review"
+                      disabled={reviewing}
+                      aria-busy={reviewing || undefined}
+                      onClick={handleReview}
+                    >
+                      {action.label || 'AI 审阅'}
+                    </button>
+                  );
+                }
+                if (action.id === 'request_rework') {
+                  if (!onRequestRework) return null;
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      className="ao-delivery-card__button"
+                      data-testid="delivery-action-request_rework"
+                      disabled={reworkDisabled}
+                      aria-busy={reworking || undefined}
+                      onClick={handleRequestRework}
+                    >
+                      {action.label || '发回返工'}
                     </button>
                   );
                 }

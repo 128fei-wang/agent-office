@@ -16,6 +16,40 @@ export interface DeliveryPrWatch {
   lastError: string;
 }
 
+export interface DeliveryFinding {
+  severity: string;
+  file: string;
+  line: number;
+  body: string;
+}
+
+export interface DeliveryVerdict {
+  id: string;
+  verdict: string;
+  summary: string;
+  findings: DeliveryFinding[];
+  provider: string;
+  model: string;
+  tokensIn: number;
+  tokensOut: number;
+  createdAt: string;
+}
+
+export interface DeliveryReworkHistoryEntry {
+  fingerprint?: string;
+  at?: string;
+  reason?: string;
+  verdictId?: string;
+  fromCodeRunId?: string;
+  newCodeRunId?: string;
+  tokensIn?: number;
+  tokensOut?: number;
+  error?: string;
+  [key: string]: unknown;
+}
+
+export type VerdictTone = 'success' | 'warn' | 'danger' | 'neutral' | 'accent';
+
 export interface DeliveryData {
   target: {
     codeRunId: string;
@@ -50,11 +84,15 @@ export interface DeliveryData {
   annotations: {
     count: number;
   };
-  verdicts: unknown[];
+  verdicts: DeliveryVerdict[];
   rework: {
     attempts: number;
     max: number;
-    history: unknown[];
+    history: DeliveryReworkHistoryEntry[];
+    budgetTokens?: number;
+    spentTokens?: number;
+    escalated?: boolean;
+    escalatedAt?: string;
   };
   evidence: {
     id: string;
@@ -100,6 +138,22 @@ function rawText(value: unknown): string {
 function count(value: unknown): number {
   if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return 0;
   return Math.floor(value);
+}
+
+function optionalCount(value: unknown): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return undefined;
+  return Math.floor(value);
+}
+
+function lineNumber(value: unknown): number {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return Math.max(0, Math.floor(value));
+  }
+  if (typeof value === 'string') {
+    const parsed = Number(value.trim());
+    if (Number.isFinite(parsed)) return Math.max(0, Math.floor(parsed));
+  }
+  return 0;
 }
 
 function bool(value: unknown): boolean {
@@ -159,6 +213,84 @@ function normalizeActions(value: unknown): DeliveryData['actions'] {
     result.push(action);
   }
   return result;
+}
+
+function normalizeFindings(value: unknown): DeliveryFinding[] {
+  if (!Array.isArray(value)) return [];
+  const result: DeliveryFinding[] = [];
+  for (const item of value) {
+    if (!isRecord(item)) continue;
+    const finding: DeliveryFinding = {
+      severity: text(item.severity),
+      file: text(item.file),
+      line: lineNumber(item.line),
+      body: text(item.body)
+    };
+    if (!finding.severity && !finding.file && !finding.line && !finding.body) continue;
+    result.push(finding);
+  }
+  return result;
+}
+
+function normalizeVerdicts(value: unknown): DeliveryVerdict[] {
+  if (!Array.isArray(value)) return [];
+  const result: DeliveryVerdict[] = [];
+  for (const item of value) {
+    if (!isRecord(item)) continue;
+    const verdict: DeliveryVerdict = {
+      id: text(item.id),
+      verdict: text(item.verdict),
+      summary: text(item.summary),
+      findings: normalizeFindings(item.findings),
+      provider: text(item.provider),
+      model: text(item.model),
+      tokensIn: count(item.tokensIn),
+      tokensOut: count(item.tokensOut),
+      createdAt: text(item.createdAt)
+    };
+    if (
+      !verdict.id &&
+      !verdict.verdict &&
+      !verdict.summary &&
+      !verdict.provider &&
+      !verdict.model &&
+      !verdict.createdAt &&
+      verdict.findings.length === 0 &&
+      verdict.tokensIn === 0 &&
+      verdict.tokensOut === 0
+    ) {
+      continue;
+    }
+    result.push(verdict);
+  }
+  return result;
+}
+
+function normalizeReworkHistory(value: unknown): DeliveryReworkHistoryEntry[] {
+  if (!Array.isArray(value)) return [];
+  const result: DeliveryReworkHistoryEntry[] = [];
+  for (const item of value) {
+    if (!isRecord(item)) continue;
+    result.push({ ...item });
+  }
+  return result;
+}
+
+function normalizeRework(raw: Record<string, unknown>): DeliveryData['rework'] {
+  const rework: DeliveryData['rework'] = {
+    attempts: count(raw.attempts),
+    max: count(raw.max ?? raw.maxAttempts),
+    history: normalizeReworkHistory(raw.history)
+  };
+  const budgetTokens = optionalCount(raw.budgetTokens);
+  if (budgetTokens !== undefined) rework.budgetTokens = budgetTokens;
+  const spentTokens = optionalCount(raw.spentTokens);
+  if (spentTokens !== undefined) rework.spentTokens = spentTokens;
+  if (typeof raw.escalated === 'boolean') rework.escalated = raw.escalated;
+  if (typeof raw.escalatedAt === 'string') {
+    rework.escalatedAt = raw.escalatedAt.trim();
+  }
+  return rework;
 }
 
 /**
@@ -228,12 +360,8 @@ export function normalizeDelivery(raw: unknown): DeliveryData | null {
     annotations: {
       count: count(annotations.count)
     },
-    verdicts: Array.isArray(source.verdicts) ? [...source.verdicts] : [],
-    rework: {
-      attempts: count(rework.attempts),
-      max: count(rework.max),
-      history: Array.isArray(rework.history) ? [...rework.history] : []
-    },
+    verdicts: normalizeVerdicts(source.verdicts ?? rework.verdicts),
+    rework: normalizeRework(rework),
     evidence: normalizeEvidence(source.evidence),
     actions: normalizeActions(source.actions)
   };
@@ -264,6 +392,74 @@ export function formatTail(text: string, max = 1200): string {
   if (limit <= 0) return '';
   if (text.length <= limit) return text;
   return text.slice(text.length - limit);
+}
+
+type VerdictInput = DeliveryVerdict | Pick<DeliveryVerdict, 'verdict'> | string | null | undefined;
+
+function verdictKey(value: VerdictInput): string {
+  if (typeof value === 'string') return value.trim().toLowerCase();
+  if (value && typeof value === 'object' && typeof value.verdict === 'string') {
+    return value.verdict.trim().toLowerCase();
+  }
+  return '';
+}
+
+export function verdictLabel(value: VerdictInput): string {
+  const key = verdictKey(value);
+  if (key === 'approve') return '通过';
+  if (key === 'request_changes') return '需修改';
+  if (key === 'comment') return '有建议';
+  return key || '未知';
+}
+
+export function verdictTone(value: VerdictInput): VerdictTone {
+  const key = verdictKey(value);
+  if (key === 'approve') return 'success';
+  if (key === 'request_changes') return 'danger';
+  if (key === 'comment') return 'warn';
+  return 'neutral';
+}
+
+export function reworkBudgetText(
+  rework:
+    | Pick<DeliveryData['rework'], 'budgetTokens' | 'spentTokens'>
+    | DeliveryData['rework']
+    | null
+    | undefined
+): string {
+  const spent = optionalCount(rework?.spentTokens) ?? 0;
+  const budget = optionalCount(rework?.budgetTokens);
+  if (budget !== undefined) return `已用 ${spent} / ${budget} tokens`;
+  return `已用 ${spent} tokens`;
+}
+
+export function latestVerdict<T extends { verdict?: unknown }>(
+  verdicts: readonly T[] | null | undefined
+): T | null {
+  if (!Array.isArray(verdicts) || verdicts.length === 0) return null;
+  for (let index = verdicts.length - 1; index >= 0; index -= 1) {
+    const verdict = verdicts[index];
+    if (verdict && typeof verdict === 'object') return verdict;
+  }
+  return null;
+}
+
+export function buildReworkFeedback(verdict: Partial<DeliveryVerdict> | null | undefined): string {
+  if (!verdict || typeof verdict !== 'object') return '';
+  const lines: string[] = [];
+  const summary = text(verdict.summary);
+  if (summary) lines.push(summary);
+  const findings = Array.isArray(verdict.findings) ? verdict.findings : [];
+  for (const finding of findings) {
+    if (!finding || typeof finding !== 'object') continue;
+    const severity = text(finding.severity);
+    const file = text(finding.file);
+    const line = lineNumber(finding.line);
+    const body = text(finding.body);
+    if (!severity && !file && !line && !body) continue;
+    lines.push(`[${severity || 'info'}] ${file}:${line} ${body}`.trimEnd());
+  }
+  return lines.join('\n');
 }
 
 export function buildDeliverySummary(data: DeliveryData): string {
