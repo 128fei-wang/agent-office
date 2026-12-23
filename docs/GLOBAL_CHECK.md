@@ -431,3 +431,12 @@ bash scripts/deep-check.sh
 - 部署与真实入口走查（2026-12-23）：同步安装副本到 `AgentOffice.app/Contents/Resources/app`（Synced 2.2.0），重启 bridge（pid 98425）/ serve（pid 98428）；`/health` `ok=true version=2.2.0 bootId=666c9cb07036a33d`，根页面 200；无头浏览器走查（`verify_220.cjs` / `verify_220_tunnel.cjs`）：工作树筛选 5 chips、「待验收」显示 4 / 50、搜索空态与清除；Needs You 类型 8 chips、「返工升级」空态；公网入口 7.1s 开启（徽标「来源：localhost.run」、公网 Agent Card 200）、0.5s 关闭；零控制台错误。走查发现 A2A Agent Card `url` 固定 `http://`（https 隧道下不匹配）→ 排入 v2.3.0（T230-3）。
 - 2.2.0 尚未完成：工作树筛选不跨刷新持久化；搜索为子串匹配；Needs You 筛选单选；tunnel provider 仅展示。
 
+## 2.3.0（2026-12-23）
+
+最近一次本机结果（2026-12-23，2.3.0）：Python 全量待回填；前端待回填；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在干净 worktree 执行。
+- 新增（2.3.0，稳定好手感）：网络错误统一中文文案（`NETWORK_UNREACHABLE_MESSAGE` / `isNetworkErrorMessage`、`request()` 抛 `network_error`）；StatusBar 离线重连态「离线 · 正在重连…」；A2A Agent Card `url` 与 `/join` `__AO_JOIN_BASE__` 跟随隧道 https 基址（`_public_base` + `public_base_getter`）。
+- Python 全量（2026-12-23）：待回填。
+- 前端检查（2026-12-23）：待回填。
+- 三轮发布门禁：待回填。
+- 部署与真实入口走查：待回填。
+- 2.3.0 尚未完成：待回填。
