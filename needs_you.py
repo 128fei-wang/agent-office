@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Read-only unified "Needs You" aggregation across four sources.
+"""Read-only unified "Needs You" aggregation across five sources.
 
 Sources:
 - Main-session pending permissions (``agent_chat.pending_permission_items()``)
 - Unresolved orchestration gates
 - Failed / waiting worker dispatches (orchestration)
 - Pending workflow asks
+- Unacknowledged external agent task results
 
 The collector never writes to disk, never stores read state, and never changes
 any source's submit API.  Source failures are isolated so a partial outage
@@ -57,6 +58,7 @@ DEFAULT_TITLE_LIMIT = 120
 PERMISSION_DETAIL_LIMIT = 300
 QUESTION_DETAIL_LIMIT = 500
 DISPATCH_DETAIL_LIMIT = 300
+EXTERNAL_DETAIL_LIMIT = 300
 GATE_OPTIONS_LIMIT = 10
 INPUT_SUMMARY_LIMIT = 300
 
@@ -152,12 +154,14 @@ class NeedsYouCollector:
     """Aggregate all "Needs You" sources into one read-only item list."""
 
     def __init__(self, state_dir, *, orchestration=None, workflows=None,
-                 agent_chat_module=None, workspaces=None):
+                 agent_chat_module=None, workspaces=None,
+                 external_agents=None):
         self.state_dir = Path(state_dir) if state_dir is not None else None
         self.orchestration = orchestration
         self.workflows = workflows
         self.agent_chat_module = agent_chat_module
         self.workspaces = workspaces
+        self.external_agents = external_agents
 
     # ------------------------------------------------------------- public
     def collect(self) -> Dict[str, Any]:
@@ -166,6 +170,7 @@ class NeedsYouCollector:
             self._collect_permissions,
             self._collect_orchestration,
             self._collect_workflow_asks,
+            self._collect_external_agents,
         ):
             try:
                 rows = source()
@@ -515,6 +520,59 @@ class NeedsYouCollector:
         items.extend(waiting_items)
         return items
 
+    # ---------------------------------------------------- external agents
+    def _collect_external_agents(self) -> List[Dict[str, Any]]:
+        store = self.external_agents
+        if store is None:
+            return []
+        pending_fn = getattr(store, "pending_results", None)
+        if not callable(pending_fn):
+            return []
+        try:
+            rows = pending_fn()
+        except Exception:
+            return []
+        if not isinstance(rows, list):
+            return []
+        items: List[Dict[str, Any]] = []
+        for task in rows:
+            if not isinstance(task, dict):
+                continue
+            try:
+                task_id = _text(task.get("id"))
+                if not task_id:
+                    continue
+                title_text = _text(task.get("title")) or task_id
+                result = task.get("result")
+                result = result if isinstance(result, dict) else {}
+                failed = (
+                    _text(task.get("status")).lower() == "failed"
+                    or result.get("ok") is False)
+                prefix = "外部 Agent 失败：" if failed else "外部 Agent 完成："
+                detail = _text(result.get("output"))
+                if len(detail) > EXTERNAL_DETAIL_LIMIT:
+                    detail = detail[-EXTERNAL_DETAIL_LIMIT:]
+                items.append({
+                    "id": "external_result:%s" % task_id,
+                    "kind": "external_result",
+                    "source": "external_agents",
+                    "workspaceId": "",
+                    "title": _clip(prefix + title_text, DEFAULT_TITLE_LIMIT),
+                    "detail": detail,
+                    "createdAt": str(task.get("completedAt") or ""),
+                    "actions": [{"id": "view", "label": "查看结果"}],
+                    "risk": "low",
+                    "options": [],
+                    "deepLink": {
+                        "view": "external",
+                        "agentId": str(task.get("agentId") or ""),
+                        "taskId": task_id,
+                    },
+                })
+            except Exception:
+                continue
+        return items
+
     # ------------------------------------------------------------ workflows
     def _collect_workflow_asks(self) -> List[Dict[str, Any]]:
         wf = self.workflows
@@ -579,7 +637,8 @@ class NeedsYouCollector:
 
 
 def collect(state_dir=None, *, orchestration=None, workflows=None,
-            agent_chat_module=None, workspaces=None) -> Dict[str, Any]:
+            agent_chat_module=None, workspaces=None,
+            external_agents=None) -> Dict[str, Any]:
     """Module-level convenience wrapper around :class:`NeedsYouCollector`."""
     return NeedsYouCollector(
         state_dir,
@@ -587,4 +646,5 @@ def collect(state_dir=None, *, orchestration=None, workflows=None,
         workflows=workflows,
         agent_chat_module=agent_chat_module,
         workspaces=workspaces,
+        external_agents=external_agents,
     ).collect()
