@@ -49,6 +49,16 @@ describe('ShortcutsHelpModal', () => {
     expect(keycaps.map((keycap) => keycap.textContent)).toContain('⌘K');
     expect(keycaps.map((keycap) => keycap.textContent)).toContain('?');
     expect(keycaps.map((keycap) => keycap.textContent)).toContain('Esc');
+
+    const listGroup = groups.find(
+      (group) => within(group).getByRole('heading').textContent === '列表'
+    );
+    expect(listGroup).toBeDefined();
+    expect(
+      within(listGroup as HTMLElement)
+        .getAllByTestId('shortcut-key')
+        .map((keycap) => keycap.textContent)
+    ).toEqual(['J', 'K', 'Home', 'End']);
   });
 
   it('点击关闭按钮调用 onClose', () => {

@@ -116,6 +116,7 @@ describe('buildNavigationCommands', () => {
     const command = actions[actions.length - 1];
     expect(command.label).toBe('键盘快捷键');
     expect(command.group).toBe('导航');
+    expect(command.hint).toBe('?');
     expect(command.keywords).toEqual(
       expect.arrayContaining(['shortcut', 'shortcuts', 'keyboard', 'help', '快捷键', '帮助'])
     );
@@ -132,66 +133,85 @@ describe('buildNavigationCommands', () => {
     expect(actions.map((action) => action.id)).not.toContain('shortcuts-help');
   });
 
-  it('activeView 命中的视图命令带「当前」hint，其余命令无 hint', () => {
-    const viewIds = [
-      'view-main',
-      'view-worktrees',
-      'view-bots',
-      'view-timeline',
-      'view-workflows',
-      'view-ecosystem'
-    ];
+  it('activeView 命中的视图命令带「当前」hint，其余视图命令显示 g <key>，其它命令无 hint', () => {
+    const expectedHints: Record<string, string> = {
+      'view-main': 'g m',
+      'view-worktrees': '当前',
+      'view-bots': 'g b',
+      'view-timeline': 'g t',
+      'view-workflows': 'g f',
+      'view-ecosystem': 'g e'
+    };
     const actions = buildNavigationCommands({ ...makeHandlers(), activeView: 'worktrees' });
     const byId = new Map(actions.map((action) => [action.id, action]));
 
-    expect(byId.get('view-worktrees')?.hint).toBe('当前');
-    for (const id of viewIds) {
-      if (id === 'view-worktrees') continue;
-      expect(byId.get(id)?.hint).toBeUndefined();
+    for (const [id, hint] of Object.entries(expectedHints)) {
+      expect(byId.get(id)?.hint).toBe(hint);
     }
     for (const id of ['open-external-agents', 'open-remote-hosts', 'cycle-theme']) {
       expect(byId.get(id)?.hint).toBeUndefined();
     }
   });
 
-  it('activeView 为 main 时 view-main 带「当前」hint', () => {
+  it('activeView 为 main 时 view-main 带「当前」hint，其余视图显示各自快捷键', () => {
     const actions = buildNavigationCommands({ ...makeHandlers(), activeView: 'main' });
     const byId = new Map(actions.map((action) => [action.id, action]));
 
     expect(byId.get('view-main')?.hint).toBe('当前');
-    for (const id of [
-      'view-worktrees',
-      'view-bots',
-      'view-timeline',
-      'view-workflows',
-      'view-ecosystem'
-    ]) {
-      expect(byId.get(id)?.hint).toBeUndefined();
+    const expectedHints: Record<string, string> = {
+      'view-worktrees': 'g w',
+      'view-bots': 'g b',
+      'view-timeline': 'g t',
+      'view-workflows': 'g f',
+      'view-ecosystem': 'g e'
+    };
+    for (const [id, hint] of Object.entries(expectedHints)) {
+      expect(byId.get(id)?.hint).toBe(hint);
     }
   });
 
-  it('不传 activeView 时所有视图命令无 hint，外部与主题命令不受影响', () => {
+  it('不传 activeView 时 6 个视图命令分别显示 g m/w/b/t/f/e 提示', () => {
     const actions = buildNavigationCommands({
       ...makeHandlers('dark'),
       onOpenShortcutsHelp: vi.fn()
     });
     const byId = new Map(actions.map((action) => [action.id, action]));
 
-    for (const id of [
-      'view-main',
-      'view-worktrees',
-      'view-bots',
-      'view-timeline',
-      'view-workflows',
-      'view-ecosystem',
-      'open-external-agents',
-      'open-remote-hosts',
-      'cycle-theme',
-      'shortcuts-help'
-    ]) {
+    const expectedViewHints: Record<string, string> = {
+      'view-main': 'g m',
+      'view-worktrees': 'g w',
+      'view-bots': 'g b',
+      'view-timeline': 'g t',
+      'view-workflows': 'g f',
+      'view-ecosystem': 'g e'
+    };
+    for (const [id, hint] of Object.entries(expectedViewHints)) {
+      expect(byId.get(id)?.hint).toBe(hint);
+    }
+    for (const id of ['open-external-agents', 'open-remote-hosts', 'cycle-theme']) {
       expect(byId.get(id)?.hint).toBeUndefined();
     }
+    expect(byId.get('shortcuts-help')?.hint).toBe('?');
     expect(byId.get('cycle-theme')?.label).toContain('深色');
+  });
+
+  it('shortcuts-help 带 ? hint，提供/不提供时其余命令一致', () => {
+    const without = buildNavigationCommands(makeHandlers('light'));
+    const withHelp = buildNavigationCommands({
+      ...makeHandlers('light'),
+      onOpenShortcutsHelp: vi.fn()
+    });
+
+    const withoutById = new Map(without.map((action) => [action.id, action]));
+    const withById = new Map(withHelp.map((action) => [action.id, action]));
+
+    expect(withHelp.length).toBe(without.length + 1);
+    expect(withById.get('shortcuts-help')?.hint).toBe('?');
+    expect(withoutById.has('shortcuts-help')).toBe(false);
+    for (const action of without) {
+      expect(withById.get(action.id)?.hint).toBe(action.hint);
+      expect(withById.get(action.id)?.label).toBe(action.label);
+    }
   });
 
   it('主题命令 hint 与 activeView 无关且保持原样', () => {
@@ -199,6 +219,7 @@ describe('buildNavigationCommands', () => {
     const byId = new Map(actions.map((action) => [action.id, action]));
 
     expect(byId.get('view-ecosystem')?.hint).toBe('当前');
+    expect(byId.get('view-main')?.hint).toBe('g m');
     expect(byId.get('cycle-theme')?.hint).toBeUndefined();
     expect(byId.get('cycle-theme')?.label).toContain('浅色');
     expect(byId.get('open-external-agents')?.hint).toBeUndefined();

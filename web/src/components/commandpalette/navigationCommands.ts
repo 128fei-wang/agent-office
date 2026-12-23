@@ -1,4 +1,5 @@
 import type { CommandAction } from './CommandPalette';
+import { VIEW_SHORTCUT_KEYS } from '../shell/shortcuts';
 
 export type NavigationView = 'main' | 'worktrees' | 'bots' | 'timeline' | 'workflows' | 'ecosystem';
 
@@ -24,8 +25,9 @@ export function themeCommandLabel(themePreference?: string): string {
 }
 
 export function buildNavigationCommands(handlers: NavigationHandlers): CommandAction[] {
-  const currentHint = (view: NavigationView) =>
-    handlers.activeView === view ? { hint: '当前' } : {};
+  const currentHint = (view: NavigationView) => ({
+    hint: handlers.activeView === view ? '当前' : `g ${VIEW_SHORTCUT_KEYS[view]}`
+  });
 
   const commands: CommandAction[] = [
     {
@@ -116,6 +118,7 @@ export function buildNavigationCommands(handlers: NavigationHandlers): CommandAc
       label: '键盘快捷键',
       keywords: ['shortcut', 'shortcuts', 'keyboard', 'help', '快捷键', '帮助'],
       group: '导航',
+      hint: '?',
       run: () => handlers.onOpenShortcutsHelp?.()
     });
   }

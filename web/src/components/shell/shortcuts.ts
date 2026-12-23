@@ -78,6 +78,15 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     }))
   },
   {
+    title: '列表',
+    rows: [
+      { keys: ['J'], label: '下一项（Needs You 收件箱 / 工作树看板）' },
+      { keys: ['K'], label: '上一项（Needs You 收件箱 / 工作树看板）' },
+      { keys: ['Home'], label: '第一项' },
+      { keys: ['End'], label: '最后一项' }
+    ]
+  },
+  {
     title: '全局',
     rows: [
       { keys: ['⌘K'], label: '快速打开命令面板' },
