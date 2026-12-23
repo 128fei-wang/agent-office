@@ -66,9 +66,9 @@
 - **StatusBar 离线重连态**：`StatusBar.tsx` 网络错误（等于 `NETWORK_UNREACHABLE_MESSAGE` 或 `isNetworkErrorMessage`）→ `statusbar-offline`「离线 · 正在重连…」（`role="status"`，title 保留原因）；普通错误维持 `ao-statusbar-error`；无错维持「已连接」并加 `statusbar-connected`；`shell.css` 新增 `.ao-statusbar-offline-text` 等 tokens-only 样式。
 - **A2A Card / 连接器脚本基址跟随隧道**：`external_agents.py` `_public_base()`（getter hostname 匹配 → 公网基址；否则 `X-Forwarded-Proto` http/https；否则 `http://`）；`ExternalAgentServer(..., public_base_getter=None)` 透传到 handler；`extension_runtime.py` 创建时注入 `lambda: self._external_tunnel_base()`；`_handle_agent_card` 与 `/join` 的 `__AO_JOIN_BASE__` 改用 `_public_base()`。
 - **工作台作业**：T230-1（`disp-013b21d96c43` → `e08b690`，13 文件 +126 -15）、T230-3（`disp-640b7ec618cd` → `48b7f83`，4 文件 +232 -4）、T230-2（`disp-b5d95f6be36a` → `ddbe0b7`，3 文件 +73 -3）由 Claude Code Worker 完成并经主线程复测 accept。
-- **独立复验（2026-12-23）**：待回填。
+- **独立复验（2026-12-23，提交 `7c23779` 的干净 worktree）**：`python3 -m unittest discover -s tests` **1162 项 OK（466.235s）**；`pnpm --dir web test --run` **128 个测试文件 / 1476 项 Vitest 通过**；`pnpm --dir web typecheck` / `lint` / `format:check` / `build` 通过；`bash scripts/check-web.sh` 全绿（mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
 - **发布门禁与部署**：待回填。
-- **尚未完成（如实列出）**：待回填。
+- **尚未完成（如实列出）**：网络错误仅识别浏览器 fetch 层文案（其它错误仍原文）；离线期间 StatusBar `title` 仍保留原始错误串；cloudflared quick tunnel 在本机网络仍 429 → 自动回退 localhost.run（provider 不保证 cloudflared）；首次开启隧道的瞬时 503 未定位根因（重试即成功）；公网入口与 A2A 端点无内建鉴权之外的新增访问控制。
 
 ## 2.2.0 验收证据（2026-12-23）
 

@@ -433,10 +433,10 @@ bash scripts/deep-check.sh
 
 ## 2.3.0（2026-12-23）
 
-最近一次本机结果（2026-12-23，2.3.0）：Python 全量待回填；前端待回填；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在干净 worktree 执行。
+最近一次本机结果（2026-12-23，2.3.0）：Python 全量 1162 项 OK；前端 128 文件 / 1476 项 Vitest + 20 套真实 bridge E2E 通过；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在提交 `7c23779` 的干净 worktree 执行。
 - 新增（2.3.0，稳定好手感）：网络错误统一中文文案（`NETWORK_UNREACHABLE_MESSAGE` / `isNetworkErrorMessage`、`request()` 抛 `network_error`）；StatusBar 离线重连态「离线 · 正在重连…」；A2A Agent Card `url` 与 `/join` `__AO_JOIN_BASE__` 跟随隧道 https 基址（`_public_base` + `public_base_getter`）。
-- Python 全量（2026-12-23）：待回填。
-- 前端检查（2026-12-23）：待回填。
+- Python 全量（2026-12-23）：`python3 -m unittest discover -s tests` **1162 项 OK（466.235s）**。
+- 前端检查（2026-12-23）：`bash scripts/check-web.sh` 全绿（typecheck、**128 个测试文件 / 1476 项 Vitest**、lint、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
 - 三轮发布门禁：待回填。
 - 部署与真实入口走查：待回填。
-- 2.3.0 尚未完成：待回填。
+- 2.3.0 尚未完成：网络错误仅识别浏览器 fetch 层文案；cloudflared 在本机网络仍 429 → 自动回退 localhost.run；首次开启隧道瞬时 503 未定位根因。

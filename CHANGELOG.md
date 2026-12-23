@@ -9,7 +9,7 @@
 - **A2A Agent Card / 连接器脚本基址跟随隧道**：`external_agents.py` 新增 `_public_base()`：优先使用 hostname 与当前请求 Host 匹配的隧道公网地址（`public_base_getter`，由 `extension_runtime` 注入 `_external_tunnel_base`），其次 `X-Forwarded-Proto`，最后回退 `http://`；`/.well-known/agent-card.json` 的 `url` 与 `/join` 脚本 `__AO_JOIN_BASE__` 在 https 隧道下给出 `https://` 地址（修复 v2.2.0 走查发现的 `http://` 写死问题）。
 - **测试**：`format` / `workerDetailUtils` / `changesUtils` / `workflowUtils` / `BotEditor` / `TimelinePanel` / `StatusBar` 相关 Vitest 增补；`tests/test_external_a2a.py`、`tests/test_external_tunnel_routes.py` 新增 `X-Forwarded-Proto`、getter 匹配/不匹配/异常回退、路由接线用例。
 - **开发作业**：T230-1（`disp-013b21d96c43` → `e08b690`）、T230-3（`disp-640b7ec618cd` → `48b7f83`）并行，T230-2（`disp-b5d95f6be36a` → `ddbe0b7`）在 T230-1 合入后派工；均由 Claude Code Worker 完成，主线程复测后 accept（`mergedToBase=true`）；任务单 `docs/workbench/tasks/v2.3/`。
-- **验证（2.3.0）**：待回填。
+- **验证（2.3.0）**：在提交 `7c23779` 的干净 worktree 独立复验：`python3 -m unittest discover -s tests` **1162 项 OK（466.235s）**（较 v2.2.0 +10 项：A2A Card 基址 / 隧道路由 / 转发协议等）；`bash scripts/check-web.sh` 全绿（typecheck、**128 个测试文件 / 1476 项 Vitest**、lint、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
 
 ## [2.2.0] - 2026-12-23
 
