@@ -10,7 +10,7 @@
 - **前端**：`DeliveryCard` 新增「AI 审阅」按钮、verdict 卡片（徽标 / summary / findings / provider / model / tokens / 时间）、「发回返工」+ `n/3` + token 预算 / 历史 + 升级提示；`needsYouCenterUtils` 新增 `rework_exhausted`（标签「返工升级」、徽标「返工」、分组「返工升级」、深链文案「查看交付卡」）；`App.tsx` 交付卡接线 review / rework（取已配置 Provider）+ Needs You `worktrees + open:'delivery'` 跳转直达交付卡；`api/client.ts` / `types.ts` 新增 `reviewWorkbenchDelivery` / `requestWorkbenchRework` 与类型。
 - **测试**：后端新增 `tests/test_rework.py` 28 项、`tests/test_rework_routes.py`（含 PR observer 等，共 30 项测试随 T98-3 通过）及 `tests/test_needs_you.py`、`tests/test_delivery_card.py`、`tests/test_pr_watch.py` 增补；前端 DeliveryCard / deliveryUtils / needsYouCenterUtils 等 11 文件 172 项，Vitest 全量 120 文件 / 1362 项通过；真实 bridge 浏览器 E2E `web/tests/e2e/real-bridge-rework.mjs`（mock Provider AI 审阅 request_changes → 交付卡 verdict / findings；假 gh 连续 4 次失败检查 → 自动返工 1/2/3 次同 worktree 续作 → 第 4 次熔断 → Needs You「返工升级」→ 跳转交付卡显示 3/3 与升级提示；390px、零错误），已登记 `scripts/check-web.sh`。
 - **开发作业**：T98-1/2/3/4 由 Claude Code Worker 完成并 accept（T98-2/T98-4 原计划 Gemini，因 Gemini 当日免费额度耗尽改派 Claude）；T98-5 Worker 写完 E2E 并跑通 `check-web.sh`（19 套真实 E2E 全绿）后因等待另一会话的 release-gate 进程占用 5174 端口触发 2400s 超时，主线程在其 worktree 复跑 typecheck/lint/format/build/全量 Vitest/E2E 后收口提交 `d4bef18`。证据见 `docs/evidence/workbench/v1.98.0/`。
-- **验证（1.98.0）**：待回填。
+- **验证（1.98.0）**：在提交 `c4c8ea0` 的干净 worktree 独立复验：`python3 -m unittest discover -s tests` **1088 项 OK（632.0s；较 v1.97 新增 42 项）**；`bash scripts/check-web.sh` 全绿（typecheck、**120 个测试文件 / 1362 项 Vitest**、lint、format:check、build、mock E2E + **19 套真实 bridge E2E**，含新增 `real-bridge-rework.mjs`）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
 
 ## [1.97.0] - 2026-12-23
 

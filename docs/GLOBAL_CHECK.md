@@ -373,10 +373,10 @@ bash scripts/deep-check.sh
 
 ## 1.98.0（2026-12-23）
 
-最近一次本机结果（2026-12-23，1.98.0）：待回填。
+最近一次本机结果（2026-12-23，1.98.0）：Python 全量 1088 项 OK；前端 120 文件 / 1362 项 Vitest + 19 套真实 bridge E2E 通过；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在提交 `c4c8ea0` 的干净 worktree 执行。
 - 新增（1.98.0，Reviewer 自动返工 + 熔断 + 升级 Needs You）：`rework.py`（AI 审阅 / `continue_run` 返工 / 3 次与 200000 tokens 熔断 / PR action 指纹去重 / `delivery_summary` / `escalations`）、`extension_runtime.py` review/rework 路由与 `on_pr_watch_action`、`pr_watch.py` `action_observer`、`bridge.py` 既有单行追加参数（21564 行不变）、`needs_you.py` `rework_exhausted`、`delivery_card.py` verdicts/rework/actions 回填、前端 DeliveryCard AI 审阅/verdict/发回返工/进度/升级提示 + Needs You 返工升级分组与跳转；真实 bridge E2E `real-bridge-rework.mjs`。
-- Python 全量：待回填。
-- 前端检查：待回填。
+- Python 全量（2026-12-23）：`python3 -m unittest discover -s tests` **1088 项 OK（632.0s；较 v1.97 新增 42 项）**。
+- 前端检查（2026-12-23）：`bash scripts/check-web.sh` 全绿（typecheck、**120 个测试文件 / 1362 项 Vitest**、lint、format:check、build、mock E2E + **19 套真实 bridge E2E**，含新增 `real-bridge-rework.mjs`）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
 - 三轮发布门禁：待回填。
 - 部署与真实入口走查：待回填。
 - 1.98.0 尚未完成：返工升级项无忽略/关闭/重开动作；AI 审阅单轮只读；PR 自动返工仅 triggered action；`rework.json` 无清理策略；v1.99 AI 同事待做。
