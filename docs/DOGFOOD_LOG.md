@@ -29,6 +29,8 @@
 | 2026-12-23 | 断线走查（`reconnect_test.cjs`）：kill bridge 后状态栏 / Worker 面板 | 显示英文 `Failed to fetch` 原文 | 中文「离线 · 正在重连…」/「无法连接本机服务，请确认 Agent Office 正在运行后重试」 | 中 | v2.3.0（T230-1/T230-2） | 已修复（`verify_230_reconnect.cjs`：断线正文无 `Failed to fetch`，恢复自动回「已连接」） | `wt/func/out/reconnect-down-v230.png` |
 | 2026-12-24 | v2.4.0 部署走查：⌘K 执行「生态中心」后查看 `localStorage['agent-office.palette.recent.v1']` | 为 null，再开面板无「最近使用」分组（组件单测未卸载故通过） | 执行后同步落盘，再开面板「最近使用」置顶 | 中 | v2.5.0（T250-2） | 已修复（实机 `palette_recent_stored=["view-ecosystem"]`，再开首组「最近使用」） | `wt/func/verify_250.cjs` |
 | 2026-12-24 | v2.4.0 部署走查：`g w` 打开工作树看板 → 点「关闭」→ 刷新页面 | 刷新后工作树看板又被恢复（bots/timeline/workflows/ecosystem 同理） | 关闭视图后保存 main，刷新停在主视图；视图仍打开时刷新才恢复 | 中 | v2.5.0（T250-2） | 已修复（关闭后存 `main`，reload `worktree_visible=false main_visible=true`） | `wt/func/verify_250.cjs` |
+| 2026-12-24 | v2.6.0 门禁第 1 次 round 3：`test_external_tunnel_routes.test_tunnel_routes_and_status` | `directBaseUrl` 首次 `http://127.0.0.1:<port>`、后续 LAN IP（`_detect_lan_ip()` 每次按当时路由重算），跨调用相等断言抖动 | 断言 scheme/host/port 形状 | 中（测试） | v2.6.0（`4987782`） | 已修复 | `wt/v260-gate.log` |
+| 2026-12-24 | v2.6.0 门禁第 2 次 round 1：`test_bridge.test_orchestration_permission_dispatch_validation_and_steer_inheritance` | 60s 轮询截止时 run 仍 `running`（门禁浏览器套件并行加压） | 轮询截止放宽到 120s | 中（测试） | v2.6.0（`9a5c486`） | 已修复（第 3 次门禁 3/3 PASS） | `wt/v260-gate2.log` |
 
 ## 开工前预判观察项（重点验证，未发生不记入上表）
 

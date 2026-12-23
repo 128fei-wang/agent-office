@@ -67,7 +67,7 @@
 - **标签页标题**：`utils/documentTitle.ts` `formatDocumentTitle`（4 种组合 + appTitle 覆盖 + 非法 pending 归 0）；`App.tsx` effect 设置 `document.title`。
 - **工作台作业**：T260-1（`disp-a3068d466512` → `31a7794`，2 文件 +172 -2）+ 主线程补丁 `d7801bc`（+16 -7）、T260-2（`disp-02bec24cb3c1` → `24baab9`，5 文件 +199 -16）由 Claude Code Worker 并行完成并经主线程复测 accept。
 - **独立复验（2026-12-24，提交 `0bcc144` 的干净 worktree）**：`python3 -m unittest discover -s tests` **1162 项 OK（464.797s）**；`pnpm --dir web test --run` **131 个测试文件 / 1560 项 Vitest 通过**；`pnpm --dir web typecheck` / `lint` / `format:check` / `build` 通过；`bash scripts/check-web.sh` 全绿（mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
-- **发布门禁与部署**：待回填。
+- **发布门禁与部署**：前两次门禁命中 2 个抖动测试（`test_tunnel_routes_and_status` 的 `directBaseUrl` 跨调用比较、`test_orchestration_permission_dispatch_validation_and_steer_inheritance` 的 60s 轮询在门禁加压下不够）→ 分别以 `4987782`（断言形状）与 `9a5c486`（12 处轮询截止 60s→120s）修复（均仅测试）；第 3 次在 `9a5c486` 上 `RELEASE GATE: PASS (2.6.0)` **3/3 轮**（约 34 分钟；S1 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1162 项 OK 456.750s；S2 隔离 bridge 3/3 页面 1.3s；S5 安装副本 3/3 页面 1.1s；S6 三轮 1162 项 OK 456.101s / 455.325s / 456.264s + 45/45 浏览器自检页 29.4s / 106.0s / 29.2s；S7 无密钥；S8 health version=2.6.0 bootId=e685ec06；S9 通过）；`--no-ff` 合入 `dev`（`ff27ea2`），`scripts/sync-local.sh` 同步 2.6.0 到安装副本，重启 bridge（pid 29368）/ serve（pid 29371），`/health` `version=2.6.0 bootId=654350aa20b587f7`、根页面 200；真实走查 `verify_260.cjs`（零控制台错误）：`document.title` `待处理 11 · Agent Office`；⌘K 搜「工作树」项显示「当前」hint；Needs You 打开后焦点在关闭按钮，按 `j` 落到第 1 项主操作按钮、`j`/`k`/`End`/`Home` 均正确移动。
 - **尚未完成（如实列出）**：j/k 仅统一模式（旧 transcript 模式不适用）；Home/End 及 j/k 不环绕；标签页标题不反映未读邮箱/其它待办；导航「当前」hint 仅覆盖 6 个视图（外部 Agent/主机为弹层不提示）。
 
 ## 2.5.0 验收证据（2026-12-24）

@@ -1,0 +1,53 @@
+{
+  "version": "2.6.0",
+  "sessionId": "ags-6aca9e97759b",
+  "source": "Agent Office workbench /agent-sessions/<id>/workers",
+  "note": "v2.6.0 顺手延续 3：T260-1 Needs You 收件箱键盘导航（j/k，主线程补丁 d7801bc 将 handler 挂到 shell 根以覆盖弹层初始焦点在关闭按钮的情形）；T260-2 导航命令「当前」hint + 标签页标题。2 个前端任务并行，由 Claude Code Worker 完成并经主线程复测 accept（mergedToBase=true）。",
+  "workers": [
+    {
+      "title": "T260-2 · 导航命令当前 hint + 标签页标题",
+      "dispatchId": "disp-02bec24cb3c1",
+      "runId": "run-0f49d08a662f",
+      "taskId": "otask-286c5fe40276",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-8b60bb2746",
+      "baseBranch": "feature/v2.6-keyboard-signals",
+      "diffStat": "5 files changed, +199 -16",
+      "changedFiles": [
+        "web/src/App.tsx",
+        "web/src/components/commandpalette/navigationCommands.test.ts",
+        "web/src/components/commandpalette/navigationCommands.ts",
+        "web/src/utils/documentTitle.test.ts",
+        "web/src/utils/documentTitle.ts"
+      ],
+      "error": "",
+      "createdAt": "2026-12-23T17:18:26Z",
+      "endedAt": "2026-12-23T17:19:36Z",
+      "elapsedMs": 70000
+    },
+    {
+      "title": "T260-1 · Needs You 键盘导航 j/k",
+      "dispatchId": "disp-a3068d466512",
+      "runId": "run-b86d0edfa468",
+      "taskId": "otask-7ece73588bdb",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-014be555d4",
+      "baseBranch": "feature/v2.6-keyboard-signals",
+      "diffStat": "2 files changed, +172 -2",
+      "changedFiles": [
+        "web/src/components/needsyou/NeedsYouInbox.test.tsx",
+        "web/src/components/needsyou/NeedsYouInbox.tsx"
+      ],
+      "error": "",
+      "createdAt": "2026-12-23T17:18:24Z",
+      "endedAt": "2026-12-23T17:19:10Z",
+      "elapsedMs": 46000
+    }
+  ]
+}

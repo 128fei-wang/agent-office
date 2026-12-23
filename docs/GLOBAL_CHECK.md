@@ -467,6 +467,6 @@ bash scripts/deep-check.sh
 - 新增（2.6.0，顺手延续 3）：Needs You 收件箱键盘导航（j/k/↑/↓/Home/End，shell 根 onKeyDown）；命令面板导航命令当前视图「当前」hint；标签页标题反映待处理数与运行中（`formatDocumentTitle`）；无后端改动。
 - Python 全量（2026-12-24）：`python3 -m unittest discover -s tests` **1162 项 OK（464.797s）**。
 - 前端检查（2026-12-24）：`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1560 项 Vitest**、lint、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
-- 三轮发布门禁：待回填。
-- 部署与真实入口走查：待回填。
+- 三轮发布门禁（2026-12-24）：第 1/2 次命中 2 个抖动测试并以 `4987782`、`9a5c486`（仅测试）修复后，在 `9a5c486` 上 `RELEASE GATE: PASS (2.6.0)` **3/3 轮**（约 34 分钟；S1 行数预算 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1162 项 OK 456.750s；S2 隔离 bridge 3/3 页面 1.3s；S5 安装副本 3/3 页面 1.1s；S6 三轮 1162 项 OK 456.101s / 455.325s / 456.264s + 45/45 浏览器自检页 29.4s / 106.0s / 29.2s；S7 无密钥样式字符串；S8 health version=2.6.0 bootId=e685ec06；S9 通过）。
+- 部署与真实入口走查（2026-12-24）：同步安装副本到 `AgentOffice.app/Contents/Resources/app`（Synced 2.6.0，`ff27ea2` 合入 `dev`），重启 bridge（pid 29368）/ serve（pid 29371）；`/health` `ok=true version=2.6.0 bootId=654350aa20b587f7`，根页面 200；`verify_260.cjs`：标题「待处理 11 · Agent Office」、⌘K 导航项「当前」hint、Needs You `j/k/Home/End` 焦点移动正确；零控制台错误。
 - 2.6.0 尚未完成：j/k 仅统一模式且不环绕；标签页标题不含邮箱未读；导航「当前」hint 仅 6 个视图。
