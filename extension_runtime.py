@@ -32,6 +32,8 @@ Routes (browser session required, inherited from ``handle_extensions``):
 - ``POST /extensions/external-agents/tasks``    dispatch a task to an agent
 - ``GET  /extensions/external-agents/tasks``    list external agent tasks
 - ``POST /extensions/external-agents/tasks/<id>/ack``       acknowledge a result
+- ``POST /extensions/external-agents/tunnel/start``          start public tunnel
+- ``POST /extensions/external-agents/tunnel/stop``           stop public tunnel
 - ``GET  /extensions/workbench/delivery``       read-only delivery card
 - ``POST /extensions/workbench/review``         run an AI code review
 - ``POST /extensions/workbench/rework``         start a bounded rework run
@@ -55,6 +57,7 @@ import mcp_runtime
 import needs_you
 import orchestration as _orchestration
 import rework
+import tunnel as _tunnel
 import worktree_board
 
 MAX_PLUGIN_PATH = 4096
@@ -250,6 +253,12 @@ class ExtensionRuntime:
             except Exception as exc:
                 print("External agent server disabled: " + str(exc)[:300],
                       file=sys.stderr)
+        self.tunnel_manager = None
+        try:
+            self.tunnel_manager = _tunnel.TunnelManager(state_dir)
+        except Exception as exc:
+            print("Tunnel manager disabled: " + str(exc)[:300],
+                  file=sys.stderr)
         self.needs_you = None
         try:
             self.needs_you = needs_you.NeedsYouCollector(
@@ -395,6 +404,9 @@ class ExtensionRuntime:
         except _external_agents.ExternalAgentError as exc:
             payload = {"error": exc.message, "code": exc.code}
             status = int(getattr(exc, "status", 400) or 400)
+        except _tunnel.TunnelError as exc:
+            payload = {"error": exc.message, "code": exc.code}
+            status = int(getattr(exc, "status", 400) or 400)
         except _orchestration.OrchestrationError as exc:
             payload = {"error": str(exc), "code": exc.code}
             status = int(getattr(exc, "status", 400) or 400)
@@ -462,6 +474,69 @@ class ExtensionRuntime:
                 "外部 Agent 服务暂不可用", "external_agents_unavailable", 503)
         return store
 
+    def _external_port_value(self):
+        server = getattr(self, "external_agent_server", None)
+        port = getattr(self, "external_agents_port", 8790)
+        if server is not None:
+            port = getattr(server, "port", port)
+        try:
+            return int(port)
+        except (TypeError, ValueError):
+            return 8790
+
+    def _tunnel_status(self):
+        manager = getattr(self, "tunnel_manager", None)
+        if manager is None:
+            return {
+                "running": False,
+                "url": "",
+                "port": 0,
+                "pid": 0,
+                "startedAt": "",
+                "binary": "",
+                "available": False,
+            }
+        try:
+            status = manager.status()
+        except Exception:
+            status = None
+        if not isinstance(status, dict):
+            return {
+                "running": False,
+                "url": "",
+                "port": 0,
+                "pid": 0,
+                "startedAt": "",
+                "binary": "",
+                "available": False,
+            }
+        return status
+
+    def _external_tunnel_base(self):
+        status = self._tunnel_status()
+        if not status.get("running"):
+            return ""
+        url = str(status.get("url") or "").strip()
+        if not url:
+            return ""
+        return url.rstrip("/")
+
+    def _external_public_base(self, request_host):
+        tunnel_base = self._external_tunnel_base()
+        if tunnel_base:
+            return tunnel_base
+        return detect_base_url(request_host, self._external_port_value())
+
+    def _external_a2a_payload(self, base_url):
+        store = self._external_store()
+        key = store.a2a_key()
+        return {
+            "enabled": True,
+            "key": key,
+            "cardUrl": base_url + "/.well-known/agent-card.json",
+            "endpointUrl": base_url + "/a2a?key=" + key,
+        }
+
     def _external_server_status(self, request_host):
         server = getattr(self, "external_agent_server", None)
         host = getattr(self, "external_agents_host", "0.0.0.0")
@@ -479,7 +554,8 @@ class ExtensionRuntime:
             "running": running,
             "host": str(host or "0.0.0.0"),
             "port": port_value,
-            "baseUrl": detect_base_url(request_host, port_value),
+            "baseUrl": self._external_public_base(request_host),
+            "directBaseUrl": detect_base_url(request_host, port_value),
         }
 
     def _external_status_payload(self, request_host):
@@ -493,9 +569,12 @@ class ExtensionRuntime:
         tasks = store.list_tasks(limit=20).get("tasks") or []
         if not isinstance(tasks, list):
             tasks = []
+        public_base = self._external_public_base(request_host)
         return {
             "ok": True,
             "server": self._external_server_status(request_host),
+            "tunnel": self._tunnel_status(),
+            "a2a": self._external_a2a_payload(public_base),
             "agents": agents,
             "invites": invites[:10],
             "tasks": tasks[:20],
@@ -513,6 +592,8 @@ class ExtensionRuntime:
             raise _extensions.ExtensionError(
                 "接入地址无效：需以 http:// 或 https:// 开头且不超过 300 字符",
                 "invalid_base_url", 400)
+        if not base_url:
+            base_url = self._external_tunnel_base()
         if not base_url:
             port_value = self._external_server_status(request_host)["port"]
             base_url = detect_base_url(request_host, port_value)
@@ -547,6 +628,40 @@ class ExtensionRuntime:
             tasks = []
         return {"ok": True, "tasks": tasks}
 
+    def _start_external_tunnel(self):
+        server = getattr(self, "external_agent_server", None)
+        if server is None or not bool(getattr(server, "running", False)):
+            raise _extensions.ExtensionError(
+                "外部 Agent 对外服务未启动",
+                "external_server_not_running", 409)
+        manager = getattr(self, "tunnel_manager", None)
+        if manager is None:
+            raise _extensions.ExtensionError(
+                "公网隧道不可用", "tunnel_unavailable", 503)
+        try:
+            port_value = int(getattr(server, "port", 0) or 0)
+        except (TypeError, ValueError):
+            port_value = 0
+        if port_value <= 0:
+            port_value = self._external_port_value()
+        status = manager.start(port_value)
+        if not isinstance(status, dict):
+            status = self._tunnel_status()
+        url = str(status.get("url") or "").strip().rstrip("/")
+        base_url = url or self._external_public_base("")
+        return {
+            "ok": True,
+            "tunnel": status,
+            "baseUrl": base_url,
+            "a2a": self._external_a2a_payload(base_url),
+        }
+
+    def _stop_external_tunnel(self):
+        manager = getattr(self, "tunnel_manager", None)
+        if manager is not None:
+            manager.stop()
+        return {"ok": True, "tunnel": self._tunnel_status()}
+
     def _dispatch_external(self, method, parts, qs, body, request_host=""):
         if len(parts) == 2:
             if method != "GET":
@@ -570,6 +685,13 @@ class ExtensionRuntime:
                     return self._list_external_tasks(qs), 200
                 raise _method_not_allowed()
             raise _extensions.ExtensionError("not found", "not_found", 404)
+        if (len(parts) == 4 and parts[2] == "tunnel"
+                and parts[3] in ("start", "stop")):
+            if method != "POST":
+                raise _method_not_allowed()
+            if parts[3] == "start":
+                return self._start_external_tunnel(), 200
+            return self._stop_external_tunnel(), 200
         if len(parts) == 5 and parts[2] == "invites" and parts[4] == "revoke":
             if method != "POST":
                 raise _method_not_allowed()
