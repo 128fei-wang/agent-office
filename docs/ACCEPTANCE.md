@@ -1,6 +1,6 @@
 # Agent Office 验收评分卡
 
-> 版本：1.98.0 · 更新：2026-12-23
+> 版本：1.99.0 · 更新：2026-12-23
 >
 > **9.8 是目标，不是当前自评。** 1.24.0 起把“可视化 Agent 控制台”和“生产级 Agent 执行平台”分开打分。当前自评如下；没有交付证据的地方不写成 9.8。
 
@@ -59,6 +59,14 @@
 | OpenHands / Codex 类 | 真实代码执行、仓库操作 | 多 Agent 办公室、任务群、审批和人类控制面更强；单机编码执行深度不如专用 coding agent |
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
+
+## 1.99.0 验收证据（2026-12-23）
+
+- **AI 同事 v1（模板 Bot + 灵魂/记忆文件 + 自动化绑定 + 运行记录）**：新增 `bots.py`（`BotStore`：`<state>/bots.json` 0600 原子写 + `<state>/bots/<id>/SOUL.md`、`MEMORY.md` 0600 文件即真相；8 模板 fix-ci/release/watch/research/daily-brief/review/tests/docs；CRUD/停用启用/删除 confirm/记忆 append·overwrite ≤20000/绑定解绑自动化/最近 ≤20 条运行聚合）；`extension_runtime.py` 新增 `automations` 参数、`BotStore`、`BotError` 映射与 `/extensions/workbench/bots*` 路由；`bridge.py` 既有单行追加 `automations=AUTOMATIONS`（21564 行不变）；前端 `components/bots/`（`botsUtils.ts`、`BotCard.tsx`、`BotsBoard.tsx`、`BotEditor.tsx`、`bots.css`、`botsEditor.css`）与 `WorkspaceNav` 第 3 项「AI 同事」（文案「一个工作区，六个入口」）、`App.tsx` 懒加载与 `handleBotChat`（createAgentSession + sendAgentSessionMessage 首条注入消息 + 跳主会话）、`client.ts`/`types.ts` 11 个 bots API 与类型；真实 bridge E2E `real-bridge-bots.mjs`。
+- **工作台作业**：T99-1（`disp-708d6daa75c5` → `cr-04213fd47c` → `7c18a23` → merge `37fb362`）、T99-2（`disp-5638a29db2bc` → `cr-5b505f8533` → `c41b6bf` → merge `c8efae8`）、T99-3（`disp-9e8d8b5c8f87` → `cr-9588fa5f55` → `fbdfbfc` → merge `73ccc0b`）、T99-4（`disp-a1b895064af8` → `cr-b1cb4ad892` → `c347274` → merge `5909ece`）、T99-5（`disp-5b7bb07278ba` → `cr-28badbeedd` → `fd6275f` → merge `f996825`）全部由 Claude Code Worker 完成并经主线程复测 accept；T99-2/T99-3 原计划 Gemini，因 Gemini 当日免费额度耗尽（16:00 CST 前）改派 Claude 同一任务单。契约提交 `263cbf0`（API 类型/client）与 `639d538`（任务单 T99-1..5），T99-4 任务单补充内层 Suspense `BotEditorSlot`（`29a1861`）。
+- **独立复验（2026-12-23，提交 `f996825` 的干净 worktree）**：`python3 -m unittest discover -s tests` **1112 项 OK（620.5s；较 v1.98 新增 24 项）**；`pnpm --dir web test --run` **124 个测试文件 / 1419 项 Vitest 通过**；`pnpm --dir web typecheck` / `lint` / `format:check` / `build` 通过；`bash scripts/check-web.sh` 全绿（mock E2E + **20 套真实 bridge E2E**，含新增 `real-bridge-bots.mjs`）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
+- **发布门禁与部署**：待回填。
+- **尚未完成（如实列出）**：AI 同事无群聊 / 多同事协作编排；无外部连接器（Slack/Linear）与 eval 集/预算；自动化绑定只记录 `automationIds`（不把 SOUL/MEMORY 注入自动化 run 的 prompt，对话注入只在「对话」时发生）；无记忆自动沉淀（MEMORY 需手动追加/覆盖）；运行记录只聚合绑定 automations 最近 20 条（无分页/搜索）；模板不预置工作流/自动化；停用同事仅阻止界面「对话」，已有主会话不受影响；子 agent 模型/权限沿用会话体系（`auto` 仍可能触发逐次权限确认）。
 
 ## 1.98.0 验收证据（2026-12-23）
 

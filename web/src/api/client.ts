@@ -147,7 +147,13 @@ import type {
   ExternalAgentsStatusResponse,
   ExternalAgentTaskResponse,
   ExternalAgentTasksResponse,
-  DispatchExternalAgentTaskInput
+  DispatchExternalAgentTaskInput,
+  BotDeleteResponse,
+  BotInput,
+  BotMemoryInput,
+  BotResponse,
+  BotRunsResponse,
+  BotsListResponse
 } from './types';
 
 const BRIDGE_KEY = 'agent-office.bridge-url';
@@ -1283,5 +1289,62 @@ export const api = {
     request<ExternalAgentTaskResponse>(
       `/extensions/external-agents/tasks/${encodeURIComponent(id)}/ack`,
       { method: 'POST', body: {}, timeoutMs: 15000 }
-    )
+    ),
+  listBots: () => request<BotsListResponse>('/extensions/workbench/bots', { timeoutMs: 15000 }),
+  createBot: (body: BotInput) =>
+    request<BotResponse>('/extensions/workbench/bots', {
+      method: 'POST',
+      body,
+      timeoutMs: 15000
+    }),
+  getBot: (id: string) =>
+    request<BotResponse>(`/extensions/workbench/bots/${encodeURIComponent(id)}`, {
+      timeoutMs: 15000
+    }),
+  updateBot: (id: string, body: Partial<BotInput>) =>
+    request<BotResponse>(`/extensions/workbench/bots/${encodeURIComponent(id)}/update`, {
+      method: 'POST',
+      body,
+      timeoutMs: 15000
+    }),
+  disableBot: (id: string) =>
+    request<BotResponse>(`/extensions/workbench/bots/${encodeURIComponent(id)}/disable`, {
+      method: 'POST',
+      body: {},
+      timeoutMs: 15000
+    }),
+  enableBot: (id: string) =>
+    request<BotResponse>(`/extensions/workbench/bots/${encodeURIComponent(id)}/enable`, {
+      method: 'POST',
+      body: {},
+      timeoutMs: 15000
+    }),
+  deleteBot: (id: string) =>
+    request<BotDeleteResponse>(`/extensions/workbench/bots/${encodeURIComponent(id)}/delete`, {
+      method: 'POST',
+      body: { confirm: true },
+      timeoutMs: 15000
+    }),
+  writeBotMemory: (id: string, body: BotMemoryInput) =>
+    request<BotResponse>(`/extensions/workbench/bots/${encodeURIComponent(id)}/memory`, {
+      method: 'POST',
+      body,
+      timeoutMs: 15000
+    }),
+  bindBotAutomation: (id: string, automationId: string) =>
+    request<BotResponse>(`/extensions/workbench/bots/${encodeURIComponent(id)}/bind-automation`, {
+      method: 'POST',
+      body: { automationId },
+      timeoutMs: 15000
+    }),
+  unbindBotAutomation: (id: string, automationId: string) =>
+    request<BotResponse>(`/extensions/workbench/bots/${encodeURIComponent(id)}/unbind-automation`, {
+      method: 'POST',
+      body: { automationId },
+      timeoutMs: 15000
+    }),
+  listBotRuns: (id: string) =>
+    request<BotRunsResponse>(`/extensions/workbench/bots/${encodeURIComponent(id)}/runs`, {
+      timeoutMs: 15000
+    })
 };

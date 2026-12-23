@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.99.0] - 2026-12-23
+
+### AI 同事 v1（模板 Bot + 灵魂/记忆文件 + 自动化绑定 + 运行记录）（v1.99）
+
+- **AI 同事后端**：新增 `bots.py`（`BotStore`）：`<state>/bots.json`（0600 原子写、RLock、损坏备份 `bots.json.corrupt-<ts>`，仅存 record 元数据）+ `<state>/bots/<id>/SOUL.md`、`MEMORY.md`（目录 0700、文件 0600 原子写；**文件即真相**，每次读取磁盘内容）；8 个内置模板（`fix-ci` 修 CI / `release` 发布 / `watch` 巡检 / `research` 调研 / `daily-brief` 每日简报 / `review` 审阅 / `tests` 补测试 / `docs` 文档，各带中文 purpose + SOUL 草稿，不创建工作流/自动化）；创建/查询/更新/停用/启用/删除（`confirm:true` 二次确认，只删 bot 与自身目录，不触碰 automation）、记忆写入（append/overwrite，结果 ≤20000 字符）、绑定/解绑已有自动化（`bind` 校验 automation 存在、去重；`unbind` 幂等）、最近运行聚合（绑定 automation 的 `list_runs` 合并去重按 `createdAt` 倒序取 ≤20 条）；校验错误码 `bad_name/bad_purpose/bad_avatar/bad_template/bad_agent/bad_permission_mode/bad_model/bad_workspace/bad_memory_mode/memory_too_large/soul_too_large/confirm_required/too_many_bots/bad_automation`、`not_found/automation_not_found`、`bots_unavailable/automations_unavailable`。
+- **路由与接线**：`extension_runtime.py` 新增 `automations` 构造参数与 `BotStore` 初始化、`BotError` 异常映射、`_dispatch_bots` 处理 `/extensions/workbench/bots*`（列表 200/创建 201/详情/更新/停用/启用/删除/记忆/绑定解绑/运行记录，方法不匹配 405、未知 404）；`bridge.py` 在既有 `EXT_RUNTIME` 单行末尾追加 `, automations=AUTOMATIONS`（保持 21564 行）。
+- **前端**：新增 `web/src/components/bots/`：`botsUtils.ts`（BotRecord/BotTemplate/BotDraft 等类型 + `buildBotIntroMessage` / `validateBotDraft` / `filterBots` / `boundAutomations` / 状态与时间格式化等纯函数）、`BotCard.tsx`（头像/状态徽标/职责/绑定数/对话/停用启用）、`BotsBoard.tsx`（Modal「AI 同事」：搜索、状态筛选、计数、卡片列表、详情 SOUL/MEMORY 预览、绑定自动化、最近运行记录、编辑/停用启用/删除二次确认、刷新、错误与空态，编辑器通过 `editorComponent` 槽注入）、`BotEditor.tsx`（模板选择、名称/头像/职责/工作区/Agent/模型/权限/SOUL.md、编辑模式 MEMORY 追加/覆盖与自动化勾选绑定、校验与提交）、`bots.css` / `botsEditor.css`（仅 `--ao-*` 变量，窄屏单列）。
+- **导航与 App 接线**：`WorkspaceNav` 新增第 3 项「AI 同事」（`nav-bots`，文案「一个工作区，六个入口」）；`App.tsx` 懒加载 `BotsBoard` 与 `BotEditor`（内层 Suspense `BotEditorSlot`），`botsOpen` 接入 `workspaceView` / `selectWorkspaceView` / `modalOpen` / 主会话 active，命令面板新增「AI 同事」，`handleBotChat` 调 `api.createAgentSession`（bot 的工作区/Agent/模型/权限，标题「AI 同事 · <name>」）+ `api.sendAgentSessionMessage` 发送首条注入消息（`你是 <name>（<purpose>）。\n\n<SOUL.md>\n\n<MEMORY.md>\n\n请先自我介绍并等待任务。`）并跳到主会话该会话；`api/client.ts` / `types.ts` 新增 bots 类型与 11 个 API 方法（`listBots/createBot/getBot/updateBot/disableBot/enableBot/deleteBot/writeBotMemory/bindBotAutomation/unbindBotAutomation/listBotRuns`）；同步 `real-bridge-worktrees.mjs` 导航 6 项断言。
+- **测试**：后端新增 `tests/test_bots.py` 24 项（模板/创建校验/文件即真相/更新/停用启用/记忆/绑定解绑/运行聚合/删除/损坏备份/路由 200/201/400/404/405/503）；前端新增 `botsUtils.test.ts`、`BotCard.test.tsx`、`BotsBoard.test.tsx`、`BotEditor.test.tsx` 共 56 项；真实 bridge 浏览器 E2E `web/tests/e2e/real-bridge-bots.mjs`（导航 6 项 → 空态 → 模板 fix-ci 新建「修 CI 的同事」→ 临时 state 校验 bots.json/SOUL.md/MEMORY.md 0600 → 编辑 MEMORY 追加并绑定 webhook 自动化 → run-now 成功 → 运行记录显示成功 → 停用/启用 → 对话创建主会话并校验首条注入消息事件与页面 → 390px 无横向溢出、零错误），已登记 `scripts/check-web.sh`（20 套真实 E2E）。
+- **开发作业**：T99-1/2/3/4/5 全部由 Claude Code Worker 完成并 accept（T99-2/T99-3 原计划 Gemini，因 Gemini 当日免费额度耗尽改派 Claude 同一任务单）；主线程在 accept 后于 `feature/v1.99-ai-colleagues` worktree 逐个 `git merge --no-ff` 合入并复测。证据见 `docs/evidence/workbench/v1.99.0/`。
+- **验证（1.99.0）**：在提交 `f996825` 的干净 worktree 独立复验：`python3 -m unittest discover -s tests` **1112 项 OK（620.5s；较 v1.98 新增 24 项）**；`bash scripts/check-web.sh` 全绿（typecheck、**124 个测试文件 / 1419 项 Vitest**、lint、format:check、build、mock E2E + **20 套真实 bridge E2E**，含新增 `real-bridge-bots.mjs`）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
+
 ## [1.98.0] - 2026-12-23
 
 ### Reviewer 自动返工 + 熔断 + 升级 Needs You（v1.98）

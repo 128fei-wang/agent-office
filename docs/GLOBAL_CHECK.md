@@ -381,3 +381,13 @@ bash scripts/deep-check.sh
 - 部署与真实入口走查（2026-12-23）：同步安装副本到 `AgentOffice.app/Contents/Resources/app`（Synced 1.98.0），重启 bridge（pid 16423）/ serve（pid 16426）；`/health` `ok=true version=1.98.0 bootId=19620eb54b6ac6e6`，根页面 200，对外接入服务 `127.0.0.1:8790` 已监听；无头浏览器走查：页面 v1.98.0 → 工作树看板 55 个「交付卡」→ 交付卡模态含 Run/分支/Agent/改动/检查/评论与批注/证据/AI 审阅（AI 审阅 / 发回返工 / 返工 0/3 / Token 预算）；390px 无横向溢出；控制台/页面错误 0（截图 `wt/ao-look-v198/`）。
 - 1.98.0 尚未完成：返工升级项无忽略/关闭/重开动作；AI 审阅单轮只读；PR 自动返工仅 triggered action；`rework.json` 无清理策略；v1.99 AI 同事待做。
 
+## 1.99.0（2026-12-23）
+
+最近一次本机结果（2026-12-23，1.99.0）：Python 全量 1112 项 OK；前端 124 文件 / 1419 项 Vitest + 20 套真实 bridge E2E 通过；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在提交 `f996825` 的干净 worktree 执行。
+- 新增（1.99.0，AI 同事 v1）：`bots.py`（8 模板 / bots.json 0600 / bots/<id>/SOUL.md+MEMORY.md 文件即真相 / CRUD·停用启用·删除 confirm / 记忆 append·overwrite / 绑定解绑自动化 / 运行聚合）；`extension_runtime.py` `/extensions/workbench/bots*` 路由与 `automations` 参数；`bridge.py` 既有单行追加 `automations=AUTOMATIONS`（0 行增长）；前端 `components/bots/`（botsUtils / BotCard / BotsBoard / BotEditor + CSS）与主导航第 3 项「AI 同事」、`App.tsx` 接线与对话流程、`api/client.ts`/`types.ts` 11 个 bots API；真实 bridge E2E `real-bridge-bots.mjs`。
+- Python 全量（2026-12-23）：`python3 -m unittest discover -s tests` **1112 项 OK（620.5s；较 v1.98 新增 24 项）**。
+- 前端检查（2026-12-23）：`bash scripts/check-web.sh` 全绿（typecheck、**124 个测试文件 / 1419 项 Vitest**、lint、format:check、build、mock E2E + **20 套真实 bridge E2E**，含新增 `real-bridge-bots.mjs`）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
+- 三轮发布门禁：待回填。
+- 部署与真实入口走查：待回填。
+- 1.99.0 尚未完成：AI 同事无群聊/多同事协作、无外部连接器（Slack/Linear）与 eval 集/预算；自动化绑定不注入 SOUL/MEMORY 到自动化 run；无记忆自动沉淀；运行记录仅最近 20 条无分页；模板不预置工作流/自动化；停用仅阻止界面「对话」。
+

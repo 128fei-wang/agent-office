@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import './workspaceNav.css';
 
-export type WorkspaceView = 'main' | 'worktrees' | 'timeline' | 'workflows' | 'ecosystem';
+export type WorkspaceView = 'main' | 'worktrees' | 'bots' | 'timeline' | 'workflows' | 'ecosystem';
 
 export interface WorkspaceNavProps {
   activeView: WorkspaceView;
@@ -34,6 +34,18 @@ function WorktreeIcon() {
         d="M4.2 5v6M5.8 3.9h2.4a2 2 0 0 1 2 2v.5M4.2 9.4h2.6a2 2 0 0 0 2-2"
         strokeLinecap="round"
       />
+    </svg>
+  );
+}
+
+function BotIcon() {
+  return (
+    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+      <rect x="2.2" y="4.4" width="11.6" height="8.6" rx="2.2" />
+      <path d="M8 2.2v2.2" strokeLinecap="round" />
+      <circle cx="5.8" cy="8.4" r="0.9" />
+      <circle cx="10.2" cy="8.4" r="0.9" />
+      <path d="M5.6 10.8h4.8" strokeLinecap="round" />
     </svg>
   );
 }
@@ -79,6 +91,12 @@ const NAV_ITEMS: NavItem[] = [
     hint: 'worktree 状态、PR 与同题竞速',
     icon: <WorktreeIcon />
   },
+  {
+    id: 'bots',
+    label: 'AI 同事',
+    hint: '从模板创建 AI 同事，绑定自动化并对话',
+    icon: <BotIcon />
+  },
   { id: 'timeline', label: '协作时间线', hint: '多 Agent 协作回放与回执', icon: <TimelineIcon /> },
   {
     id: 'workflows',
@@ -115,7 +133,7 @@ export function WorkspaceNav({ activeView, onSelect }: WorkspaceNavProps) {
         );
       })}
       <span className="ao-workspace-nav-note" aria-hidden="true">
-        一个工作区，五个入口
+        一个工作区，六个入口
       </span>
     </nav>
   );

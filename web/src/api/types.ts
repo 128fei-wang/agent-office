@@ -2821,3 +2821,87 @@ export interface DispatchExternalAgentTaskInput {
   title?: string;
   prompt: string;
 }
+
+// ---------------------------------------------------------------- AI 同事 (v1.99)
+
+export interface BotTemplate {
+  id: string;
+  name: string;
+  description: string;
+  purpose: string;
+  soul: string;
+}
+
+export interface Bot {
+  id: string;
+  name: string;
+  avatar: string;
+  purpose: string;
+  templateId: string;
+  workspaceId: string;
+  agentKind: 'claude' | 'codex' | 'gemini' | string;
+  model: string;
+  permissionMode: 'supervised' | 'auto-edits' | 'auto' | string;
+  automationIds: string[];
+  soul: string;
+  memory: string;
+  soulFile: string;
+  memoryFile: string;
+  enabled: boolean;
+  disabledAt: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BotInput {
+  name: string;
+  avatar?: string;
+  purpose: string;
+  templateId?: string;
+  workspaceId?: string;
+  agentKind?: string;
+  model?: string;
+  permissionMode?: string;
+  soul?: string;
+}
+
+export interface BotMemoryInput {
+  mode: 'append' | 'overwrite';
+  content: string;
+}
+
+export interface BotRun {
+  id: string;
+  automationId: string;
+  automationName: string;
+  trigger: string;
+  status: string;
+  actionType: string;
+  result: unknown;
+  error: string;
+  createdAt: string;
+  finishedAt: string;
+}
+
+export interface BotsListResponse {
+  ok?: boolean;
+  bots: Bot[];
+  templates: BotTemplate[];
+  count?: number;
+}
+
+export interface BotResponse {
+  ok?: boolean;
+  bot: Bot;
+}
+
+export interface BotDeleteResponse {
+  ok?: boolean;
+  deleted: string;
+}
+
+export interface BotRunsResponse {
+  ok?: boolean;
+  runs: BotRun[];
+  count?: number;
+}

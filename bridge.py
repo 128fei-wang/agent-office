@@ -481,7 +481,7 @@ if extensions:
 EXT_RUNTIME = None
 if extension_runtime and EXTENSIONS:
     try:
-        EXT_RUNTIME = extension_runtime.ExtensionRuntime(STATE_DIR, EXTENSIONS, orchestration=ORCHESTRATION, workspaces=CODE_WORKSPACES, workflows=WORKFLOWS, pr_watches=lambda: PR_WATCHES, agent_chat_module=agent_chat, local_agents=local_agents, worker_hooks_getter=lambda: _session_worker_hooks_bundle(), provider_chat_fn=lambda *a, **k: provider_chat(*a, **k), provider_ids_fn=lambda: _configured_providers())
+        EXT_RUNTIME = extension_runtime.ExtensionRuntime(STATE_DIR, EXTENSIONS, orchestration=ORCHESTRATION, workspaces=CODE_WORKSPACES, workflows=WORKFLOWS, pr_watches=lambda: PR_WATCHES, agent_chat_module=agent_chat, local_agents=local_agents, worker_hooks_getter=lambda: _session_worker_hooks_bundle(), provider_chat_fn=lambda *a, **k: provider_chat(*a, **k), provider_ids_fn=lambda: _configured_providers(), automations=AUTOMATIONS)
     except Exception as exc:
         print("Extension runtime disabled: " + str(exc)[:300], file=sys.stderr)
 TIMELINE = None
