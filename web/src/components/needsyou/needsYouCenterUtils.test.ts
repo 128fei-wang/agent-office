@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
   actionLabel,
+  countNeedsYouKinds,
   deepLinkLabel,
+  filterNeedsYouItems,
   groupNeedsYouItems,
   isSeen,
   kindBadge,
   kindLabel,
   kindTone,
+  NEEDS_YOU_KIND_FILTERS,
   normalizeNeedsYouItem,
   normalizeNeedsYouResponse,
   riskLabel,
@@ -320,6 +323,93 @@ describe('groupNeedsYouItems', () => {
       'invalid-2'
     ]);
     expect(items.map((item) => item.id)).toContain('invalid-1');
+  });
+});
+
+describe('kind filters', () => {
+  const items = [
+    makeItem({ id: 'perm-1', kind: 'permission' }),
+    makeItem({ id: 'perm-2', kind: 'permission' }),
+    makeItem({ id: 'gate-1', kind: 'gate' }),
+    makeItem({ id: 'fail-1', kind: 'dispatch_failed' }),
+    makeItem({ id: 'wait-1', kind: 'dispatch_waiting' }),
+    makeItem({ id: 'wf-1', kind: 'workflow_ask' }),
+    makeItem({ id: 'ext-1', kind: 'external_result' }),
+    makeItem({ id: 'rework-1', kind: 'rework_exhausted' })
+  ];
+
+  it('defines eight filters in the fixed order with unique ids', () => {
+    expect(NEEDS_YOU_KIND_FILTERS.map((filter) => filter.id)).toEqual([
+      'all',
+      'permission',
+      'gate',
+      'dispatch_failed',
+      'dispatch_waiting',
+      'workflow_ask',
+      'external_result',
+      'rework_exhausted'
+    ]);
+    expect(NEEDS_YOU_KIND_FILTERS.map((filter) => filter.label)).toEqual([
+      '全部',
+      '审批',
+      'Gate',
+      '失败',
+      '等待',
+      '工作流',
+      '外部结果',
+      '返工升级'
+    ]);
+    expect(new Set(NEEDS_YOU_KIND_FILTERS.map((filter) => filter.id)).size).toBe(
+      NEEDS_YOU_KIND_FILTERS.length
+    );
+  });
+
+  it('counts each kind and the total', () => {
+    expect(countNeedsYouKinds(items)).toEqual({
+      all: 8,
+      permission: 2,
+      gate: 1,
+      dispatch_failed: 1,
+      dispatch_waiting: 1,
+      workflow_ask: 1,
+      external_result: 1,
+      rework_exhausted: 1
+    });
+    expect(countNeedsYouKinds([])).toEqual({
+      all: 0,
+      permission: 0,
+      gate: 0,
+      dispatch_failed: 0,
+      dispatch_waiting: 0,
+      workflow_ask: 0,
+      external_result: 0,
+      rework_exhausted: 0
+    });
+  });
+
+  it('filters by kind and keeps all items for the all filter', () => {
+    expect(filterNeedsYouItems(items, 'all').map((item) => item.id)).toEqual(
+      items.map((item) => item.id)
+    );
+    expect(filterNeedsYouItems(items, 'permission').map((item) => item.id)).toEqual([
+      'perm-1',
+      'perm-2'
+    ]);
+    expect(filterNeedsYouItems(items, 'gate').map((item) => item.id)).toEqual(['gate-1']);
+    expect(filterNeedsYouItems(items, 'dispatch_failed').map((item) => item.id)).toEqual([
+      'fail-1'
+    ]);
+    expect(filterNeedsYouItems(items, 'dispatch_waiting').map((item) => item.id)).toEqual([
+      'wait-1'
+    ]);
+    expect(filterNeedsYouItems(items, 'workflow_ask').map((item) => item.id)).toEqual(['wf-1']);
+    expect(filterNeedsYouItems(items, 'external_result').map((item) => item.id)).toEqual(['ext-1']);
+    expect(filterNeedsYouItems(items, 'rework_exhausted').map((item) => item.id)).toEqual([
+      'rework-1'
+    ]);
+    expect(filterNeedsYouItems(items, 'external_result')).not.toBe(items);
+    expect(filterNeedsYouItems([], 'permission')).toEqual([]);
+    expect(filterNeedsYouItems([makeItem({ kind: 'gate' })], 'permission')).toEqual([]);
   });
 });
 
