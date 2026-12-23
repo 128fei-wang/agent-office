@@ -1,6 +1,10 @@
 import type { StatusBarProps } from '../contracts';
 import type { Dispatch, Transcript } from '../../api/types';
-import { statusLabel } from '../../utils/format';
+import {
+  isNetworkErrorMessage,
+  NETWORK_UNREACHABLE_MESSAGE,
+  statusLabel
+} from '../../utils/format';
 import {
   getSystemPrefersDark,
   resolveTheme,
@@ -63,6 +67,8 @@ export function StatusBar(props: StatusBarProps & StatusBarThemeProps) {
   const version = typeof window !== 'undefined' ? formatVersion(window.AGENT_OFFICE_VERSION) : '';
   const worker = summarizeWorker(transcript);
   const runStatus = run ? runStatusText(run) : '';
+  const offline =
+    Boolean(error) && (error === NETWORK_UNREACHABLE_MESSAGE || isNetworkErrorMessage(error));
   const themePreference = props.themePreference ?? 'system';
   const resolvedTheme =
     props.resolvedTheme ?? resolveTheme(themePreference, getSystemPrefersDark());
@@ -80,7 +86,18 @@ export function StatusBar(props: StatusBarProps & StatusBarThemeProps) {
 
   return (
     <footer className="ao-statusbar" data-testid="workspace-statusbar" aria-label="工作区状态栏">
-      {error ? (
+      {error && offline ? (
+        <span
+          className="ao-statusbar-connection is-error is-offline"
+          title={error}
+          data-testid="statusbar-offline"
+        >
+          <span className="ao-statusbar-dot is-danger" aria-hidden="true" />
+          <span className="ao-statusbar-offline-text" role="status">
+            离线 · 正在重连…
+          </span>
+        </span>
+      ) : error ? (
         <span className="ao-statusbar-connection is-error" title={error}>
           <span className="ao-statusbar-dot is-danger" aria-hidden="true" />
           <span className="ao-statusbar-error" role="alert" title={error}>
@@ -88,7 +105,11 @@ export function StatusBar(props: StatusBarProps & StatusBarThemeProps) {
           </span>
         </span>
       ) : (
-        <span className="ao-statusbar-connection" title="本地 bridge 已连接">
+        <span
+          className="ao-statusbar-connection"
+          title="本地 bridge 已连接"
+          data-testid="statusbar-connected"
+        >
           <span className="ao-statusbar-dot is-success" aria-hidden="true" />
           <span>已连接</span>
         </span>
