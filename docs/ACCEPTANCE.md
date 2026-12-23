@@ -65,7 +65,7 @@
 - **命令面板运行中文状态**：`buildRunItem` `status = cleanText(run.status)`；keywords 追加 `...(status ? [statusLabel(status)] : [])`；`statusLabel` 自 `utils/format` 导入。
 - **工作树搜索扩展**：`filterWorktreeCards` `fields = [card.title, card.branch, card.agentName, card.agentKind, card.model, STATUS_LABELS[card.status]]`。
 - **工作台作业**：T2110-1（`disp-e83cf35b77d3` → `ae0580c`，2 文件 +66 -2）、T2110-2（`disp-69a43ca09296` → `a18cbe3`，2 文件 +60 -1）由 Claude Code Worker 并行完成并经主线程复测 accept。
-- **独立复验（2026-12-24，提交 `879c6d2` 的干净 worktree）**：`python3 -m unittest discover -s tests` **1162 项 OK（463.913s）**；`pnpm --dir web test --run` **131 个测试文件 / 1602 项 Vitest 通过**；`pnpm --dir web typecheck` / `lint` / `format:check` / `build` 通过；`bash scripts/check-web.sh` 全绿（mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
+- **独立复验（2026-12-24，提交 `ff4f977` 的干净 worktree）**：`python3 -m unittest discover -s tests` **1162 项 OK（473.790s）**；`pnpm --dir web test --run` **131 个测试文件 / 1602 项 Vitest 通过**；`pnpm --dir web typecheck` / `lint` / `format:check` / `build` 通过；`bash scripts/check-web.sh` 全绿（mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。（首次复验命中 `test_pr_watch` 自动轮询间隔抖动，已以 `ff4f977` 仅测试修复。）
 - **发布门禁与部署**：待回填。
 - **尚未完成（如实列出）**：运行搜索只加主状态中文标签（不含 coordinatorStatus）；工作树搜索按卡片 `status` 标签匹配（不按 PR 检查状态/状态原因文本）；无后端改动。
 
