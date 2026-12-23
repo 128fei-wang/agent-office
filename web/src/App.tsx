@@ -1,6 +1,15 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from './api/client';
-import type { Transcript, WorkbenchWorktreeCard, WorkflowAsk } from './api/types';
+import type {
+  ExternalAgentInfo,
+  ExternalAgentInvite,
+  ExternalAgentTask,
+  ExternalServerStatus,
+  Transcript,
+  WorkbenchWorktreeCard,
+  WorkflowAsk
+} from './api/types';
+import type { ExternalTaskDraft } from './components/external/externalAgentsUtils';
 import type { CommandAction } from './components/commandpalette/CommandPalette';
 import { Composer } from './components/composer/Composer';
 import type {
@@ -55,6 +64,7 @@ import {
 import { hasOpenPollingModal, isRunPollingActive, PollScheduler } from './utils/polling';
 
 const NEEDS_YOU_POLL_INTERVAL_MS = 10_000;
+const EXTERNAL_AGENTS_POLL_INTERVAL_MS = 2_000;
 
 function mergeNeedsYouSeenIds(current: readonly string[], incoming: readonly string[]): string[] {
   const seen = new Set<string>();
@@ -100,6 +110,11 @@ const LazyMailboxModal = lazy(() =>
 const LazyNeedsYouInbox = lazy(() =>
   import('./components/needsyou/NeedsYouInbox').then((module) => ({
     default: module.NeedsYouInbox
+  }))
+);
+const LazyExternalAgentsPanel = lazy(() =>
+  import('./components/external/ExternalAgentsPanel').then((module) => ({
+    default: module.ExternalAgentsPanel
   }))
 );
 const LazyCommandPalette = lazy(() =>
@@ -339,6 +354,19 @@ export default function App() {
   const [needsYouError, setNeedsYouError] = useState('');
   const [needsYouSeenIds, setNeedsYouSeenIds] = useState<string[]>(() => loadNeedsYouSeenIds());
   const [needsYouMuted, setNeedsYouMuted] = useState<boolean>(() => loadNeedsYouMuted());
+  const [externalAgentsOpen, setExternalAgentsOpen] = useState(false);
+  const [externalAgentsStatus, setExternalAgentsStatus] = useState<ExternalServerStatus | null>(
+    null
+  );
+  const [externalAgents, setExternalAgents] = useState<ExternalAgentInfo[]>([]);
+  const [externalAgentInvites, setExternalAgentInvites] = useState<ExternalAgentInvite[]>([]);
+  const [externalAgentTasks, setExternalAgentTasks] = useState<ExternalAgentTask[]>([]);
+  const [externalAgentsInstruction, setExternalAgentsInstruction] = useState('');
+  const [externalAgentsActiveInvite, setExternalAgentsActiveInvite] =
+    useState<ExternalAgentInvite | null>(null);
+  const [externalAgentsLoading, setExternalAgentsLoading] = useState(false);
+  const [externalAgentsError, setExternalAgentsError] = useState('');
+  const [externalAgentsBusy, setExternalAgentsBusy] = useState(false);
   const [workflowAsks, setWorkflowAsks] = useState<WorkflowAsk[]>([]);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [removeRunOpen, setRemoveRunOpen] = useState(false);
@@ -388,6 +416,12 @@ export default function App() {
   const needsYouLoadedRef = useRef(false);
   const needsYouMountedRef = useRef(true);
   const refreshNeedsYouRef = useRef<() => Promise<void>>(async () => undefined);
+  const externalAgentsInFlightRef = useRef(false);
+  const externalAgentsPendingRefreshRef = useRef(false);
+  const externalAgentsLoadedRef = useRef(false);
+  const externalAgentsMountedRef = useRef(true);
+  const externalAgentsBusyRef = useRef(false);
+  const refreshExternalAgentsRef = useRef<() => Promise<void>>(async () => undefined);
 
   const selectedRun = transcript?.run ?? runs.find((row) => row.id === selectedRunId) ?? null;
   const removeRunTarget =
@@ -422,6 +456,7 @@ export default function App() {
     worktreesOpen ||
     acceptanceOpen ||
     multiRepoOpen ||
+    externalAgentsOpen ||
     hasOpenPollingModal({
       newRunOpen,
       remoteOpen,
@@ -492,6 +527,58 @@ export default function App() {
     }, NEEDS_YOU_POLL_INTERVAL_MS);
     return () => window.clearInterval(timer);
   }, [refreshNeedsYou]);
+
+  refreshExternalAgentsRef.current = async () => {
+    if (externalAgentsInFlightRef.current) {
+      externalAgentsPendingRefreshRef.current = true;
+      return;
+    }
+    externalAgentsInFlightRef.current = true;
+    if (!externalAgentsLoadedRef.current) setExternalAgentsLoading(true);
+    try {
+      const response = await api.getExternalAgentsStatus();
+      if (!externalAgentsMountedRef.current) return;
+      externalAgentsLoadedRef.current = true;
+      setExternalAgentsStatus(response?.server ?? null);
+      setExternalAgents(Array.isArray(response?.agents) ? response.agents : []);
+      const nextInvites = Array.isArray(response?.invites) ? response.invites : [];
+      setExternalAgentInvites(nextInvites);
+      setExternalAgentTasks(Array.isArray(response?.tasks) ? response.tasks : []);
+      setExternalAgentsActiveInvite((current) => {
+        if (!current) return current;
+        const matched = nextInvites.find((item) => item.id === current.id);
+        return matched ? { ...current, ...matched } : current;
+      });
+      setExternalAgentsError('');
+    } catch (err) {
+      if (!externalAgentsMountedRef.current) return;
+      const detail = errorMessage(err).trim();
+      setExternalAgentsError(detail || '加载外部 Agent 失败');
+    } finally {
+      externalAgentsInFlightRef.current = false;
+      if (externalAgentsMountedRef.current) setExternalAgentsLoading(false);
+      if (externalAgentsPendingRefreshRef.current) {
+        externalAgentsPendingRefreshRef.current = false;
+        void refreshExternalAgentsRef.current();
+      }
+    }
+  };
+  const refreshExternalAgents = useCallback(() => refreshExternalAgentsRef.current(), []);
+
+  useEffect(() => {
+    externalAgentsMountedRef.current = true;
+    return () => {
+      externalAgentsMountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!externalAgentsOpen) return;
+    const timer = window.setInterval(() => {
+      void refreshExternalAgents();
+    }, EXTERNAL_AGENTS_POLL_INTERVAL_MS);
+    return () => window.clearInterval(timer);
+  }, [externalAgentsOpen, refreshExternalAgents]);
 
   useEffect(() => {
     if (typeof document === 'undefined') return;
@@ -724,6 +811,80 @@ export default function App() {
     setNeedsYouOpen(true);
   }
 
+  function openExternalAgents() {
+    setExternalAgentsOpen(true);
+    void refreshExternalAgentsRef.current();
+  }
+
+  function closeExternalAgents() {
+    setExternalAgentsOpen(false);
+    setExternalAgentsError('');
+  }
+
+  async function runExternalAgentsAction(action: () => Promise<void>): Promise<void> {
+    if (externalAgentsBusyRef.current) return;
+    externalAgentsBusyRef.current = true;
+    setExternalAgentsBusy(true);
+    setExternalAgentsError('');
+    try {
+      await action();
+    } catch (err) {
+      const detail = errorMessage(err).trim();
+      setExternalAgentsError(detail || '外部 Agent 操作失败');
+      throw err;
+    } finally {
+      externalAgentsBusyRef.current = false;
+      setExternalAgentsBusy(false);
+    }
+  }
+
+  async function handleGenerateExternalInvite(baseUrl?: string): Promise<void> {
+    await runExternalAgentsAction(async () => {
+      const response = await api.createExternalAgentInvite(baseUrl);
+      if (!externalAgentsMountedRef.current) return;
+      setExternalAgentsInstruction(
+        typeof response?.instruction === 'string' ? response.instruction : ''
+      );
+      if (response?.invite) setExternalAgentsActiveInvite(response.invite);
+      await refreshExternalAgents();
+    });
+  }
+
+  async function handleRevokeExternalInvite(id: string): Promise<void> {
+    await runExternalAgentsAction(async () => {
+      const response = await api.revokeExternalAgentInvite(id);
+      if (!externalAgentsMountedRef.current) return;
+      if (response?.invite) {
+        setExternalAgentsActiveInvite((current) =>
+          current && current.id === id ? { ...current, ...response.invite } : current
+        );
+      }
+      await refreshExternalAgents();
+    });
+  }
+
+  async function handleRemoveExternalAgent(id: string): Promise<void> {
+    await runExternalAgentsAction(async () => {
+      await api.removeExternalAgent(id);
+      await refreshExternalAgents();
+    });
+  }
+
+  async function handleDispatchExternalTask(draft: ExternalTaskDraft): Promise<void> {
+    await runExternalAgentsAction(async () => {
+      await api.dispatchExternalAgentTask(draft);
+      await refreshExternalAgents();
+    });
+  }
+
+  async function handleAckExternalTask(id: string): Promise<void> {
+    await runExternalAgentsAction(async () => {
+      await api.ackExternalAgentTask(id);
+      await refreshExternalAgents();
+      await refreshNeedsYouRef.current();
+    });
+  }
+
   useEffect(() => {
     if (!needsYouOpen) return;
     if (!legacyViewRequested()) void refreshNeedsYou();
@@ -808,6 +969,16 @@ export default function App() {
       setTimelineOpen(false);
       setEcosystemOpen(false);
       setSidebarOpen(false);
+      return;
+    }
+    if (view === 'external') {
+      setNeedsYouOpen(false);
+      setWorktreesOpen(false);
+      setTimelineOpen(false);
+      setWorkflowsOpen(false);
+      setEcosystemOpen(false);
+      setSidebarOpen(false);
+      openExternalAgents();
       return;
     }
     setNeedsYouOpen(false);
@@ -1190,6 +1361,7 @@ export default function App() {
           onOpenWorkflows={() => setWorkflowsOpen(true)}
           onOpenTimeline={() => setTimelineOpen(true)}
           onOpenEcosystem={() => setEcosystemOpen(true)}
+          onOpenExternalAgents={openExternalAgents}
           onOpenIssues={() => setIssuesOpen(true)}
           onOpenMultiRepo={() => setMultiRepoOpen(true)}
           onOpenWorkbench={() => openWorkbench()}
@@ -1378,6 +1550,29 @@ export default function App() {
           onToggleMute={handleNeedsYouToggleMute}
           onJump={handleNeedsYouJump}
           onClose={() => setNeedsYouOpen(false)}
+        />
+      </LazyModalBoundary>
+      <LazyModalBoundary open={externalAgentsOpen}>
+        <LazyExternalAgentsPanel
+          open
+          status={externalAgentsStatus}
+          agents={externalAgents}
+          invites={externalAgentInvites}
+          tasks={externalAgentTasks}
+          instruction={externalAgentsInstruction}
+          activeInvite={externalAgentsActiveInvite}
+          loading={externalAgentsLoading}
+          error={externalAgentsError}
+          busy={externalAgentsBusy}
+          onClose={closeExternalAgents}
+          onRefresh={() => {
+            void refreshExternalAgentsRef.current();
+          }}
+          onGenerateInvite={handleGenerateExternalInvite}
+          onRevokeInvite={handleRevokeExternalInvite}
+          onRemoveAgent={handleRemoveExternalAgent}
+          onDispatchTask={handleDispatchExternalTask}
+          onAckTask={handleAckExternalTask}
         />
       </LazyModalBoundary>
       <LazyModalBoundary open={commandPaletteOpen}>

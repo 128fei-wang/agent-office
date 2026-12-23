@@ -2487,9 +2487,14 @@ export interface WorkbenchRaceResponse {
 }
 
 export type NeedsYouKind =
-  'permission' | 'gate' | 'dispatch_failed' | 'dispatch_waiting' | 'workflow_ask';
+  | 'permission'
+  | 'gate'
+  | 'dispatch_failed'
+  | 'dispatch_waiting'
+  | 'workflow_ask'
+  | 'external_result';
 
-export type NeedsYouSource = 'main_session' | 'orchestration' | 'workflows';
+export type NeedsYouSource = 'main_session' | 'orchestration' | 'workflows' | 'external_agents';
 
 export interface NeedsYouAction {
   id: string;
@@ -2497,7 +2502,7 @@ export interface NeedsYouAction {
 }
 
 export interface NeedsYouDeepLink {
-  view: 'main' | 'worktrees' | 'workflows';
+  view: 'main' | 'worktrees' | 'workflows' | 'external';
   [key: string]: string | undefined;
 }
 
@@ -2654,4 +2659,94 @@ export interface DeliveryData {
 export interface WorkbenchDeliveryResponse {
   ok?: boolean;
   delivery?: DeliveryData | null;
+}
+
+export interface ExternalServerStatus {
+  running: boolean;
+  host?: string;
+  port?: number;
+  baseUrl?: string;
+}
+
+export interface ExternalAgentInvite {
+  id: string;
+  status: 'pending' | 'claimed' | 'expired' | 'revoked';
+  createdAt: string;
+  expiresAt: string;
+  usedAt?: string;
+  agentId?: string;
+  revokedAt?: string;
+  code?: string;
+}
+
+export interface ExternalAgentInfo {
+  id: string;
+  name: string;
+  note?: string;
+  status: 'online' | 'offline';
+  capabilities?: string[];
+  lastSeenAt?: string;
+  createdAt?: string;
+  pendingTasks?: number;
+}
+
+export interface ExternalAgentResult {
+  ok: boolean;
+  output: string;
+  exitCode?: number;
+  durationMs?: number;
+}
+
+export interface ExternalAgentTask {
+  id: string;
+  agentId: string;
+  title: string;
+  prompt: string;
+  status: 'queued' | 'running' | 'completed' | 'failed';
+  createdAt: string;
+  claimedAt?: string;
+  completedAt?: string;
+  result?: ExternalAgentResult | null;
+  acknowledgedAt?: string;
+}
+
+export interface ExternalAgentsStatusResponse {
+  ok?: boolean;
+  server: ExternalServerStatus;
+  agents: ExternalAgentInfo[];
+  invites: ExternalAgentInvite[];
+  tasks: ExternalAgentTask[];
+}
+
+export interface ExternalAgentInviteResponse {
+  ok?: boolean;
+  invite: ExternalAgentInvite;
+  baseUrl: string;
+  instruction: string;
+}
+
+export interface ExternalAgentInviteActionResponse {
+  ok?: boolean;
+  invite: ExternalAgentInvite;
+}
+
+export interface ExternalAgentRemoveResponse {
+  ok?: boolean;
+  removed: string;
+}
+
+export interface ExternalAgentTaskResponse {
+  ok?: boolean;
+  task: ExternalAgentTask;
+}
+
+export interface ExternalAgentTasksResponse {
+  ok?: boolean;
+  tasks: ExternalAgentTask[];
+}
+
+export interface DispatchExternalAgentTaskInput {
+  agentId: string;
+  title?: string;
+  prompt: string;
 }

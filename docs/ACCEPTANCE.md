@@ -72,6 +72,14 @@
 - **发布门禁与部署**：待回填。
 - **尚未完成（如实列出）**：v1 不做批注自动跟行（重载 diff 后需按行文本人工核对）；交付卡 `verdicts` / `rework` 为 v1.98 预留、当前为空；批注面板仅接入主会话改动面板，发送要求主会话 owner 在运行且会话未归档；交付卡 `copy_summary` 仅复制纯文本摘要，不包含 diff 内容；Gemini 免费 key 5 请求/分钟导致 T97-2 / T97-4 改由 Claude 兜底（额度恢复后可再接小任务）；真实 E2E 使用临时 state/仓库与 fake agent，不触碰 `~/.agent-office`。
 
+## 1.96.0 验收证据（2026-12-23）
+
+- **外部 Agent 协作（添加外部 Agent + 派活 + 结果回传）**：新增 `external_agents.py`（`ExternalAgentStore` + `ExternalAgentServer`：一次性邀请码 8 位/30 分钟/可撤销、接入令牌只返回一次且落盘 sha256、心跳 60s 在线窗口、任务队列 queued→running→completed/failed、`result.output` ≤20000、ack、移除时未完成任务失败、`<state>/external-agents.json` 0600 原子写；对外 HTTP 服务仅 `GET /join/<code>` 与 `/api/claim|heartbeat|tasks|tasks/<id>/claim|result`，`AO_EXTERNAL_AGENTS_HOST` 默认 `0.0.0.0`、`AO_EXTERNAL_AGENTS_PORT` 默认 `8790`，不记录请求路径/头，`bridge.py` 0 行变化）；新增 `external_agent_join.py`（单文件纯标准库连接器：`curl -fsSL "<base>/join/<code>" | python3 - --name "…"`，`--agent claude|codex|gemini|cmd`、`--cwd`、`--timeout`、`--once`，输出尾部与退出码回传）；`extension_runtime.py` 挂 `/extensions/external-agents/*`（浏览器会话鉴权）；`needs_you.py` 新增 `external_result` 来源；前端新增 `components/external/ExternalAgentsPanel.tsx`/`externalAgentsUtils.ts`/`externalAgents.css` + 31 项测试，`WorkspaceHeader` 新增「添加外部 Agent」入口，`App.tsx` 2s 轮询 + Needs You 跳转 `external`，`client.ts`/`types.ts` 新增 API 与类型；使用说明见 `docs/EXTERNAL_AGENT_GUEST.md`。
+- **工作台作业**：T96-1（`disp-8f7766bc1afa` → `d3c61d5`）、T96-2（Gemini `disp-596ee127d841` 因 503 停止 → Claude 兜底 `disp-6da90694f72b` → `698eadb`）、T96-3（`disp-f882de131cff` → `1697e5b`）、T96-4（Gemini `disp-4f74c3a8a20d` 因 429 免费额度失败 → Claude 兜底 `disp-bcb4b8950ae1` → `3ecf4b9`）、T96-5（`disp-57086ce55a7e` 完成 10 文件 +1102 -20 后在全量 check-web 时 API 网络错误 ENOTFOUND 退出；主线程在 Worker worktree 复跑 typecheck/lint/format、Vitest 116 文件 / 1280 项、build、新 E2E 通过后收口提交 `da4d081`）。
+- **独立复验**：待回填。
+- **发布门禁与部署**：待回填。
+- **尚未完成（如实列出）**：v1 是直连版——朋友侧需能访问我的对外地址（同局域网 IP / Tailscale / 自备隧道如 cloudflared），未内置公网 relay；无端到端加密（依赖传输层/隧道）；任务是「任务说明 → 文本输出回传」，不支持外部 Agent 直接改本机 worktree 或上传二进制附件；无 A2A 协议兼容端点；连接器默认只跑 `claude`/`codex`/`gemini`/自定义命令，不管理朋友侧工作目录隔离；原 v1.96「批注 + 交付卡」已顺延为 v1.97（分支 `feature/v1.97-review-delivery-card` 保留）、Reviewer 返工 → v1.98、AI 同事 → v1.99。
+
 ## 1.95.0 验收证据（2026-12-22）
 
 - **统一 Needs You 后端**：新增 `needs_you.py`（`NeedsYouCollector`：`collect()` 聚合 permission / gate / dispatch_failed / dispatch_waiting / workflow_ask 四源 → 统一 item `{id, kind, source, workspaceId, title, detail, createdAt, actions, risk, options, deepLink}` + `counts:{total, byKind}`，createdAt 倒序；单来源异常/依赖缺失跳过；只读不落盘）；`agent_chat.pending_permission_items()`（owner `/status` `pendingPermissions`，不可用回退事件扫描）；`extension_runtime.py` 新增 `GET /extensions/needs-you`（浏览器会话鉴权 + 脱敏，非 GET 405，`bridge.py` 仍 21564 ≤ 21564）。规则文档见 `docs/NEEDS_YOU.md`。
