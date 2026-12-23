@@ -66,7 +66,7 @@
 - **快捷键帮助「列表」分组**：`shell/shortcuts.ts` `SHORTCUT_GROUPS` 顺序 导航 → 列表 → 全局 → 输入；列表组 4 行 `['J'], ['K'], ['Home'], ['End']`。
 - **工作台作业**：T280-1（`disp-afa644f0126a` → `baa1471`，2 文件 +61 -37）、T280-2（`disp-755b3f7b8164` → `171e1e2`，3 文件 +34 -3）由 Claude Code Worker 并行完成并经主线程复测 accept。
 - **独立复验（2026-12-24，提交 `cb227ee` 的干净 worktree）**：`python3 -m unittest discover -s tests` **1162 项 OK（465.026s）**；`pnpm --dir web test --run` **131 个测试文件 / 1585 项 Vitest 通过**；`pnpm --dir web typecheck` / `lint` / `format:check` / `build` 通过；`bash scripts/check-web.sh` 全绿（mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
-- **发布门禁与部署**：待回填。
+- **发布门禁与部署**：`RELEASE GATE: PASS (2.8.0)` **3/3 轮**一次通过（约 40 分钟；S1 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1162 项 OK 455.435s；S2 隔离 bridge 3/3 页面 1.3s；S5 安装副本 3/3 页面 1.1s；S6 三轮 1162 项 OK 458.160s / 453.571s / 454.526s + 45/45 浏览器自检页 217.3s / 29.5s / 29.6s；S7 无密钥；S8 health version=2.8.0 bootId=70601499；S9 通过）；`--no-ff` 合入 `dev`（`f91104b`），`scripts/sync-local.sh` 同步 2.8.0 到安装副本，重启 bridge（pid 8499）/ serve（pid 8502），`/health` `version=2.8.0 bootId=1e12704fb8482950`、根页面 200；真实走查 `verify_280.cjs`（零控制台错误）：⌘K 项显示「主会话 当前」「工作树 g w」「键盘快捷键 ?」「生态中心 g e」；`?` 帮助分组 `["导航","列表","全局","输入"]`，「列表」组列出 J/K/Home/End。
 - **尚未完成（如实列出）**：命令面板的「需要你处理」「外部 Agent」「主题/主机/键盘快捷键」命令未显示快捷键 hint（仅 6 个视图命令 + 快捷键命令）；面板快捷键只有 g n / g x 两个；帮助里「列表」分组未逐一列出 `←/→` 等同效箭头键；无后端改动。
 
 ## 2.7.0 验收证据（2026-12-24）

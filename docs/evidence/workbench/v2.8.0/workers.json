@@ -1,0 +1,51 @@
+{
+  "version": "2.8.0",
+  "sessionId": "ags-6aca9e97759b",
+  "source": "Agent Office workbench /agent-sessions/<id>/workers",
+  "note": "v2.8.0 可发现性：T280-1 命令面板导航命令快捷键 hint（g m/w/b/t/f/e，当前视图「当前」，快捷键命令 ?）；T280-2 快捷键帮助新增「列表」分组（J/K/Home/End）。2 个前端任务并行，由 Claude Code Worker 完成并经主线程复测 accept（mergedToBase=true）。",
+  "workers": [
+    {
+      "title": "T280-2 · 快捷键帮助「列表」分组",
+      "dispatchId": "disp-755b3f7b8164",
+      "runId": "run-8383346de68e",
+      "taskId": "otask-e74fed886fd0",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-6eba07afb7",
+      "baseBranch": "feature/v2.8-discoverability",
+      "diffStat": "3 files changed, +34 -3",
+      "changedFiles": [
+        "web/src/components/shell/ShortcutsHelpModal.test.tsx",
+        "web/src/components/shell/shortcuts.test.ts",
+        "web/src/components/shell/shortcuts.ts"
+      ],
+      "error": "",
+      "createdAt": "2026-12-23T19:47:47Z",
+      "endedAt": "2026-12-23T19:48:23Z",
+      "elapsedMs": 36000
+    },
+    {
+      "title": "T280-1 · 命令面板导航快捷键提示",
+      "dispatchId": "disp-afa644f0126a",
+      "runId": "run-0f29314622f3",
+      "taskId": "otask-66b411c4f9dd",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-0228110421",
+      "baseBranch": "feature/v2.8-discoverability",
+      "diffStat": "2 files changed, +61 -37",
+      "changedFiles": [
+        "web/src/components/commandpalette/navigationCommands.test.ts",
+        "web/src/components/commandpalette/navigationCommands.ts"
+      ],
+      "error": "",
+      "createdAt": "2026-12-23T19:47:46Z",
+      "endedAt": "2026-12-23T19:48:17Z",
+      "elapsedMs": 31000
+    }
+  ]
+}
