@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   actionLabel,
   countNeedsYouKinds,
@@ -9,14 +9,46 @@ import {
   kindBadge,
   kindLabel,
   kindTone,
+  loadNeedsYouKindFilter,
+  NEEDS_YOU_FILTER_STORAGE_KEY,
   NEEDS_YOU_KIND_FILTERS,
   normalizeNeedsYouItem,
+  normalizeNeedsYouKindFilter,
   normalizeNeedsYouResponse,
   riskLabel,
+  saveNeedsYouKindFilter,
   unseenCount,
   type NeedsYouItem,
-  type NeedsYouKind
+  type NeedsYouKind,
+  type NeedsYouKindFilter
 } from './needsYouCenterUtils';
+
+function createMemoryStorage(): Storage {
+  const map = new Map<string, string>();
+  return {
+    get length() {
+      return map.size;
+    },
+    clear: () => map.clear(),
+    getItem: (key: string) => (map.has(key) ? (map.get(key) ?? null) : null),
+    key: (index: number) => Array.from(map.keys())[index] ?? null,
+    removeItem: (key: string) => {
+      map.delete(key);
+    },
+    setItem: (key: string, value: string) => {
+      map.set(key, String(value));
+    }
+  };
+}
+
+beforeEach(() => {
+  vi.stubGlobal('localStorage', createMemoryStorage());
+});
+
+afterEach(() => {
+  if (typeof window !== 'undefined' && window.localStorage) window.localStorage.clear();
+  vi.unstubAllGlobals();
+});
 
 function makeItem(overrides: Partial<NeedsYouItem> = {}): NeedsYouItem {
   return {
@@ -410,6 +442,85 @@ describe('kind filters', () => {
     expect(filterNeedsYouItems(items, 'external_result')).not.toBe(items);
     expect(filterNeedsYouItems([], 'permission')).toEqual([]);
     expect(filterNeedsYouItems([makeItem({ kind: 'gate' })], 'permission')).toEqual([]);
+  });
+});
+
+describe('kind filter storage', () => {
+  it('exposes the storage key', () => {
+    expect(NEEDS_YOU_FILTER_STORAGE_KEY).toBe('agent-office.needsyou.kindFilter.v1');
+  });
+
+  it('normalizes valid filter ids and falls back to all for anything else', () => {
+    const ids = NEEDS_YOU_KIND_FILTERS.map((filter) => filter.id);
+    expect(ids).toHaveLength(8);
+    for (const id of ids) {
+      expect(normalizeNeedsYouKindFilter(id)).toBe(id);
+    }
+    for (const value of ['', 'bogus', 'ALL', ' gate', 0, 1, null, undefined, {}, [], true]) {
+      expect(normalizeNeedsYouKindFilter(value)).toBe('all');
+    }
+  });
+
+  it('loads stored JSON strings, bare strings, and falls back for missing or invalid data', () => {
+    expect(loadNeedsYouKindFilter()).toBe('all');
+
+    window.localStorage.setItem(NEEDS_YOU_FILTER_STORAGE_KEY, JSON.stringify('permission'));
+    expect(loadNeedsYouKindFilter()).toBe('permission');
+
+    window.localStorage.setItem(NEEDS_YOU_FILTER_STORAGE_KEY, 'gate');
+    expect(loadNeedsYouKindFilter()).toBe('gate');
+
+    window.localStorage.setItem(NEEDS_YOU_FILTER_STORAGE_KEY, '{not json');
+    expect(loadNeedsYouKindFilter()).toBe('all');
+
+    window.localStorage.setItem(NEEDS_YOU_FILTER_STORAGE_KEY, JSON.stringify('bogus'));
+    expect(loadNeedsYouKindFilter()).toBe('all');
+  });
+
+  it('reads through an explicit storage and swallows getItem errors', () => {
+    const getItem = vi.fn((_key: string) => JSON.stringify('workflow_ask'));
+    expect(loadNeedsYouKindFilter({ getItem })).toBe('workflow_ask');
+    expect(getItem).toHaveBeenCalledWith(NEEDS_YOU_FILTER_STORAGE_KEY);
+
+    expect(loadNeedsYouKindFilter({ getItem: () => null })).toBe('all');
+    expect(
+      loadNeedsYouKindFilter({
+        getItem: () => {
+          throw new Error('storage blocked');
+        }
+      })
+    ).toBe('all');
+    expect(loadNeedsYouKindFilter(null)).toBe('all');
+  });
+
+  it('saves a JSON-normalized filter and ignores setItem errors', () => {
+    const setItem = vi.fn();
+    saveNeedsYouKindFilter('gate', { setItem });
+    expect(setItem).toHaveBeenCalledWith(NEEDS_YOU_FILTER_STORAGE_KEY, JSON.stringify('gate'));
+
+    setItem.mockClear();
+    saveNeedsYouKindFilter('bogus' as NeedsYouKindFilter, { setItem });
+    expect(setItem).toHaveBeenCalledWith(NEEDS_YOU_FILTER_STORAGE_KEY, JSON.stringify('all'));
+
+    expect(() =>
+      saveNeedsYouKindFilter('permission', {
+        setItem: () => {
+          throw new Error('quota exceeded');
+        }
+      })
+    ).not.toThrow();
+    expect(() => saveNeedsYouKindFilter('permission', null)).not.toThrow();
+  });
+
+  it('writes and reads back through window.localStorage by default', () => {
+    saveNeedsYouKindFilter('rework_exhausted');
+    expect(window.localStorage.getItem(NEEDS_YOU_FILTER_STORAGE_KEY)).toBe(
+      JSON.stringify('rework_exhausted')
+    );
+    expect(loadNeedsYouKindFilter()).toBe('rework_exhausted');
+
+    saveNeedsYouKindFilter('bogus' as NeedsYouKindFilter);
+    expect(window.localStorage.getItem(NEEDS_YOU_FILTER_STORAGE_KEY)).toBe(JSON.stringify('all'));
   });
 });
 
