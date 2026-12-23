@@ -1081,9 +1081,8 @@ describe('WorktreeBoard 键盘导航（j/k/↑/↓/Home/End）', () => {
     expect(document.activeElement).toBe(first);
   });
 
-  it('在搜索输入框和排序下拉上按 j/k 不移动焦点', async () => {
-    const { openButtons } = await renderThreeCards();
-    const [, second] = openButtons;
+  it('在搜索输入框上按任何导航键都不移动焦点', async () => {
+    await renderThreeCards();
     const search = screen.getByTestId('worktree-search');
     search.focus();
     expect(document.activeElement).toBe(search);
@@ -1094,18 +1093,32 @@ describe('WorktreeBoard 键盘导航（j/k/↑/↓/Home/End）', () => {
     expect(document.activeElement).toBe(search);
     fireEvent.keyDown(search, { key: 'End' });
     expect(document.activeElement).toBe(search);
+  });
+
+  it('焦点在工作区/排序下拉（弹层初始焦点）时 j/k 进入卡片导航，方向键留给下拉', async () => {
+    const { openButtons } = await renderThreeCards();
+    const workspaceFilter = screen.getByTestId('worktree-workspace-filter');
+    workspaceFilter.focus();
+    expect(document.activeElement).toBe(workspaceFilter);
+
+    // 方向键 / Home / End 仍属于 select 自身（不拦截）
+    fireEvent.keyDown(workspaceFilter, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(workspaceFilter);
+    fireEvent.keyDown(workspaceFilter, { key: 'End' });
+    expect(document.activeElement).toBe(workspaceFilter);
+
+    // j 从 select 进入第一张卡
+    fireEvent.keyDown(workspaceFilter, { key: 'j' });
+    expect(document.activeElement).toBe(openButtons[0]);
 
     const sort = screen.getByTestId('worktree-sort');
     sort.focus();
-    expect(document.activeElement).toBe(sort);
-    fireEvent.keyDown(sort, { key: 'j' });
-    expect(document.activeElement).toBe(sort);
-    fireEvent.keyDown(sort, { key: 'End' });
-    expect(document.activeElement).toBe(sort);
+    fireEvent.keyDown(sort, { key: 'k' });
+    expect(document.activeElement).toBe(openButtons[2]);
 
-    // 卡片按钮上的裸按键仍可导航（不受输入目标判断影响）
-    second.focus();
-    fireEvent.keyDown(second, { key: 'j' });
+    // 卡片按钮上的裸按键仍可导航
+    openButtons[1].focus();
+    fireEvent.keyDown(openButtons[1], { key: 'j' });
     expect(document.activeElement).toBe(openButtons[2]);
   });
 

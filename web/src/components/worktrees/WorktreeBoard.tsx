@@ -238,7 +238,12 @@ export function WorktreeBoard({
 
   const handleBoardKeyDown = useCallback((event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (event.metaKey || event.ctrlKey || event.altKey) return;
-    if (isEditableTarget(event.target)) return;
+    // 弹层打开时初始焦点落在工作区下拉（select）。j/k 仍应进入卡片导航；
+    // 方向键 / Home / End 留给 select 自身（isEditableTarget 对 select 返回 true）。
+    const targetTag = String((event.target as HTMLElement | null)?.tagName || '').toLowerCase();
+    const letterNav =
+      event.key === 'j' || event.key === 'J' || event.key === 'k' || event.key === 'K';
+    if (isEditableTarget(event.target) && !(targetTag === 'select' && letterNav)) return;
 
     let mode: 'next' | 'prev' | 'first' | 'last' | null = null;
     switch (event.key) {
