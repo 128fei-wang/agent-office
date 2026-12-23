@@ -453,10 +453,10 @@ bash scripts/deep-check.sh
 
 ## 2.5.0（2026-12-24）
 
-最近一次本机结果（2026-12-24，2.5.0）：Python 全量待回填；前端待回填；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在干净 worktree 执行。
+最近一次本机结果（2026-12-24，2.5.0）：Python 全量 1162 项 OK；前端 130 文件 / 1542 项 Vitest + 20 套真实 bridge E2E 通过；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在提交 `232f4ff` 的干净 worktree 执行。
 - 新增（2.5.0，顺手延续 2）：工作树看板排序 `worktree-sort`（最近更新 / 状态优先 / 名称，随筛选持久化）；命令面板「会话」分组 ⌘K 切换主会话；修复最近使用不落盘（同步保存 + ref）；修复关闭视图后刷新弹回（`closeWorkspaceView` 保存 main）；无后端改动。
-- Python 全量（2026-12-24）：待回填。
-- 前端检查（2026-12-24）：待回填。
+- Python 全量（2026-12-24）：`python3 -m unittest discover -s tests` **1162 项 OK（465.146s）**。
+- 前端检查（2026-12-24）：`bash scripts/check-web.sh` 全绿（typecheck、**130 个测试文件 / 1542 项 Vitest**、lint、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
 - 三轮发布门禁：待回填。
 - 部署与真实入口走查：待回填。
-- 2.5.0 尚未完成：待回填。
+- 2.5.0 尚未完成：排序仅 3 种固定模式；会话关键词不含会话 id；关闭视图后总是回写 main。

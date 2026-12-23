@@ -67,9 +67,9 @@
 - **修复 ①：最近使用落盘**：`CommandPalette.tsx` `recentIdsRef` + 同步 `saveRecentCommandIds(nextRecentIds)`；打开时刷新 ref；`CommandPalette.test.tsx` 条件渲染真实父组件卸载回归用例。
 - **修复 ②：关闭视图后刷新**：`App.tsx` `closeWorkspaceView()`（`saveViewPreference('main')` + 关 5 个视图 + race/diff 清理）接到 5 个面板 `onClose`。
 - **工作台作业**：T250-1（`disp-8fa14aef9c2b` → `1be56d9`，5 文件 +532 -45）、T250-2（`disp-e5a34a44a493` → `3c56bcb`，6 文件 +401 -18）由 Claude Code Worker 并行完成并经主线程复测 accept。
-- **独立复验（2026-12-24）**：待回填。
+- **独立复验（2026-12-24，提交 `232f4ff` 的干净 worktree）**：`python3 -m unittest discover -s tests` **1162 项 OK（465.146s）**；`pnpm --dir web test --run` **130 个测试文件 / 1542 项 Vitest 通过**；`pnpm --dir web typecheck` / `lint` / `format:check` / `build` 通过；`bash scripts/check-web.sh` 全绿（mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
 - **发布门禁与部署**：待回填。
-- **尚未完成（如实列出）**：待回填。
+- **尚未完成（如实列出）**：排序仅 3 种固定模式（无手动拖拽/多列排序）；命令面板会话关键词不含会话 id；关闭视图后总是回写 main（不恢复关闭前的运行详情模式偏好）；无后端改动。
 
 ## 2.4.0 验收证据（2026-12-23）
 
