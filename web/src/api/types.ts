@@ -2748,6 +2748,7 @@ export interface ExternalTunnelStatus {
   startedAt?: string;
   binary?: string;
   available: boolean;
+  provider?: string;
 }
 
 export interface ExternalA2AInfo {

@@ -8,6 +8,7 @@ import {
   sortTasksDesc,
   taskStatusLabel,
   tunnelDisplayUrl,
+  tunnelProviderLabel,
   tunnelStatusLabel,
   validateTaskDraft,
   type ExternalAgentInfo,
@@ -96,6 +97,29 @@ describe('tunnel helpers', () => {
     expect(
       tunnelDisplayUrl(makeTunnel({ running: true, url: 'https://x.trycloudflare.com' }))
     ).toBe('https://x.trycloudflare.com');
+  });
+
+  it('maps tunnel providers to display labels and ignores unknown or empty values', () => {
+    expect(tunnelProviderLabel('cloudflared')).toBe('cloudflared');
+    expect(tunnelProviderLabel('localhost_run')).toBe('localhost.run');
+    expect(tunnelProviderLabel('ngrok')).toBe('');
+    expect(tunnelProviderLabel('')).toBe('');
+    expect(tunnelProviderLabel('   ')).toBe('');
+    expect(tunnelProviderLabel(null)).toBe('');
+    expect(tunnelProviderLabel(undefined)).toBe('');
+  });
+
+  it('accepts legacy tunnel payloads without a provider field', () => {
+    const legacy: ExternalTunnelStatus = {
+      running: true,
+      url: 'https://x.trycloudflare.com',
+      port: 8790,
+      available: true
+    };
+    expect(legacy.provider).toBeUndefined();
+    expect(tunnelStatusLabel(legacy)).toBe('已开启');
+    expect(tunnelDisplayUrl(legacy)).toBe('https://x.trycloudflare.com');
+    expect(tunnelProviderLabel(legacy.provider)).toBe('');
   });
 });
 
