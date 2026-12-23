@@ -14,8 +14,10 @@ import {
   boundAutomations,
   filterBots,
   formatBotTime,
+  loadBotsFilterState,
   runStatusLabel,
   runStatusTone,
+  saveBotsFilterState,
   type AutomationLite,
   type BotDraft,
   type BotEditorComponentProps,
@@ -173,8 +175,9 @@ export function BotsBoard({ open, onClose, onStartChat, editorComponent }: BotsB
 
   useEffect(() => {
     if (!open) return;
-    setQuery('');
-    setStatusFilter('all');
+    const savedFilters = loadBotsFilterState();
+    setQuery(savedFilters.query);
+    setStatusFilter(savedFilters.status);
     setSelectedId('');
     setRuns([]);
     setRunsError('');
@@ -184,6 +187,11 @@ export function BotsBoard({ open, onClose, onStartChat, editorComponent }: BotsB
     setEditorError('');
     void loadAll();
   }, [open, loadAll]);
+
+  useEffect(() => {
+    if (!open) return;
+    saveBotsFilterState({ query, status: statusFilter });
+  }, [open, query, statusFilter]);
 
   useEffect(() => {
     if (!open || !selectedId) {
