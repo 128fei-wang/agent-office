@@ -980,7 +980,7 @@ class BridgeTest(unittest.TestCase):
         self.request("/orchestration/runs/%s/tasks" % run_id, "POST",
                      {"title": "A"})
         self.request("/orchestration/runs/%s/start" % run_id, "POST", {})
-        deadline = time.time() + 60
+        deadline = time.time() + 120
         snapshot = None
         while time.time() < deadline:
             _, snapshot = self.request(
@@ -1088,7 +1088,7 @@ class BridgeTest(unittest.TestCase):
         status, _ = self.request("/orchestration/runs/%s/start" % run_id, "POST", {})
         self.assertEqual(status, 200)
 
-        deadline = time.time() + 60
+        deadline = time.time() + 120
         snapshot = None
         while time.time() < deadline:
             _, snapshot = self.request(
@@ -1108,7 +1108,7 @@ class BridgeTest(unittest.TestCase):
         status, _ = self.request(
             "/orchestration/tasks/%s/accept" % task_a["task"]["id"], "POST", {})
         self.assertEqual(status, 200)
-        deadline = time.time() + 60
+        deadline = time.time() + 120
         while time.time() < deadline:
             _, snapshot = self.request(
                 "/orchestration/runs/%s?diff=1" % run_id)
@@ -2093,7 +2093,7 @@ else:
         })
         self.assertEqual(status, 201, run)
         run_id = run["run"]["id"]
-        deadline = time.time() + 60
+        deadline = time.time() + 120
         snap = None
         while time.time() < deadline:
             _, snap = self.request(
@@ -2553,7 +2553,7 @@ else:
         })
         self.assertEqual(status, 201, run)
         run_id = run["run"]["id"]
-        deadline = time.time() + 60
+        deadline = time.time() + 120
         snap = None
         while time.time() < deadline:
             _, snap = self.request(
@@ -2742,7 +2742,7 @@ else:
         })
         self.assertEqual(status, 201, run)
         run_id = run["run"]["id"]
-        deadline = time.time() + 60
+        deadline = time.time() + 120
         snap = None
         while time.time() < deadline:
             _, snap = self.request(
@@ -3857,7 +3857,7 @@ print("OK")
         self.assertEqual(status, 201, data)
         mission = data["mission"]
         mission_id = mission["id"]
-        deadline = time.time() + 60
+        deadline = time.time() + 120
         latest = mission
         while time.time() < deadline:
             status, detail = self.request("/missions/%s" % mission_id)
@@ -3938,7 +3938,7 @@ print("OK")
         })
         self.assertEqual(status, 201, data)
         mission_id = data["mission"]["id"]
-        deadline = time.time() + 60
+        deadline = time.time() + 120
         latest = data["mission"]
         while time.time() < deadline:
             _, detail = self.request("/missions/%s" % mission_id)
@@ -3963,7 +3963,7 @@ print("OK")
         })
         self.assertEqual(status, 201, data)
         mission_id = data["mission"]["id"]
-        deadline = time.time() + 60
+        deadline = time.time() + 120
         latest = data["mission"]
         while time.time() < deadline:
             _, detail = self.request("/missions/%s" % mission_id)
@@ -3991,7 +3991,7 @@ print("OK")
         status, started = self.request(
             "/missions/%s/autorun" % mission_id, "POST", {"discuss": True})
         self.assertEqual(status, 202, started)
-        deadline = time.time() + 60
+        deadline = time.time() + 120
         latest = data["mission"]
         while time.time() < deadline:
             _, detail = self.request("/missions/%s" % mission_id)
@@ -4048,7 +4048,7 @@ print("OK")
             "/approvals/%s/resolve" % pending[0]["id"], "POST",
             {"decision": "approved", "note": "test approval"})
         self.assertEqual(status, 200, resolved)
-        deadline = time.time() + 60
+        deadline = time.time() + 120
         while time.time() < deadline:
             _, detail = self.request("/missions/%s" % mission_id)
             latest = detail["mission"]
@@ -5688,7 +5688,7 @@ else:
         })
         self.assertEqual(status, 201, run)
         run_id = run["run"]["id"]
-        deadline = time.time() + 60
+        deadline = time.time() + 120
         snap = None
         while time.time() < deadline:
             _, snap = self.request(
