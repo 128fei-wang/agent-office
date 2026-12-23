@@ -1,0 +1,12 @@
+# v2.2.0 工作台作业证据（2026-12-23）
+
+- 工作台：本机 Agent Office 2.1.0 基线 → 好用升级 2（工作树看板状态筛选/搜索、Needs You 类型筛选、公网入口来源徽标）→ 同步部署 2.2.0；开发主会话 `ags-6aca9e97759b`；任务单 `docs/workbench/tasks/v2.2/`；分支 `feature/v2.2-orca-polish-2`（从 `dev` `b80980d`/`da4f259` 后切出），主线程复测后 `accept` 合入功能分支（`mergedToBase=true`），发布时 `--no-ff` 合入 `dev`（`f8f94c0`）。
+- 任务（Claude Code Worker，3 个前端任务并行）：
+  - T220-1 工作树看板筛选/搜索（`WorktreeBoard.tsx`、`worktreeUtils.ts`、`worktrees.css` + 测试，5 文件 +642 -31）：`disp-0e2ef0272a5f` → `cr-9fd8e18d39` → `dec4070`。
+  - T220-2 Needs You 统一收件箱类型筛选 chips（`NeedsYouInbox.tsx`、`needsYouCenterUtils.ts`、`needsyou.css` + 测试）：`disp-5cdeb18cd4a1` → `ad16c5d`。
+  - T220-3 公网入口 provider 来源徽标（`ExternalAgentsPanel.tsx`、`externalAgentsUtils.ts`、`externalAgents.css`、`types.ts` + 测试，6 文件 +115 -0）：`disp-2bbb75f92e45` → `265d28e`。
+- 独立复验（提交 `9de6ba0` 干净 worktree）：`python3 -m unittest discover -s tests` 1152 项 OK（468.5s）；`bash scripts/check-web.sh` 全绿（128 测试文件 / 1470 项 Vitest、mock E2E + 20 套真实 bridge E2E）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
+- 发布门禁：`ROUNDS=3 CHROME_BIN=... bash scripts/release-gate.sh` → `RELEASE GATE: PASS (2.2.0)` 3/3 轮（约 37 分钟；S1 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1152 项 OK 455.896s；S2 隔离 bridge 3/3 页面 1.4s；S5 安装副本 3/3 页面 1.1s；S6 三轮 1152 项 OK 454.262s / 453.598s / 454.833s + 45/45 浏览器自检页 30.6s / 69.6s / 29.6s；S7 无密钥样式字符串；S8 health version=2.2.0 bootId=fbeee3b5；S9 通过）。
+- 部署（2026-12-23）：`scripts/sync-local.sh "$HOME/Applications/AgentOffice.app/Contents/Resources/app"` 同步 2.2.0；重启 bridge（pid 98425）/ serve（pid 98428）；`/health` `version=2.2.0 bootId=666c9cb07036a33d`，根页面 200。真实入口验证（无头浏览器 `wt/func/verify_220.cjs`、`wt/func/verify_220_tunnel.cjs`）：页面 v2.2.0；`g` 然后 `w` → 工作树看板筛选条 5 个状态 chips，点「待验收」→ 计数「显示 4 / 50 个」，搜索无结果 → 空态可见，点「清除筛选」→ 搜索框清空；打开 Needs You → 类型 chips 8 个，点「返工升级」→ 空态可见；打开外部 Agent 面板点「开启公网入口」7.1s 成功 → 徽标「来源：localhost.run」、`https://a3153e9892977e.app.lhr.life`、公网 Agent Card 200（`Agent Office External Agent`）、点「关闭」0.5s 回到「未开启」，零控制台错误（截图 `wt/func/out/v220-worktree-filter.png`、`v220-needsyou-filter.png`、`v220-external-tunnel.png`）。
+- 走查发现（如实记录）：首次点击「开启公网入口」遇到一次瞬时 503（随后 30 秒内直连 API 与再次 UI 点击均 7–8s 成功，provider=localhost.run）；更明确的问题是 **A2A Agent Card 的 `url` 固定写 `http://` 前缀**——通过 https 隧道访问时 Card 里给出 `http://<隧道域>/a2a?key=...`（`/join` 连接器脚本的 `__AO_JOIN_BASE__` 同理），localhost.run 容忍 http 但 cloudflared 会 301 到 https（POST 可能丢 body）。已排入 v2.3.0 修复（T230-3）。
+- 发布证据：`docs/ACCEPTANCE.md` §2.2.0、`docs/GLOBAL_CHECK.md` §2.2.0；机器可读摘要 `workers.json`（脱敏）。

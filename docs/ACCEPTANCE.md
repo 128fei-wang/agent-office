@@ -67,7 +67,7 @@
 - **公网入口来源标识**：`externalAgentsUtils.ts` `tunnelProviderLabel` + `ExternalTunnelStatus.provider`；`ExternalAgentsPanel.tsx` 运行中显示 `external-tunnel-provider` 徽标（cloudflared / localhost.run）；`api/types.ts` 同步类型。
 - **工作台作业**：T220-1（`disp-0e2ef0272a5f` → `dec4070`，5 文件 +642 -31）、T220-2（`disp-5cdeb18cd4a1` → `ad16c5d`）、T220-3（`disp-2bbb75f92e45` → `265d28e`，6 文件 +115 -0）由 Claude Code Worker 并行完成并经主线程复测 accept。
 - **独立复验（2026-12-23，提交 `9de6ba0` 的干净 worktree）**：`python3 -m unittest discover -s tests` **1152 项 OK（468.5s）**；`pnpm --dir web test --run` **128 个测试文件 / 1470 项 Vitest 通过**；`pnpm --dir web typecheck` / `lint` / `format:check` / `build` 通过；`bash scripts/check-web.sh` 全绿（mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
-- **发布门禁与部署**：待回填。
+- **发布门禁与部署**：`RELEASE GATE: PASS (2.2.0)` **3/3 轮**（S1 bridge.py 21564 ≤ 21564；S2–S4 1152 项 OK 455.896s；S2 隔离 bridge 3/3 页面 1.4s；S5 安装副本 3/3 页面 1.1s；S6 三轮 1152 项 OK 454.262s / 453.598s / 454.833s + 45/45 浏览器自检页 30.6s / 69.6s / 29.6s；S7 无密钥；S8 health version=2.2.0 bootId=fbeee3b5；S9 通过）；`--no-ff` 合入 `dev`（`f8f94c0`），`scripts/sync-local.sh` 同步 2.2.0 到安装副本，重启 bridge（pid 98425）/ serve（pid 98428），`/health` `version=2.2.0 bootId=666c9cb07036a33d`、根页面 200；无头浏览器真实入口走查：工作树筛选 5 chips + 「待验收」→「显示 4 / 50 个」+ 搜索空态/清除；Needs You 类型 8 chips + 「返工升级」空态；公网入口开启 7.1s → 徽标「来源：localhost.run」+ 公网 Agent Card 200 → 关闭 0.5s，零控制台错误。**走查发现**：A2A Agent Card 的 `url`（及 `/join` 的 `__AO_JOIN_BASE__`）固定 `http://`，走 https 隧道时给出 http 地址 → 已排入 v2.3.0（T230-3）；首次开启隧道遇到一次瞬时 503，随后两次均成功。
 - **尚未完成（如实列出）**：工作树筛选项不跨刷新持久化（每次打开重置全部）；搜索为子串匹配（非模糊/拼音）；Needs You 筛选为单 kind 选择（不支持多选）；provider 徽标仅展示不可切换；无后端改动。
 
 ## 2.1.0 验收证据（2026-12-23）

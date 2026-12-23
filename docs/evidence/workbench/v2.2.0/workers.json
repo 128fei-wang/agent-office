@@ -1,0 +1,81 @@
+{
+  "version": "2.2.0",
+  "sessionId": "ags-6aca9e97759b",
+  "source": "Agent Office workbench /agent-sessions/<id>/workers",
+  "note": "v2.2.0 好用升级 2：T220-1 工作树看板状态筛选/搜索；T220-2 Needs You 类型筛选 chips；T220-3 公网入口 provider 徽标。3 个前端任务并行，由 Claude Code Worker 完成并经主线程复测 accept（mergedToBase=true）。",
+  "workers": [
+    {
+      "title": "T220-1 · 工作树看板：状态筛选 chips + 搜索标题/分支/Agent + 筛选空态",
+      "dispatchId": "disp-0e2ef0272a5f",
+      "runId": "run-c2285c658a55",
+      "taskId": "otask-a278ae3542a6",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-9fd8e18d39",
+      "baseBranch": "feature/v2.2-orca-polish-2",
+      "diffStat": "5 files changed, +642 -31",
+      "changedFiles": [
+        "web/src/components/worktrees/WorktreeBoard.test.tsx",
+        "web/src/components/worktrees/WorktreeBoard.tsx",
+        "web/src/components/worktrees/worktreeUtils.test.ts",
+        "web/src/components/worktrees/worktreeUtils.ts",
+        "web/src/components/worktrees/worktrees.css"
+      ],
+      "error": "",
+      "createdAt": "2026-12-23T13:52:40Z",
+      "endedAt": "2026-12-23T13:53:49Z",
+      "elapsedMs": 69000
+    },
+    {
+      "title": "T220-2 · Needs You 统一收件箱：按类型筛选 chips（全部 / 审批 / Gate / 失败 / 等待 / 工作流 / 外部结果 / 返工升级）",
+      "dispatchId": "disp-5cdeb18cd4a1",
+      "runId": "run-f3982d616c33",
+      "taskId": "otask-e0e62b37ec8f",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-ff2464d502",
+      "baseBranch": "feature/v2.2-orca-polish-2",
+      "diffStat": "5 files changed, +341 -11",
+      "changedFiles": [
+        "web/src/components/needsyou/NeedsYouInbox.test.tsx",
+        "web/src/components/needsyou/NeedsYouInbox.tsx",
+        "web/src/components/needsyou/needsYouCenterUtils.test.ts",
+        "web/src/components/needsyou/needsYouCenterUtils.ts",
+        "web/src/components/needsyou/needsyou.css"
+      ],
+      "error": "",
+      "createdAt": "2026-12-23T13:52:42Z",
+      "endedAt": "2026-12-23T13:53:47Z",
+      "elapsedMs": 65000
+    },
+    {
+      "title": "T220-3 · 外部 Agent 面板：公网入口显示当前隧道来源（cloudflared / localhost.run）",
+      "dispatchId": "disp-2bbb75f92e45",
+      "runId": "run-ea700a485c7d",
+      "taskId": "otask-d56bac893291",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-4acf2db4e5",
+      "baseBranch": "feature/v2.2-orca-polish-2",
+      "diffStat": "6 files changed, +115 -0",
+      "changedFiles": [
+        "web/src/api/types.ts",
+        "web/src/components/external/ExternalAgentsPanel.test.tsx",
+        "web/src/components/external/ExternalAgentsPanel.tsx",
+        "web/src/components/external/externalAgents.css",
+        "web/src/components/external/externalAgentsUtils.test.ts",
+        "web/src/components/external/externalAgentsUtils.ts"
+      ],
+      "error": "",
+      "createdAt": "2026-12-23T13:52:43Z",
+      "endedAt": "2026-12-23T13:53:18Z",
+      "elapsedMs": 35000
+    }
+  ]
+}

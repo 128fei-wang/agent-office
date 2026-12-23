@@ -427,7 +427,7 @@ bash scripts/deep-check.sh
 - 新增（2.2.0，好用升级 2）：工作树看板状态筛选 chips + 搜索 + 筛选空态；Needs You 统一收件箱类型筛选 chips + 空态；公网入口 provider 徽标（cloudflared / localhost.run）；新增纯函数与组件测试，Vitest 全量 1470 项；无后端改动（bridge.py 21564 ≤ 21564）。
 - Python 全量（2026-12-23）：`python3 -m unittest discover -s tests` **1152 项 OK（468.5s）**。
 - 前端检查（2026-12-23）：`bash scripts/check-web.sh` 全绿（typecheck、**128 个测试文件 / 1470 项 Vitest**、lint、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
-- 三轮发布门禁：待回填。
-- 部署与真实入口走查：待回填。
+- 三轮发布门禁（2026-12-23）：`RELEASE GATE: PASS (2.2.0)` **3/3 轮**（约 37 分钟；S1 行数预算 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1152 项 OK 455.896s；S2 隔离 bridge 3/3 页面 1.4s；S5 安装副本 3/3 页面 1.1s；S6 三轮 1152 项 OK 454.262s / 453.598s / 454.833s + 45/45 浏览器自检页 30.6s / 69.6s / 29.6s；S7 无密钥样式字符串；S8 health version=2.2.0 bootId=fbeee3b5；S9 通过）。
+- 部署与真实入口走查（2026-12-23）：同步安装副本到 `AgentOffice.app/Contents/Resources/app`（Synced 2.2.0），重启 bridge（pid 98425）/ serve（pid 98428）；`/health` `ok=true version=2.2.0 bootId=666c9cb07036a33d`，根页面 200；无头浏览器走查（`verify_220.cjs` / `verify_220_tunnel.cjs`）：工作树筛选 5 chips、「待验收」显示 4 / 50、搜索空态与清除；Needs You 类型 8 chips、「返工升级」空态；公网入口 7.1s 开启（徽标「来源：localhost.run」、公网 Agent Card 200）、0.5s 关闭；零控制台错误。走查发现 A2A Agent Card `url` 固定 `http://`（https 隧道下不匹配）→ 排入 v2.3.0（T230-3）。
 - 2.2.0 尚未完成：工作树筛选不跨刷新持久化；搜索为子串匹配；Needs You 筛选单选；tunnel provider 仅展示。
 
