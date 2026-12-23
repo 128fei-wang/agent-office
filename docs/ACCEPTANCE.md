@@ -1,6 +1,6 @@
 # Agent Office 验收评分卡
 
-> 版本：1.97.0 · 更新：2026-12-23
+> 版本：1.98.0 · 更新：2026-12-23
 >
 > **9.8 是目标，不是当前自评。** 1.24.0 起把“可视化 Agent 控制台”和“生产级 Agent 执行平台”分开打分。当前自评如下；没有交付证据的地方不写成 9.8。
 
@@ -59,6 +59,14 @@
 | OpenHands / Codex 类 | 真实代码执行、仓库操作 | 多 Agent 办公室、任务群、审批和人类控制面更强；单机编码执行深度不如专用 coding agent |
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
+
+## 1.98.0 验收证据（2026-12-23）
+
+- **Reviewer 自动返工 + 熔断 + 升级 Needs You**：新增 `rework.py`（`ReworkManager`：`<state>/rework.json` 0600 原子写；`review` 组任务说明 + 链尾 diff（branch→turn→uncommitted，40k 截断）+ 测试尾部 + 批注 → `provider_chat_fn` 纯 JSON verdict/findings，未配置 Provider 409 `provider_not_configured`、失败/非法 502 `review_failed`；`request_rework` 达 3 次或 200000 tokens 预算 → escalated + 409 `rework_limit_reached`/`rework_budget_exhausted`，否则 `continue_run` 同 worktree 续作并 attempts+1（启动失败不计次 502 `rework_start_failed`）；`handle_pr_action` 仅 triggered 且 fingerprint 去重自动返工；`delivery_summary`/`escalations`）；`pr_watch.py` 新增 `action_observer`；`bridge.py` 既有单行追加 `action_observer` 与 `provider_ids_fn`（21564 行不变）；`extension_runtime.py` 新增 `POST /extensions/workbench/review`、`POST /extensions/workbench/rework`、`on_pr_watch_action` 并接入 DeliveryCard/NeedsYouCollector；`needs_you.py` 新增 `rework_exhausted` 来源；`delivery_card.py` 回填 verdicts/rework（budget/spent/escalated）/actions（ai_review/request_rework）；前端 `DeliveryCard` 新增 AI 审阅、verdict 卡片、发回返工、`n/3`、预算/历史、升级提示，`needsYouCenterUtils` 新增 `rework_exhausted` 标签/分组/深链，`App.tsx` 接线 review/rework 与 Needs You 跳转直达交付卡；`client.ts`/`types.ts` 新增两个 API 与类型。
+- **工作台作业**：T98-1（`disp-5674ee4e26a0` → `7b64401` → `a746015`）、T98-2（`disp-0710591adb8a` → `297768f` → `36640ad`）、T98-3（`disp-c8444ec6c145` → `1ddba70` → `c6f6790`）、T98-4（`disp-6a6adf1bebe5` → `c0ba091` → `a9fca3d`）由 Claude Code Worker 完成并经主线程复测 accept；T98-5（`disp-0a5d289f4eaa`）写完 E2E 并跑通 `check-web.sh` 后因等待另一会话 release-gate 进程触发 2400s 超时（`errors=timeout`），主线程在其 worktree 复跑 typecheck/lint/format/build、Vitest 120 文件 / 1362 项、新 E2E 后收口提交 `d4bef18`。
+- **独立复验**：待回填。
+- **发布门禁与部署**：待回填。
+- **尚未完成（如实列出）**：返工升级项没有「忽略/关闭/重开」动作（escalated 后持续显示，等 v1.99+ 再给处理动作）；AI 审阅只读链尾 diff 与测试尾部（不做多轮对话式审阅）；PR 看护自动返工只响应 `triggered` action（重复/失败分支不触发）；`rework.json` 无上限清理策略（链数量增长时未做归档）；批注自动跟行仍为 v1 不做（v1.97 限制）；v1.99 AI 同事待做。
 
 ## 1.97.0 验收证据（2026-12-23）
 
