@@ -1,8 +1,8 @@
 {
-  "version": "1.96.0",
+  "version": "1.97.0",
   "sessionId": "ags-6aca9e97759b",
   "source": "Agent Office workbench /agent-sessions/<id>/workers",
-  "note": "T96-1（Claude，disp-b04cc8fa6efd → merge 5d5de9f）与 T96-2（Gemini 首次 disp-0f7229ae7f17 因免费额度 5 请求/分钟在 60s 内 failed: non_zero_exit，按计划同一任务单改派 Claude disp-45c3e892a826 → merge d0ffe23）、T96-3（Claude，disp-618f0ac11664 → merge 555fbab）与 T96-4（Gemini disp-f5f3ba7737e5 配额失败，改派 Claude disp-bee213ae9e76 → merge fe72767）、T96-5（Claude，disp-d3cf8e5fd890 → merge 43a7f76）全部由工作台 Worker 在独立 worktree 完成；主线程复测/审查后 accept（mergedToBase=true 自动合入 feature/v1.96-review-delivery-card）。Gemini 两次 429 配额失败已记入 docs/DOGFOOD_LOG.md。",
+  "note": "T96-1（Claude，disp-b04cc8fa6efd → merge 5d5de9f）与 T96-2（Gemini 首次 disp-0f7229ae7f17 因免费额度 5 请求/分钟在 60s 内 failed: non_zero_exit，按计划同一任务单改派 Claude disp-45c3e892a826 → merge d0ffe23）、T96-3（Claude，disp-618f0ac11664 → merge 555fbab）与 T96-4（Gemini disp-f5f3ba7737e5 配额失败，改派 Claude disp-bee213ae9e76 → merge fe72767）、T96-5（Claude，disp-d3cf8e5fd890 → merge 43a7f76）全部由工作台 Worker 在独立 worktree 完成；主线程复测/审查后 accept（mergedToBase=true 自动合入 feature/v1.96-review-delivery-card）。Gemini 两次 429 配额失败已记入 docs/DOGFOOD_LOG.md。 说明：v1.96 插队外部 Agent 协作后，批注+交付卡顺延为 v1.97.0，任务单改号 T97-x；workers.json 中 title 与 baseBranch 为派工时原始记录（T96-x / feature/v1.96-review-delivery-card），合并提交号不变。",
   "merges": {
     "T96-1": "5d5de9f",
     "T96-2": "d0ffe23",

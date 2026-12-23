@@ -1,4 +1,4 @@
-# T96-3 · 交付卡只读聚合后端（delivery_card.py + extension_runtime.py）
+# T97-3 · 交付卡只读聚合后端（delivery_card.py + extension_runtime.py）
 
 ## 目标
 `GET /extensions/workbench/delivery?codeRunId=<id>` 只读聚合一个 Code Run 的交付信息（目标 / 改动 / 检查 / 评论 / 批注 / 证据 / 操作），沿 `continuedBy` 解析到链尾。只读、不落盘、不改现有 store。
@@ -8,7 +8,7 @@
 - `worktree_board.py` 的 `_orchestration_index()`：`orchestration.list_runs()` + `tasks_for_run(run_id)` 反查 task/dispatch（dispatch 含 `codeRunId`；run 含 `id/objective/mainSessionId/workspaceId`）。
 - `pr_watch.py`：`list_watches()` → watch 含 `id/codeRunId/runId/prUrl/enabled/lastStatus/lastActionAt/lastActionInfo/lastError/updatedAt`。
 - `extension_runtime.py`：`handles()` / `_dispatch()` 现有 `/extensions/workbench/worktrees`、`/extensions/needs-you` 写法；`self.workspaces` 是 `CodeWorkspaceStore`，`self.orchestration`、`self.pr_watches`。
-- `<state>/agent-sessions/<mainSessionId>/annotations.json`（T96-1 格式 `{"version":1,"annotations":[...]}`；直接读文件，不存在/损坏当 0，不要 import `session_annotations`）。
+- `<state>/agent-sessions/<mainSessionId>/annotations.json`（T97-1 格式 `{"version":1,"annotations":[...]}`；直接读文件，不存在/损坏当 0，不要 import `session_annotations`）。
 
 ## 文件白名单
 - 新建 `delivery_card.py`（~300 行）
@@ -41,8 +41,8 @@
   - comments：`list_comments(tail_id)`：`total=len`；`sent = deliveryStatus=="delivered"`；`open = total - sent - cancelled(deliveryStatus=="cancelled")`；异常降级 0。
   - annotations.count：读 `<state>/agent-sessions/<mainSessionId>/annotations.json` 的 `annotations` 总数。
   - evidence 至少 4 条：`diff`（`N 个文件 +A -D`）、`tests`（command 或 `未记录测试命令`）、`commit`（sha 或 `未提交`）、`pr`（prUrl 或 `未创建 PR`），每条 `{id,label,value}`。
-  - actions 固定 `[{id:"copy_summary",label:"复制摘要"},{id:"open_worker",label:"查看 Worker 详情"}]`；有 prUrl 追加 `{id:"open_pr",label:"打开 PR",url:prUrl}`；v1.97 再追加 review/rework。
-  - `rework` 依赖若提供 `delivery_summary(code_run_id)` 类方法可选填充，否则默认空（v1.97 接入）。
+  - actions 固定 `[{id:"copy_summary",label:"复制摘要"},{id:"open_worker",label:"查看 Worker 详情"}]`；有 prUrl 追加 `{id:"open_pr",label:"打开 PR",url:prUrl}`；v1.98 再追加 review/rework。
+  - `rework` 依赖若提供 `delivery_summary(code_run_id)` 类方法可选填充，否则默认空（v1.98 接入）。
 - `extension_runtime.py`：仅 GET（其它 405）；`handles()` 认路径；`_dispatch` 调 `self.delivery_card.get(_query("codeRunId"))`；`DeliveryCardError` 输出 `{error, code}` 对应 status；未知异常 500 中文；`bridge.py` 0 行。
 
 ## 验收命令

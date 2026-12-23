@@ -1,4 +1,4 @@
-# T96-5 · v1.96 接线 + 真实 bridge E2E（Wave 3，依赖 T96-1..4 已合入）
+# T97-5 · v1.97 接线 + 真实 bridge E2E（Wave 3，依赖 T97-1..4 已合入）
 
 ## 目标
 把批注后端/面板与交付卡后端/组件接进主会话改动面板、Worker 详情抽屉与工作树卡片；新增真实 bridge 浏览器 E2E `real-bridge-review-card.mjs` 并登记 `check-web.sh`。
@@ -6,8 +6,8 @@
 ## 现有基础（先读）
 - `web/src/components/mainsession/MainSessionChangesPanel.tsx`（当前 diff 区 `<pre className="ao-changes-patch" data-testid="changes-diff-patch">`；提交 / 回滚 / 检查点逻辑不动）及 `MainSessionChangesPanel.test.tsx`、`changesPanel.css`
 - `web/src/components/review/DiffViewer.tsx`：props `{diffText, loading?, error?, truncated?, selection?, onSelectionChange?, onRetry?}`；`DiffSelection {file, line, lineEnd, side, lineContent, rowIds, anchorRowId}`
-- `web/src/components/mainsession/SessionAnnotations.tsx`、`annotationUtils.ts`（T96-2 产物）
-- `web/src/components/worktrees/DeliveryCard.tsx`、`deliveryUtils.ts`（T96-4 产物）
+- `web/src/components/mainsession/SessionAnnotations.tsx`、`annotationUtils.ts`（T97-2 产物）
+- `web/src/components/worktrees/DeliveryCard.tsx`、`deliveryUtils.ts`（T97-4 产物）
 - `web/src/components/mainsession/WorkerDetailDrawer.tsx`（已有 `codeRunId` 变量）
 - `web/src/components/worktrees/WorktreeCard.tsx`（props `{card, onOpen, onOpenDiff}`）、`WorktreeBoard.tsx`、`App.tsx`（`worktreeDiffCard` 状态与 `LazyWorktreeDiffDrawer` 挂载）
 - `web/src/api/client.ts` / `types.ts`（参考 `getNeedsYou` / `listWorkbenchWorktrees` 的请求与类型写法）
@@ -21,8 +21,8 @@
 - 新建 `web/tests/e2e/real-bridge-review-card.mjs`；改 `scripts/check-web.sh` 登记
 
 ## 接线契约
-- 批注 API（T96-1）：`GET /agent-sessions/<id>/annotations` → `{ok, annotations, counts}`；`POST /agent-sessions/<id>/annotations` `{file,line,lineEnd?,lineContent?,body}` → 201 `{ok, annotation}`；`POST .../annotations/<aid>/resolve` → `{ok, annotation}`；`POST .../annotations/<aid>/delete` → `{ok, deleted}`；`POST .../annotations/send` → `{ok, sentAt, requestId, annotations, counts}`。
-- 交付卡 API（T96-3）：`GET /extensions/workbench/delivery?codeRunId=` → `{ok, delivery:{target,diff,checks,comments,annotations,verdicts,rework,evidence,actions}}`。
+- 批注 API（T97-1）：`GET /agent-sessions/<id>/annotations` → `{ok, annotations, counts}`；`POST /agent-sessions/<id>/annotations` `{file,line,lineEnd?,lineContent?,body}` → 201 `{ok, annotation}`；`POST .../annotations/<aid>/resolve` → `{ok, annotation}`；`POST .../annotations/<aid>/delete` → `{ok, deleted}`；`POST .../annotations/send` → `{ok, sentAt, requestId, annotations, counts}`。
+- 交付卡 API（T97-3）：`GET /extensions/workbench/delivery?codeRunId=` → `{ok, delivery:{target,diff,checks,comments,annotations,verdicts,rework,evidence,actions}}`。
 - client.ts 方法（命名可微调但需一致）：`listSessionAnnotations(sessionId)`、`createSessionAnnotation(sessionId, input)`、`resolveSessionAnnotation(sessionId, id)`、`deleteSessionAnnotation(sessionId, id)`、`sendSessionAnnotations(sessionId)`、`getWorkbenchDelivery(codeRunId)`；types.ts 增加同名类型并映射到 `SessionAnnotation` / `DeliveryData`。
 - `MainSessionChangesPanel`：diff 文本非空时用 `DiffViewer`（`onSelectionChange` 更新 `draftAnchor = {file,line,lineEnd,lineContent}`），非 git/空态与摘要保持原样；下方渲染 `SessionAnnotations`，`onAdd/onResolve/onDelete/onSend` 调 API 后刷新列表与 counts（发送成功后刷新）；错误用面板内文本/error prop，不弹 alert；改动面板提交/回滚/检查点逻辑与测试保持通过。
 - 交付卡入口：

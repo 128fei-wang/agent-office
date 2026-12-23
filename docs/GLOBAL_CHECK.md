@@ -350,12 +350,12 @@ bash scripts/deep-check.sh
 - 部署与真实入口走查（2026-12-22）：同步安装副本到 `AgentOffice.app/Contents/Resources/app`（Synced 1.95.0），重启 bridge（pid 66061）/ serve（pid 66064）；`/health` `ok=true version=1.95.0 bootId=d15f9910e6458a36`，根页面 200；无头浏览器走查：主导航 5 项 +「一个工作区，五个入口」、顶栏「需要你处理（6 项）」、统一收件箱工具条「共 6 项 · 6 项未读 / 刷新 / 全部已读 / 静音通知」与「Worker 失败」分组卡片、390px 无横向溢出；控制台/页面错误 0（截图 `wt/ao-look-v195/`）。
 - 1.95.0 尚未完成：Worker 失败/等待仅覆盖主会话与 orchestration；dispatch_waiting 不含普通排队；统一列表项通过深链跳转处理（新分区内不直接提交回答）；通知依赖浏览器 Notification API；v1.96+ 批注/交付卡 / AI 返工 / AI 同事按计划待做。
 
-## 1.96.0（2026-12-23）
+## 1.97.0（2026-12-23）
 
-最近一次本机结果（2026-12-23，1.96.0）：待回填。
-- 新增（1.96.0，主会话行内批注批量发回 + 交付卡）：`session_annotations.py` + `agent_chat.py` 5 条 annotations 子路由；`annotationUtils.ts` / `SessionAnnotations.tsx` / `annotations.css` 接入 `MainSessionChangesPanel`（`DiffViewer` 选行 + 批注面板）；`delivery_card.py` + `extension_runtime.py` `GET /extensions/workbench/delivery`；`deliveryUtils.ts` / `DeliveryCard.tsx` / `deliveryCard.css` 接入 `WorkerDetailDrawer` 与 `WorktreeCard`/`WorktreeBoard`/`App.tsx`；真实 bridge E2E `real-bridge-review-card.mjs`。
+最近一次本机结果（2026-12-23，1.97.0）：待回填。
+- 新增（1.97.0，主会话行内批注批量发回 + 交付卡）：`session_annotations.py` + `agent_chat.py` 5 条 annotations 子路由；`annotationUtils.ts` / `SessionAnnotations.tsx` / `annotations.css` 接入 `MainSessionChangesPanel`（`DiffViewer` 选行 + 批注面板）；`delivery_card.py` + `extension_runtime.py` `GET /extensions/workbench/delivery`；`deliveryUtils.ts` / `DeliveryCard.tsx` / `deliveryCard.css` 接入 `WorkerDetailDrawer` 与 `WorktreeCard`/`WorktreeBoard`/`App.tsx`；真实 bridge E2E `real-bridge-review-card.mjs`。
 - Python 全量（2026-12-23）：待回填。
 - 前端检查（2026-12-23）：待回填。
 - 三轮发布门禁（2026-12-23）：待回填。
 - 部署与真实入口走查（2026-12-23）：待回填。
-- 1.96.0 尚未完成：v1 不做批注自动跟行；交付卡 verdicts/rework 为 v1.97 预留；批注面板仅接入主会话改动面板；Gemini 免费额度导致 T96-2/T96-4 改由 Claude 兜底；v1.97 AI 返工 / v1.98 AI 同事按计划待做。
+- 1.97.0 尚未完成：v1 不做批注自动跟行；交付卡 verdicts/rework 为 v1.98 预留；批注面板仅接入主会话改动面板；Gemini 免费额度导致 T97-2/T97-4 改由 Claude 兜底；v1.98 AI 返工 / v1.99 AI 同事按计划待做。

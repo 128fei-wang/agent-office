@@ -1,4 +1,4 @@
-# 主会话行内批注 + 交付卡（v1.96）
+# 主会话行内批注 + 交付卡（v1.97）
 
 > 批注后端：`session_annotations.py`、`agent_chat.py`（5 条 annotations 子路由）。
 > 批注前端：`web/src/components/mainsession/annotationUtils.ts`、`SessionAnnotations.tsx`、`annotations.css`，接入 `MainSessionChangesPanel.tsx`（`DiffViewer` + 底部批注面板）。
@@ -73,7 +73,7 @@
 - `annotations.count`：读 `<state>/agent-sessions/<mainSessionId>/annotations.json` 的批注总数（不存在/损坏按 0）。
 - `evidence` 固定 4 条：`diff`（`N 个文件 +A -D`）、`tests`（命令或「未记录测试命令」）、`commit`（sha 或「未提交」）、`pr`（PR 链接或「未创建 PR」）。
 - `actions` 固定 `copy_summary`（复制摘要）、`open_worker`（查看 Worker 详情），有 `prUrl` 追加 `open_pr`（打开 PR）。
-- `verdicts` / `rework` 为 v1.97（AI 审阅 + 自动返工）预留；v1.96 默认为空。
+- `verdicts` / `rework` 为 v1.98（AI 审阅 + 自动返工）预留；v1.97 默认为空。
 
 ## 3. 交付卡前端
 

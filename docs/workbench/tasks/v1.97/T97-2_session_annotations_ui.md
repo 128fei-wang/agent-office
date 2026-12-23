@@ -1,7 +1,7 @@
-# T96-2 · 主会话行内批注面板前端（SessionAnnotations / annotationUtils）
+# T97-2 · 主会话行内批注面板前端（SessionAnnotations / annotationUtils）
 
 ## 目标
-独立实现批注面板（纯展示 + props 回调）：列出批注（待发送 / 已发送 / 已解决）、按当前 diff 行锚点添加批注、删除、标记已解决、批量发送。T96-5 负责接线到改动面板与 API。
+独立实现批注面板（纯展示 + props 回调）：列出批注（待发送 / 已发送 / 已解决）、按当前 diff 行锚点添加批注、删除、标记已解决、批量发送。T97-5 负责接线到改动面板与 API。
 
 ## 现有基础（先读）
 - `web/src/components/review/DiffViewer.tsx`：`DiffSelection {file, line, lineEnd, side, lineContent, rowIds, anchorRowId}`

@@ -1,7 +1,7 @@
-# T96-4 · 交付卡前端组件（DeliveryCard / deliveryUtils）
+# T97-4 · 交付卡前端组件（DeliveryCard / deliveryUtils）
 
 ## 目标
-只读交付卡组件：展示一个 Code Run 的交付摘要（目标 / 改动 / 检查 / 评论 / 证据 / 操作），支持复制摘要文本与打开 PR；供 T96-5 接入 WorkerDetailDrawer 与 WorktreeCard。
+只读交付卡组件：展示一个 Code Run 的交付摘要（目标 / 改动 / 检查 / 评论 / 证据 / 操作），支持复制摘要文本与打开 PR；供 T97-5 接入 WorkerDetailDrawer 与 WorktreeCard。
 
 ## 现有基础（先读）
 - `web/src/components/worktrees/WorktreeCard.tsx`、`WorktreeDiffDrawer.tsx`、`WorktreeCard.test.tsx`（风格参考，不改）

@@ -1,4 +1,4 @@
-# T96-1 · 主会话行内批注后端（session_annotations.py + agent_chat.py 路由）
+# T97-1 · 主会话行内批注后端（session_annotations.py + agent_chat.py 路由）
 
 ## 目标
 用户在主会话改动 diff 上按行写批注（open），可删除 / 标记已解决，可一键把全部 open 批注拼成一条消息发回主 Agent（queue 模式）并标为 sent。只新增模块与 5 条会话子路由，不改现有消息/审批/文件逻辑。
