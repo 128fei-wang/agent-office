@@ -2737,6 +2737,24 @@ export interface ExternalServerStatus {
   host?: string;
   port?: number;
   baseUrl?: string;
+  directBaseUrl?: string;
+}
+
+export interface ExternalTunnelStatus {
+  running: boolean;
+  url: string;
+  port: number;
+  pid?: number;
+  startedAt?: string;
+  binary?: string;
+  available: boolean;
+}
+
+export interface ExternalA2AInfo {
+  enabled: boolean;
+  key: string;
+  cardUrl: string;
+  endpointUrl: string;
 }
 
 export interface ExternalAgentInvite {
@@ -2787,6 +2805,15 @@ export interface ExternalAgentsStatusResponse {
   agents: ExternalAgentInfo[];
   invites: ExternalAgentInvite[];
   tasks: ExternalAgentTask[];
+  tunnel?: ExternalTunnelStatus;
+  a2a?: ExternalA2AInfo;
+}
+
+export interface ExternalTunnelResponse {
+  ok: boolean;
+  tunnel: ExternalTunnelStatus;
+  baseUrl?: string;
+  a2a?: ExternalA2AInfo;
 }
 
 export interface ExternalAgentInviteResponse {

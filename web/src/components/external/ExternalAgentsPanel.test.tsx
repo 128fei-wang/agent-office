@@ -2,10 +2,32 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ExternalAgentsPanel, type ExternalAgentsPanelProps } from './ExternalAgentsPanel';
 import type {
+  ExternalA2AInfo,
   ExternalAgentInfo,
   ExternalAgentInvite,
-  ExternalAgentTask
+  ExternalAgentTask,
+  ExternalTunnelStatus
 } from './externalAgentsUtils';
+
+function makeTunnel(overrides: Partial<ExternalTunnelStatus> = {}): ExternalTunnelStatus {
+  return {
+    running: false,
+    url: '',
+    port: 8790,
+    available: true,
+    ...overrides
+  };
+}
+
+function makeA2A(overrides: Partial<ExternalA2AInfo> = {}): ExternalA2AInfo {
+  return {
+    enabled: true,
+    key: 'secret-key',
+    cardUrl: 'http://127.0.0.1:8790/.well-known/agent-card.json',
+    endpointUrl: 'http://127.0.0.1:8790/a2a?key=secret-key',
+    ...overrides
+  };
+}
 
 function makeAgent(overrides: Partial<ExternalAgentInfo> = {}): ExternalAgentInfo {
   return {
@@ -458,6 +480,143 @@ describe('ExternalAgentsPanel', () => {
     renderPanel();
 
     expect(screen.getByText('还没有任务')).toBeInTheDocument();
+  });
+
+  it('omits the tunnel and A2A sections when no tunnel props are provided', () => {
+    renderPanel();
+
+    expect(screen.queryByTestId('external-tunnel-status')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('external-tunnel-start')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('external-a2a-info')).not.toBeInTheDocument();
+  });
+
+  it('shows the stopped tunnel state and starts the tunnel on click', () => {
+    const onStartTunnel = vi.fn();
+    renderPanel({
+      tunnel: makeTunnel(),
+      a2a: makeA2A({ enabled: false }),
+      onStartTunnel,
+      onStopTunnel: vi.fn()
+    });
+
+    expect(screen.getByTestId('external-tunnel-status')).toHaveTextContent('公网入口：未开启');
+    const start = screen.getByTestId('external-tunnel-start');
+    expect(start).toHaveTextContent('开启公网入口');
+    expect(start).toBeEnabled();
+    expect(screen.queryByTestId('external-tunnel-stop')).not.toBeInTheDocument();
+    expect(
+      screen.getByText(
+        '开启后接入指令自动使用公网地址，朋友无需同一网络；关闭即断开公网入口（管理接口仍仅本机可用）'
+      )
+    ).toBeInTheDocument();
+
+    fireEvent.click(start);
+    expect(onStartTunnel).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows 开启中… and disables start while tunnelBusy', () => {
+    renderPanel({
+      tunnel: makeTunnel(),
+      tunnelBusy: true,
+      onStartTunnel: vi.fn()
+    });
+
+    expect(screen.getByTestId('external-tunnel-status')).toHaveTextContent('开启中…');
+    expect(screen.getByTestId('external-tunnel-start')).toBeDisabled();
+  });
+
+  it('shows the running tunnel url, copies it and stops the tunnel', async () => {
+    vi.useFakeTimers();
+    try {
+      const onStartTunnel = vi.fn();
+      const onStopTunnel = vi.fn();
+      const copyText = vi.fn().mockResolvedValue(undefined);
+      renderPanel({
+        tunnel: makeTunnel({ running: true, url: 'https://abc.trycloudflare.com' }),
+        onStartTunnel,
+        onStopTunnel,
+        copyText
+      });
+
+      const status = screen.getByTestId('external-tunnel-status');
+      expect(status).toHaveTextContent('公网入口：已开启 https://abc.trycloudflare.com');
+      expect(screen.getByTestId('external-tunnel-url')).toHaveTextContent(
+        'https://abc.trycloudflare.com'
+      );
+      expect(screen.getByTestId('external-tunnel-start')).toBeDisabled();
+
+      const stop = screen.getByTestId('external-tunnel-stop');
+      expect(stop).toHaveTextContent('关闭公网入口');
+      fireEvent.click(stop);
+      expect(onStopTunnel).toHaveBeenCalledTimes(1);
+
+      const copyButton = screen.getByRole('button', { name: '复制公网地址' });
+      await act(async () => {
+        fireEvent.click(copyButton);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(copyText).toHaveBeenCalledWith('https://abc.trycloudflare.com');
+      expect(screen.getByRole('button', { name: '已复制' })).toBeInTheDocument();
+      await act(async () => {
+        vi.advanceTimersByTime(2000);
+      });
+      expect(screen.getByRole('button', { name: '复制公网地址' })).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('shows tunnel errors and the cloudflared unavailable hint', () => {
+    renderPanel({
+      tunnel: makeTunnel({ available: false }),
+      tunnelError: '未检测到 cloudflared',
+      onStartTunnel: vi.fn()
+    });
+
+    expect(screen.getByTestId('external-tunnel-error')).toHaveTextContent('未检测到 cloudflared');
+    expect(
+      screen.getByText(
+        '未检测到 cloudflared，点击开启会自动下载（或设置 AGENT_OFFICE_CLOUDFLARED_BIN）'
+      )
+    ).toBeInTheDocument();
+  });
+
+  it('renders A2A card and endpoint urls with copy buttons', async () => {
+    const copyText = vi.fn().mockResolvedValue(undefined);
+    const a2a = makeA2A({
+      cardUrl: 'https://abc.trycloudflare.com/.well-known/agent-card.json',
+      endpointUrl: 'https://abc.trycloudflare.com/a2a?key=secret-key'
+    });
+    renderPanel({
+      tunnel: makeTunnel({ running: true, url: 'https://abc.trycloudflare.com' }),
+      a2a,
+      onStartTunnel: vi.fn(),
+      copyText
+    });
+
+    const info = screen.getByTestId('external-a2a-info');
+    expect(info).toHaveTextContent('https://abc.trycloudflare.com/.well-known/agent-card.json');
+    expect(info).toHaveTextContent('https://abc.trycloudflare.com/a2a?key=secret-key');
+    expect(info).toHaveTextContent('其他支持 A2A 的 Agent 可用此 Card 调用已接入的外部 Agent');
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('external-copy-a2a-card'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(copyText).toHaveBeenLastCalledWith(
+      'https://abc.trycloudflare.com/.well-known/agent-card.json'
+    );
+    expect(screen.getByTestId('external-copy-a2a-card')).toHaveTextContent('已复制');
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('external-copy-a2a-endpoint'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(copyText).toHaveBeenLastCalledWith('https://abc.trycloudflare.com/a2a?key=secret-key');
+    expect(screen.getByTestId('external-copy-a2a-endpoint')).toHaveTextContent('已复制');
   });
 
   it('disables mutation buttons while externally busy', () => {

@@ -3,6 +3,24 @@ export interface ExternalServerStatus {
   host?: string;
   port?: number;
   baseUrl?: string;
+  directBaseUrl?: string;
+}
+
+export interface ExternalTunnelStatus {
+  running: boolean;
+  url: string;
+  port: number;
+  pid?: number;
+  startedAt?: string;
+  binary?: string;
+  available: boolean;
+}
+
+export interface ExternalA2AInfo {
+  enabled: boolean;
+  key: string;
+  cardUrl: string;
+  endpointUrl: string;
 }
 
 export interface ExternalAgentInvite {
@@ -143,6 +161,15 @@ export function agentNameById(agents: ExternalAgentInfo[], id: string): string {
   const agent = list.find((item) => item.id === id);
   const name = agent?.name ? String(agent.name).trim() : '';
   return name || '未知 Agent';
+}
+
+export function tunnelStatusLabel(tunnel?: ExternalTunnelStatus | null): string {
+  return tunnel?.running ? '已开启' : '未开启';
+}
+
+export function tunnelDisplayUrl(tunnel?: ExternalTunnelStatus | null): string {
+  if (!tunnel?.running) return '';
+  return String(tunnel.url ?? '').trim();
 }
 
 export function formatTaskTime(value: string | null | undefined): string {

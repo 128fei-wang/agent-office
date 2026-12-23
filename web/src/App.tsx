@@ -1,10 +1,12 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from './api/client';
 import type {
+  ExternalA2AInfo,
   ExternalAgentInfo,
   ExternalAgentInvite,
   ExternalAgentTask,
   ExternalServerStatus,
+  ExternalTunnelStatus,
   Transcript,
   WorkbenchWorktreeCard,
   WorkflowAsk
@@ -483,6 +485,12 @@ export default function App() {
   const [externalAgentsLoading, setExternalAgentsLoading] = useState(false);
   const [externalAgentsError, setExternalAgentsError] = useState('');
   const [externalAgentsBusy, setExternalAgentsBusy] = useState(false);
+  const [externalAgentsTunnel, setExternalAgentsTunnel] = useState<ExternalTunnelStatus | null>(
+    null
+  );
+  const [externalAgentsA2A, setExternalAgentsA2A] = useState<ExternalA2AInfo | null>(null);
+  const [externalAgentsTunnelBusy, setExternalAgentsTunnelBusy] = useState(false);
+  const [externalAgentsTunnelError, setExternalAgentsTunnelError] = useState('');
   const [workflowAsks, setWorkflowAsks] = useState<WorkflowAsk[]>([]);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [removeRunOpen, setRemoveRunOpen] = useState(false);
@@ -538,6 +546,7 @@ export default function App() {
   const externalAgentsLoadedRef = useRef(false);
   const externalAgentsMountedRef = useRef(true);
   const externalAgentsBusyRef = useRef(false);
+  const externalAgentsTunnelBusyRef = useRef(false);
   const refreshExternalAgentsRef = useRef<() => Promise<void>>(async () => undefined);
 
   const selectedRun = transcript?.run ?? runs.find((row) => row.id === selectedRunId) ?? null;
@@ -658,6 +667,8 @@ export default function App() {
       if (!externalAgentsMountedRef.current) return;
       externalAgentsLoadedRef.current = true;
       setExternalAgentsStatus(response?.server ?? null);
+      setExternalAgentsTunnel(response?.tunnel ?? null);
+      setExternalAgentsA2A(response?.a2a ?? null);
       setExternalAgents(Array.isArray(response?.agents) ? response.agents : []);
       const nextInvites = Array.isArray(response?.invites) ? response.invites : [];
       setExternalAgentInvites(nextInvites);
@@ -937,6 +948,7 @@ export default function App() {
   function closeExternalAgents() {
     setExternalAgentsOpen(false);
     setExternalAgentsError('');
+    setExternalAgentsTunnelError('');
   }
 
   async function runExternalAgentsAction(action: () => Promise<void>): Promise<void> {
@@ -1001,6 +1013,47 @@ export default function App() {
       await refreshExternalAgents();
       await refreshNeedsYouRef.current();
     });
+  }
+
+  async function handleStartExternalTunnel(): Promise<void> {
+    if (externalAgentsTunnelBusyRef.current) return;
+    externalAgentsTunnelBusyRef.current = true;
+    setExternalAgentsTunnelBusy(true);
+    setExternalAgentsTunnelError('');
+    try {
+      const response = await api.startExternalAgentTunnel();
+      if (!externalAgentsMountedRef.current) return;
+      if (response?.tunnel) setExternalAgentsTunnel(response.tunnel);
+      if (response?.a2a) setExternalAgentsA2A(response.a2a);
+      await refreshExternalAgents();
+    } catch (err) {
+      if (!externalAgentsMountedRef.current) return;
+      const detail = errorMessage(err).trim();
+      setExternalAgentsTunnelError(detail || '开启公网入口失败');
+    } finally {
+      externalAgentsTunnelBusyRef.current = false;
+      if (externalAgentsMountedRef.current) setExternalAgentsTunnelBusy(false);
+    }
+  }
+
+  async function handleStopExternalTunnel(): Promise<void> {
+    if (externalAgentsTunnelBusyRef.current) return;
+    externalAgentsTunnelBusyRef.current = true;
+    setExternalAgentsTunnelBusy(true);
+    setExternalAgentsTunnelError('');
+    try {
+      const response = await api.stopExternalAgentTunnel();
+      if (!externalAgentsMountedRef.current) return;
+      if (response?.tunnel) setExternalAgentsTunnel(response.tunnel);
+      await refreshExternalAgents();
+    } catch (err) {
+      if (!externalAgentsMountedRef.current) return;
+      const detail = errorMessage(err).trim();
+      setExternalAgentsTunnelError(detail || '关闭公网入口失败');
+    } finally {
+      externalAgentsTunnelBusyRef.current = false;
+      if (externalAgentsMountedRef.current) setExternalAgentsTunnelBusy(false);
+    }
   }
 
   useEffect(() => {
@@ -1749,6 +1802,12 @@ export default function App() {
           loading={externalAgentsLoading}
           error={externalAgentsError}
           busy={externalAgentsBusy}
+          tunnel={externalAgentsTunnel}
+          a2a={externalAgentsA2A}
+          tunnelBusy={externalAgentsTunnelBusy}
+          tunnelError={externalAgentsTunnelError}
+          onStartTunnel={handleStartExternalTunnel}
+          onStopTunnel={handleStopExternalTunnel}
           onClose={closeExternalAgents}
           onRefresh={() => {
             void refreshExternalAgentsRef.current();
