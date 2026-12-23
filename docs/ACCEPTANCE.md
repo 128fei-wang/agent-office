@@ -64,7 +64,7 @@
 
 - **键盘导航 + 快捷键帮助 + 记住上次视图（Orca 式顺手）**：新增 `web/src/utils/viewPreference.ts`（`agent-office.workspace.view.v1` 读写/校验）、`components/shell/shortcuts.ts`（`VIEW_SHORTCUT_KEYS`、`matchChordView`、`isEditableTarget`、`viewShortcutHint`、`SHORTCUT_GROUPS`）、`ShortcutsHelpModal.tsx` + `shortcutsHelp.css`（`Modal` 弹层、`<kbd>` keycap、Esc/关闭按钮）；`App.tsx` 挂载恢复上次视图并在 `selectWorkspaceView` 保存，全局键盘监听新增 `g` 序列（m/w/b/t/f/e → 6 视图，非输入目标，1.5s 超时）与 `?` 打开帮助弹层（保留 ⌘K）；`navigationCommands.ts` 新增 `onOpenShortcutsHelp` → 「键盘快捷键」命令；`WorkspaceNav.tsx` tooltip 追加快捷键提示。
 - **工作台作业**：T210-1（`disp-f092421f19ad` → `1a9a178`，12 文件 +838 -14）由 Claude Code Worker 完成，主线程复测后 accept。
-- **独立复验**：待回填。
+- **独立复验（2026-12-23，提交 `ed794f6` 的干净 worktree）**：`python3 -m unittest discover -s tests` **1152 项 OK（465.9s）**；`pnpm --dir web test --run` **128 个测试文件 / 1451 项 Vitest 通过**；`pnpm --dir web typecheck` / `lint` / `format:check` / `build` 通过；`bash scripts/check-web.sh` 全绿（mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
 - **发布门禁与部署**：待回填。
 - **尚未完成（如实列出）**：快捷键帮助为只读清单（不可自定义）；`g` 序列仅覆盖 6 视口，不含「新建运行/添加外部 Agent」等动作（动作项走 ⌘K）；记住视图为全局单一偏好（不按工作区分开）；无后端变更。
 

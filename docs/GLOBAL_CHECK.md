@@ -413,10 +413,10 @@ bash scripts/deep-check.sh
 
 ## 2.1.0（2026-12-23）
 
-最近一次本机结果（2026-12-23，2.1.0）：待回填。
+最近一次本机结果（2026-12-23，2.1.0）：Python 全量 1152 项 OK；前端 128 文件 / 1451 项 Vitest + 20 套真实 bridge E2E 通过；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在提交 `ed794f6` 的干净 worktree 执行。
 - 新增（2.1.0，Orca 式顺手打磨）：键盘导航 `g` 序列（m/w/b/t/f/e → 6 视图）、`?` 快捷键帮助弹层、记住上次视图（`agent-office.workspace.view.v1`）、命令面板「键盘快捷键」命令、导航 tooltip 快捷键提示；新增 `viewPreference.ts`/`shortcuts.ts`/`ShortcutsHelpModal.tsx` + 测试，Vitest 全量 1451 项；无后端改动（bridge.py 21564 ≤ 21564）。
-- Python 全量：待回填。
-- 前端检查：待回填。
+- Python 全量（2026-12-23）：`python3 -m unittest discover -s tests` **1152 项 OK（465.9s）**。
+- 前端检查（2026-12-23）：`bash scripts/check-web.sh` 全绿（typecheck、**128 个测试文件 / 1451 项 Vitest**、lint、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
 - 三轮发布门禁：待回填。
 - 部署与真实入口走查：待回填。
 - 2.1.0 尚未完成：快捷键清单只读不可自定义；`g` 序列不含动作类命令；视图记忆为全局单一偏好。

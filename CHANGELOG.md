@@ -10,7 +10,7 @@
 - **可发现性**：导航项 tooltip 追加「（g 然后 x）」提示；命令面板占位文案「搜索视图、运行或命令…」。
 - **测试**：新增 `web/src/utils/viewPreference.test.ts`、`components/shell/shortcuts.test.ts`、`ShortcutsHelpModal.test.tsx` 及 `navigationCommands` / `WorkspaceNav` 测试增补（相关 98 项），Vitest 全量 1451 项通过；无后端改动（bridge.py 21564 ≤ 21564）。
 - **开发作业**：T210-1 由 Claude Code Worker 完成（`disp-f092421f19ad` → `cr-a953a1add0` → `1a9a178`），主线程复测 accept（`mergedToBase=true`）；任务单 `docs/workbench/tasks/v2.1/`。
-- **验证（2.1.0）**：待回填。
+- **验证（2.1.0）**：在提交 `ed794f6` 的干净 worktree 独立复验：`python3 -m unittest discover -s tests` **1152 项 OK（465.9s；与 v2.0.1 相同，无后端改动）**；`bash scripts/check-web.sh` 全绿（typecheck、**128 个测试文件 / 1451 项 Vitest**、lint、format:check、build、mock E2E + **20 套真实 bridge E2E**；同步更新 `real-bridge-worktrees.mjs` 以适配导航快捷键提示与「记住上次视图」刷新后保持工作树视图）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
 
 ## [2.0.1] - 2026-12-23
 
