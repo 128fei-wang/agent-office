@@ -403,10 +403,10 @@ bash scripts/deep-check.sh
 
 ## 2.0.1（2026-12-23）
 
-最近一次本机结果（2026-12-23，2.0.1）：待回填。
+最近一次本机结果（2026-12-23，2.0.1）：Python 全量 1152 项 OK；前端 125 文件 / 1432 项 Vitest + 20 套真实 bridge E2E 通过；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在提交 `0215721` 的干净 worktree 执行。
 - 修复（2.0.1，v2.0.0 功能走查发现）：`tunnel.py` cloudflared 429 快速失败 + localhost.run（ssh）备用 provider + status.provider；`commandpalette/navigationCommands.ts` 9 条视图/面板导航命令（⌘K 搜「工作树」「AI 同事」「时间线」可直达）+ 占位文案；`tests/test_tunnel.py` 31 项、commandpalette 26 项、Vitest 全量 1434 项。
-- Python 全量：待回填。
-- 前端检查：待回填。
+- Python 全量（2026-12-23）：`python3 -m unittest discover -s tests` **1152 项 OK（475.9s；较 v2.0.0 新增 11 项）**。
+- 前端检查（2026-12-23）：`bash scripts/check-web.sh` 全绿（typecheck、**125 个测试文件 / 1432 项 Vitest**、lint、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
 - 三轮发布门禁：待回填。
 - 部署与真实入口走查：待回填。
 - 2.0.1 尚未完成：localhost.run 免费隧道限速/随机域名；无 provider UI 选择器；其余见 v2.1.0。

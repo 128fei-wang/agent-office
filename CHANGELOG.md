@@ -8,7 +8,7 @@
 - **命令面板视图导航（⌘K）**：新增 `commandpalette/navigationCommands.ts`（`buildNavigationCommands`）并在 `App.tsx` 接入 9 条导航命令：主会话 / 工作树 / AI 同事 / 协作时间线 / 流程与自动化 / 生态中心 / 添加外部 Agent / 主机、配对与放置 / 切换主题；支持中英文关键词（worktree / bots / timeline / workflow / ecosystem / external / host / theme 等）；占位文案改为「搜索视图、运行或命令…」。
 - **测试**：`tests/test_tunnel.py` 扩至 31 项（localhost.run 假 ssh、auto 回退快速失败 <4s、双失败摘要、provider 固定）；`navigationCommands.test.ts` + CommandPalette 共 26 项，Vitest 全量 1434 项通过；E2E 保持 20 套通过。
 - **开发作业**：F1（`disp-90eccbd3da0e` → `1c3c879`）、F2（`disp-b2a5d100e8aa` → `a261aa7`）由 Claude Code Worker 完成，主线程复测后 accept；来源为 v2.0.0 部署后全量功能走查 + 深挖探测（`docs/DOGFOOD_LOG.md`）。
-- **验证（2.0.1）**：待回填。
+- **验证（2.0.1）**：在提交 `0215721` 的干净 worktree 独立复验：`python3 -m unittest discover -s tests` **1152 项 OK（475.9s；较 v2.0.0 新增 11 项）**；`bash scripts/check-web.sh` 全绿（typecheck、**125 个测试文件 / 1432 项 Vitest**、lint、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
 
 ## [2.0.0] - 2026-12-23
 
