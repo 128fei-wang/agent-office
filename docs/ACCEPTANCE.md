@@ -66,7 +66,7 @@
 - **Needs You 类型筛选**：`needsYouCenterUtils.ts` 新增 `NEEDS_YOU_KIND_FILTERS`/`countNeedsYouKinds`/`filterNeedsYouItems`；`NeedsYouInbox.tsx` 统一模式新增 `needs-you-kind-chips`/`needs-you-kind-chip-<id>`，过滤后渲染分组，工具条总数不随筛选变，空结果 `needs-you-filter-empty` + 查看全部；旧模式不变。
 - **公网入口来源标识**：`externalAgentsUtils.ts` `tunnelProviderLabel` + `ExternalTunnelStatus.provider`；`ExternalAgentsPanel.tsx` 运行中显示 `external-tunnel-provider` 徽标（cloudflared / localhost.run）；`api/types.ts` 同步类型。
 - **工作台作业**：T220-1（`disp-0e2ef0272a5f` → `dec4070`，5 文件 +642 -31）、T220-2（`disp-5cdeb18cd4a1` → `ad16c5d`）、T220-3（`disp-2bbb75f92e45` → `265d28e`，6 文件 +115 -0）由 Claude Code Worker 并行完成并经主线程复测 accept。
-- **独立复验**：待回填。
+- **独立复验（2026-12-23，提交 `9de6ba0` 的干净 worktree）**：`python3 -m unittest discover -s tests` **1152 项 OK（468.5s）**；`pnpm --dir web test --run` **128 个测试文件 / 1470 项 Vitest 通过**；`pnpm --dir web typecheck` / `lint` / `format:check` / `build` 通过；`bash scripts/check-web.sh` 全绿（mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
 - **发布门禁与部署**：待回填。
 - **尚未完成（如实列出）**：工作树筛选项不跨刷新持久化（每次打开重置全部）；搜索为子串匹配（非模糊/拼音）；Needs You 筛选为单 kind 选择（不支持多选）；provider 徽标仅展示不可切换；无后端改动。
 

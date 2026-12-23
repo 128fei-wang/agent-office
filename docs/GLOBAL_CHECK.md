@@ -423,10 +423,10 @@ bash scripts/deep-check.sh
 
 ## 2.2.0（2026-12-23）
 
-最近一次本机结果（2026-12-23，2.2.0）：待回填。
+最近一次本机结果（2026-12-23，2.2.0）：Python 全量 1152 项 OK；前端 128 文件 / 1470 项 Vitest + 20 套真实 bridge E2E 通过；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在提交 `9de6ba0` 的干净 worktree 执行。
 - 新增（2.2.0，好用升级 2）：工作树看板状态筛选 chips + 搜索 + 筛选空态；Needs You 统一收件箱类型筛选 chips + 空态；公网入口 provider 徽标（cloudflared / localhost.run）；新增纯函数与组件测试，Vitest 全量 1470 项；无后端改动（bridge.py 21564 ≤ 21564）。
-- Python 全量：待回填。
-- 前端检查：待回填。
+- Python 全量（2026-12-23）：`python3 -m unittest discover -s tests` **1152 项 OK（468.5s）**。
+- 前端检查（2026-12-23）：`bash scripts/check-web.sh` 全绿（typecheck、**128 个测试文件 / 1470 项 Vitest**、lint、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
 - 三轮发布门禁：待回填。
 - 部署与真实入口走查：待回填。
 - 2.2.0 尚未完成：工作树筛选不跨刷新持久化；搜索为子串匹配；Needs You 筛选单选；tunnel provider 仅展示。
