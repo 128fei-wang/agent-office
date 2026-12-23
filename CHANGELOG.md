@@ -9,7 +9,7 @@
 - **顶栏按钮 tooltip**：`WorkspaceHeader.tsx` Needs You 按钮 title 追加 `（g 然后 n）`、直显与溢出菜单「添加外部 Agent」按钮 title 追加 `（g 然后 x）`（`aria-label` 与 `data-testid` 不变）；`WorkspaceHeader.test.tsx` 增补 title 断言。
 - **测试**：commandpalette + shell 135 项通过；`pnpm --dir web build` 通过；无后端改动。
 - **开发作业**：T2100-1（`disp-1ac28b93130e` → `f06322d`，1 文件 +1 -35）、T2100-2（`disp-63ac7eb99c48` → `d0c3c5e`，2 文件 +7 -3）由 Claude Code Worker 并行完成，主线程复测后 accept（`mergedToBase=true`）；任务单 `docs/workbench/tasks/v2.10/`。
-- **验证（2.10.0）**：待回填。
+- **验证（2.10.0）**：首次独立复验命中 `test_workflows.WorkflowStoreTests.test_schedule_and_webhook_trigger_deduplication` 抖动（旧 `store` 实例的过期快照在新实例后台定时运行结束前覆写状态文件，webhook 定义丢失）→ 测试改为等 `restarted` 实例运行落盘稳定后统一用同一实例写 webhook 定义（`16532e4`，仅测试）；在提交 `16532e4` 的干净 worktree 复验：`python3 -m unittest discover -s tests` **1162 项 OK（465.027s）**；`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1597 项 Vitest**、lint、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
 
 ## [2.9.0] - 2026-12-24
 

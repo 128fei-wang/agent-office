@@ -65,9 +65,9 @@
 - **命令面板去重**：`App.tsx` `baseCommandActions` 保留 `new-run`、`refresh`、`needs-you`、`mailbox`、`inspector`、`workbench-in-workspace`、`multi-repo`、`health`、`github-issues`、`workbench`、`classic`（11 条）；删除 `remote` / `workflows` / `timeline` / `ecosystem` / `bots`；`needs-you` 增加 `hint: 'g n'`。
 - **顶栏按钮 tooltip**：`WorkspaceHeader.tsx` `open-needsyou` title 末尾 `（g 然后 n）`；直显与溢出菜单 `open-external-agents` title `添加外部 Agent（g 然后 x）`；`aria-label` 不变；测试增补。
 - **工作台作业**：T2100-1（`disp-1ac28b93130e` → `f06322d`，1 文件 +1 -35）、T2100-2（`disp-63ac7eb99c48` → `d0c3c5e`，2 文件 +7 -3）由 Claude Code Worker 并行完成并经主线程复测 accept。
-- **独立复验（2026-12-24）**：待回填。
+- **独立复验（2026-12-24，提交 `16532e4` 的干净 worktree）**：`python3 -m unittest discover -s tests` **1162 项 OK（465.027s）**；`pnpm --dir web test --run` **131 个测试文件 / 1597 项 Vitest 通过**；`pnpm --dir web typecheck` / `lint` / `format:check` / `build` 通过；`bash scripts/check-web.sh` 全绿（mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。（首次复验命中 `test_workflows` 跨实例保存竞争抖动，已以 `16532e4` 仅测试修复。）
 - **发布门禁与部署**：待回填。
-- **尚未完成（如实列出）**：待回填。
+- **尚未完成（如实列出）**：命令面板仅对「需要你处理」加了 `g n` hint（外部 Agent 无独立命令条目，只能在导航组看到「添加外部 Agent」）；顶栏 tooltip 为中文全角括号文案，未做多语言；无后端改动。
 
 ## 2.9.0 验收证据（2026-12-24）
 
