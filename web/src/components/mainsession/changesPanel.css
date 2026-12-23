@@ -306,6 +306,18 @@
   max-height: 300px;
 }
 
+.ao-changes-diff {
+  min-width: 0;
+  max-width: 100%;
+  margin-top: var(--ao-space-3);
+}
+
+.ao-changes-annotations {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: hidden;
+}
+
 .ao-changes-empty {
   padding: var(--ao-space-4) var(--ao-space-3);
   border: 1px dashed var(--ao-border);

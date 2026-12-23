@@ -9,6 +9,9 @@ import {
   type MouseEvent as ReactMouseEvent
 } from 'react';
 import { api } from '../../api/client';
+import { Modal } from '../modal/Modal';
+import { DeliveryCard } from '../worktrees/DeliveryCard';
+import { normalizeDelivery, type DeliveryData } from '../worktrees/deliveryUtils';
 import type {
   AcceptTaskResult,
   AgentSessionWorkerDetail,
@@ -186,6 +189,7 @@ export function WorkerDetailDrawer({
   const previousFilteredCountRef = useRef(0);
   const previousSearchRef = useRef('');
   const copyTimerRef = useRef<number | null>(null);
+  const deliverySequenceRef = useRef(0);
 
   const [loading, setLoading] = useState(true);
   const [hasLoaded, setHasLoaded] = useState(false);
@@ -217,6 +221,10 @@ export function WorkerDetailDrawer({
   const [followupError, setFollowupError] = useState('');
   const [logQuery, setLogQuery] = useState('');
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'error'>('idle');
+  const [deliveryOpen, setDeliveryOpen] = useState(false);
+  const [delivery, setDelivery] = useState<DeliveryData | null>(null);
+  const [deliveryLoading, setDeliveryLoading] = useState(false);
+  const [deliveryError, setDeliveryError] = useState('');
 
   onCloseRef.current = onClose;
   openRef.current = open;
@@ -457,11 +465,37 @@ export function WorkerDetailDrawer({
       pollLockRef.current = false;
       actionLockRef.current = false;
       refreshingRef.current = false;
+      deliverySequenceRef.current += 1;
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
         copyTimerRef.current = null;
       }
     };
+  }, []);
+
+  const loadDelivery = useCallback(async (targetCodeRunId: string): Promise<void> => {
+    if (!targetCodeRunId) return;
+    const viewToken = viewTokenRef.current;
+    const token = ++deliverySequenceRef.current;
+    const isLive = (): boolean =>
+      mountedRef.current &&
+      openRef.current &&
+      viewTokenRef.current === viewToken &&
+      deliverySequenceRef.current === token;
+
+    setDeliveryLoading(true);
+    setDeliveryError('');
+    try {
+      const response = await api.getWorkbenchDelivery(targetCodeRunId);
+      if (!isLive()) return;
+      if (responseFailed(response)) throw response;
+      setDelivery(normalizeDelivery(response?.delivery ?? response));
+    } catch (error: unknown) {
+      if (!isLive()) return;
+      setDeliveryError(describeWorkerError(error, '加载交付卡失败，请重试'));
+    } finally {
+      if (isLive()) setDeliveryLoading(false);
+    }
   }, []);
 
   useEffect(() => {
@@ -504,6 +538,11 @@ export function WorkerDetailDrawer({
     setFollowupError('');
     setLogQuery('');
     setCopyState('idle');
+    deliverySequenceRef.current += 1;
+    setDeliveryOpen(false);
+    setDelivery(null);
+    setDeliveryLoading(false);
+    setDeliveryError('');
     stickToBottomRef.current = true;
     previousEventCountRef.current = 0;
     previousFilteredCountRef.current = 0;
@@ -888,6 +927,19 @@ export function WorkerDetailDrawer({
     setGateAnswers((current) => ({ ...current, [gateId]: option }));
   }
 
+  function handleOpenDelivery(): void {
+    if (!codeRunId) return;
+    setDeliveryOpen(true);
+    void loadDelivery(codeRunId);
+  }
+
+  function handleCloseDelivery(): void {
+    deliverySequenceRef.current += 1;
+    setDeliveryOpen(false);
+    setDeliveryLoading(false);
+    setDeliveryError('');
+  }
+
   async function handleCopyLogs(): Promise<void> {
     if (copyTimerRef.current !== null) {
       window.clearTimeout(copyTimerRef.current);
@@ -939,6 +991,16 @@ export function WorkerDetailDrawer({
               </h2>
             </div>
             <div className="ao-worker-detail-header-actions">
+              {codeRunId ? (
+                <button
+                  type="button"
+                  className="ao-worker-detail-button"
+                  data-testid="worker-detail-delivery-open"
+                  onClick={handleOpenDelivery}
+                >
+                  交付卡
+                </button>
+              ) : null}
               <button
                 ref={closeButtonRef}
                 type="button"
@@ -1654,6 +1716,26 @@ export function WorkerDetailDrawer({
           ) : null}
         </div>
       </aside>
+      {deliveryOpen ? (
+        <Modal
+          open
+          onClose={handleCloseDelivery}
+          label="交付卡"
+          dialogClassName="ao-modal--md"
+          busy={deliveryLoading}
+          testId="worker-delivery-modal"
+        >
+          <DeliveryCard
+            delivery={delivery}
+            loading={deliveryLoading}
+            error={deliveryError}
+            onRetry={() => {
+              if (codeRunId) void loadDelivery(codeRunId);
+            }}
+            onClose={handleCloseDelivery}
+          />
+        </Modal>
+      ) : null}
     </div>
   );
 }

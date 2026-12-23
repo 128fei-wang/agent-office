@@ -18,7 +18,8 @@ const apiMocks = vi.hoisted(() => ({
   stopDispatch: vi.fn(),
   retryDispatch: vi.fn(),
   releaseOrchestrationWorker: vi.fn(),
-  sendMessage: vi.fn()
+  sendMessage: vi.fn(),
+  getWorkbenchDelivery: vi.fn()
 }));
 
 vi.mock('../../api/client', () => ({
@@ -193,11 +194,121 @@ beforeEach(() => {
   apiMocks.retryDispatch.mockResolvedValue({ ok: true });
   apiMocks.releaseOrchestrationWorker.mockResolvedValue({ ok: true });
   apiMocks.sendMessage.mockResolvedValue({ ok: true, status: 'sent' });
+  apiMocks.getWorkbenchDelivery.mockResolvedValue({
+    ok: true,
+    delivery: makeDeliveryResponse()
+  });
 });
+
+function makeDeliveryResponse() {
+  return {
+    target: {
+      codeRunId: 'cr-1',
+      workspaceId: 'ws-1',
+      title: '交付卡测试任务',
+      agentKind: 'claude',
+      model: 'claude-opus-5',
+      status: 'review',
+      branch: 'ao/disp-1',
+      worktree: '/tmp/worktree-disp-1',
+      createdAt: '2026-12-19T08:00:00Z',
+      endedAt: '',
+      mainSessionId: 'sess-1'
+    },
+    diff: {
+      scope: 'turn',
+      files: ['src/a.ts'],
+      filesChanged: 1,
+      additions: 2,
+      deletions: 1,
+      truncated: false
+    },
+    checks: {
+      commit: '',
+      pushedAt: '',
+      pushedRemote: '',
+      prUrl: '',
+      prWatch: null,
+      tests: { command: 'vitest', outputTail: '12 passed' }
+    },
+    comments: { total: 1, open: 1, sent: 0 },
+    annotations: { count: 2 },
+    verdicts: [],
+    rework: { attempts: 0, max: 3, history: [] },
+    evidence: [
+      { id: 'diff', label: '改动', value: '1 个文件 +2 -1' },
+      { id: 'tests', label: '测试', value: 'vitest' }
+    ],
+    actions: [
+      { id: 'copy_summary', label: '复制摘要' },
+      { id: 'open_worker', label: '查看 Worker 详情' }
+    ]
+  };
+}
 
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+});
+
+describe('WorkerDetailDrawer 交付卡入口', () => {
+  it('头部交付卡按钮打开加载态 → 展示交付卡 → 关闭恢复', async () => {
+    const pending = deferred<{ ok: boolean; delivery: ReturnType<typeof makeDeliveryResponse> }>();
+    apiMocks.getWorkbenchDelivery.mockReturnValueOnce(pending.promise);
+    renderDrawer();
+    await screen.findByTestId('worker-changes-section');
+
+    const openButton = screen.getByTestId('worker-detail-delivery-open');
+    expect(openButton).toHaveTextContent('交付卡');
+    fireEvent.click(openButton);
+
+    expect(apiMocks.getWorkbenchDelivery).toHaveBeenCalledWith('cr-1');
+    expect(await screen.findByTestId('worker-delivery-modal')).toBeInTheDocument();
+    expect(screen.getByTestId('delivery-loading')).toBeInTheDocument();
+
+    await act(async () => {
+      pending.resolve({ ok: true, delivery: makeDeliveryResponse() });
+      await Promise.resolve();
+    });
+    expect(await screen.findByTestId('delivery-title')).toHaveTextContent('交付卡测试任务');
+    expect(screen.getByTestId('delivery-diff-stats')).toHaveTextContent('1 个文件 +2 -1');
+    expect(screen.getAllByTestId('delivery-evidence-item')).toHaveLength(2);
+    expect(screen.getByTestId('delivery-action-copy_summary')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('delivery-close'));
+    await waitFor(() =>
+      expect(screen.queryByTestId('worker-delivery-modal')).not.toBeInTheDocument()
+    );
+    expect(screen.getByTestId('worker-detail-drawer')).toBeInTheDocument();
+  });
+
+  it('交付卡加载失败显示错误并可重试', async () => {
+    apiMocks.getWorkbenchDelivery
+      .mockRejectedValueOnce(new Error('delivery offline'))
+      .mockResolvedValueOnce({ ok: true, delivery: makeDeliveryResponse() });
+    renderDrawer();
+    await screen.findByTestId('worker-changes-section');
+
+    fireEvent.click(screen.getByTestId('worker-detail-delivery-open'));
+    const error = await screen.findByTestId('delivery-error');
+    expect(error).toHaveTextContent('加载交付卡失败，请重试');
+
+    fireEvent.click(screen.getByTestId('delivery-retry'));
+    expect(await screen.findByTestId('delivery-title')).toHaveTextContent('交付卡测试任务');
+    expect(apiMocks.getWorkbenchDelivery).toHaveBeenCalledTimes(2);
+  });
+
+  it('缺少 codeRunId 时不显示交付卡按钮', async () => {
+    apiMocks.getAgentSessionWorker.mockResolvedValueOnce(
+      makeResponse({
+        worker: makeWorker({ codeRunId: '' }),
+        detail: makeDetail({ codeRun: { id: '', branch: 'ao/disp-1' } })
+      })
+    );
+    renderDrawer();
+    await screen.findByTestId('worker-changes-section');
+    expect(screen.queryByTestId('worker-detail-delivery-open')).not.toBeInTheDocument();
+  });
 });
 
 describe('WorkerDetailDrawer 加载、日志与结构', () => {

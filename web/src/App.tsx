@@ -22,6 +22,8 @@ import { normalizeHealthReport, type HealthReport } from './components/health/he
 import { Inspector, type InspectorFocusRequest } from './components/inspector/Inspector';
 import { LazyModalBoundary } from './components/lazy/LazyModalBoundary';
 import { LiveWorkspaceBand } from './components/live/LiveWorkspaceBand';
+import { Modal } from './components/modal/Modal';
+import { normalizeDelivery, type DeliveryData } from './components/worktrees/deliveryUtils';
 import { useMainSessionActivityStore } from './components/mainsession/mainSessionActivityStore';
 import { WorkspaceNav, type WorkspaceView } from './components/shell/WorkspaceNav';
 import { NextActionCenter } from './components/shell/NextActionCenter';
@@ -178,6 +180,77 @@ const LazyWorktreeDiffDrawer = lazy(() =>
     default: module.WorktreeDiffDrawer
   }))
 );
+const LazyDeliveryCard = lazy(() =>
+  import('./components/worktrees/DeliveryCard').then((module) => ({
+    default: module.DeliveryCard
+  }))
+);
+
+interface WorktreeDeliveryDialogProps {
+  codeRunId: string;
+  onClose: () => void;
+}
+
+function WorktreeDeliveryDialog({ codeRunId, onClose }: WorktreeDeliveryDialogProps): JSX.Element {
+  const mountedRef = useRef(true);
+  const sequenceRef = useRef(0);
+  const [delivery, setDelivery] = useState<DeliveryData | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      sequenceRef.current += 1;
+    };
+  }, []);
+
+  const loadDelivery = useCallback(async (): Promise<void> => {
+    const token = ++sequenceRef.current;
+    setLoading(true);
+    setError('');
+    try {
+      const response = await api.getWorkbenchDelivery(codeRunId);
+      if (!mountedRef.current || sequenceRef.current !== token) return;
+      if (response?.ok === false) {
+        throw new Error('加载交付卡失败，请重试');
+      }
+      setDelivery(normalizeDelivery(response?.delivery ?? response));
+    } catch (err: unknown) {
+      if (!mountedRef.current || sequenceRef.current !== token) return;
+      const detail = errorMessage(err);
+      setError(/[\u4e00-\u9fff]/.test(detail) ? detail : '加载交付卡失败，请重试');
+    } finally {
+      if (mountedRef.current && sequenceRef.current === token) setLoading(false);
+    }
+  }, [codeRunId]);
+
+  useEffect(() => {
+    void loadDelivery();
+  }, [loadDelivery]);
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      label="交付卡"
+      dialogClassName="ao-modal--md"
+      busy={loading}
+      testId="worktree-delivery-modal"
+    >
+      <LazyDeliveryCard
+        delivery={delivery}
+        loading={loading}
+        error={error}
+        onRetry={() => {
+          void loadDelivery();
+        }}
+        onClose={onClose}
+      />
+    </Modal>
+  );
+}
 
 function legacyViewRequested(): boolean {
   if (typeof window === 'undefined') return false;
@@ -309,6 +382,7 @@ export default function App() {
   const [worktreesOpen, setWorktreesOpen] = useState(false);
   const [raceOpen, setRaceOpen] = useState(false);
   const [worktreeDiffCard, setWorktreeDiffCard] = useState<WorkbenchWorktreeCard | null>(null);
+  const [worktreeDeliveryCodeRunId, setWorktreeDeliveryCodeRunId] = useState<string | null>(null);
   const [worktreeRefreshKey, setWorktreeRefreshKey] = useState(0);
   const [mainSessionNonce, setMainSessionNonce] = useState(0);
   const [acceptanceOpen, setAcceptanceOpen] = useState(false);
@@ -1216,6 +1290,7 @@ export default function App() {
       setWorktreesOpen(false);
       setRaceOpen(false);
       setWorktreeDiffCard(null);
+      setWorktreeDeliveryCodeRunId(null);
       return;
     }
     setWorktreeDiffCard(card);
@@ -1569,7 +1644,7 @@ export default function App() {
       <LazyModalBoundary open={worktreesOpen}>
         <LazyWorktreeBoard
           open
-          active={worktreesOpen && !raceOpen && !worktreeDiffCard}
+          active={worktreesOpen && !raceOpen && !worktreeDiffCard && !worktreeDeliveryCodeRunId}
           workspaces={workspaces.map((workspace) => ({
             id: workspace.id,
             name: workspace.name || workspace.id
@@ -1581,9 +1656,13 @@ export default function App() {
           }
           onOpenCard={openWorktreeCard}
           onOpenDiff={(card) => setWorktreeDiffCard(card)}
+          onOpenDelivery={(codeRunId) => setWorktreeDeliveryCodeRunId(codeRunId)}
           onOpenRace={() => setRaceOpen(true)}
           refreshKey={worktreeRefreshKey}
-          onClose={() => setWorktreesOpen(false)}
+          onClose={() => {
+            setWorktreesOpen(false);
+            setWorktreeDeliveryCodeRunId(null);
+          }}
         />
       </LazyModalBoundary>
       <LazyModalBoundary open={raceOpen}>
@@ -1618,6 +1697,12 @@ export default function App() {
       </LazyModalBoundary>
       <LazyModalBoundary open={Boolean(worktreeDiffCard)}>
         <LazyWorktreeDiffDrawer card={worktreeDiffCard} onClose={() => setWorktreeDiffCard(null)} />
+      </LazyModalBoundary>
+      <LazyModalBoundary open={Boolean(worktreeDeliveryCodeRunId)}>
+        <WorktreeDeliveryDialog
+          codeRunId={worktreeDeliveryCodeRunId || ''}
+          onClose={() => setWorktreeDeliveryCodeRunId(null)}
+        />
       </LazyModalBoundary>
       <LazyModalBoundary open={acceptanceOpen}>
         <LazyAcceptanceReviewModal

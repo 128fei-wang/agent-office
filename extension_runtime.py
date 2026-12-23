@@ -32,6 +32,7 @@ Routes (browser session required, inherited from ``handle_extensions``):
 - ``POST /extensions/external-agents/tasks``    dispatch a task to an agent
 - ``GET  /extensions/external-agents/tasks``    list external agent tasks
 - ``POST /extensions/external-agents/tasks/<id>/ack``       acknowledge a result
+- ``GET  /extensions/workbench/delivery``       read-only delivery card
 """
 
 from __future__ import annotations
@@ -44,6 +45,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 import competitor_radar
+import delivery_card
 import external_agents as _external_agents
 import extensions as _extensions
 import mcp_runtime
@@ -208,6 +210,7 @@ class ExtensionRuntime:
         self.runtime = runtime or mcp_runtime.McpRuntime(state_dir)
         self.orchestration = orchestration
         self.workspaces = workspaces
+        self.pr_watches = pr_watches
         self.radar = radar or competitor_radar.CompetitorRadar(
             state_dir,
             create_run=(self._create_run if orchestration else None),
@@ -270,6 +273,17 @@ class ExtensionRuntime:
         except Exception as exc:
             print("Worktree board disabled: " + str(exc)[:300],
                   file=sys.stderr)
+        self.delivery_card = None
+        try:
+            self.delivery_card = delivery_card.DeliveryCard(
+                state_dir,
+                code_workspaces=workspaces,
+                orchestration=orchestration,
+                pr_watches=pr_watches,
+            )
+        except Exception as exc:
+            print("Delivery card disabled: " + str(exc)[:300],
+                  file=sys.stderr)
 
     def _create_run(self, body):
         return self.orchestration.create_run(body)
@@ -297,6 +311,8 @@ class ExtensionRuntime:
             return True
         if path == "/extensions/plugins" or path.startswith(
                 "/extensions/plugins/"):
+            return True
+        if path == "/extensions/workbench/delivery":
             return True
         if path == "/extensions/workbench" or path.startswith(
                 "/extensions/workbench/"):
@@ -337,6 +353,9 @@ class ExtensionRuntime:
             payload = {"error": str(exc), "code": exc.code}
             status = exc.status
         except worktree_board.WorktreeBoardError as exc:
+            payload = {"error": str(exc), "code": exc.code}
+            status = int(getattr(exc, "status", 400) or 400)
+        except delivery_card.DeliveryCardError as exc:
             payload = {"error": str(exc), "code": exc.code}
             status = int(getattr(exc, "status", 400) or 400)
         except _external_agents.ExternalAgentError as exc:
@@ -556,6 +575,22 @@ class ExtensionRuntime:
                 "ok": True,
                 **self.worktree_board.list_cards(workspace_id, limit),
             }, 200
+        if action == "delivery":
+            if method != "GET":
+                raise _method_not_allowed()
+            card = getattr(self, "delivery_card", None)
+            if card is None or not callable(getattr(card, "get", None)):
+                raise _extensions.ExtensionError(
+                    "交付卡服务暂不可用", "delivery_unavailable", 503)
+            try:
+                return card.get(_qs_first(qs, "codeRunId")), 200
+            except delivery_card.DeliveryCardError:
+                raise
+            except _extensions.ExtensionError:
+                raise
+            except Exception:
+                raise _extensions.ExtensionError(
+                    "交付卡聚合失败", "delivery_failed", 500)
         if action == "race":
             if method != "POST":
                 raise _method_not_allowed()

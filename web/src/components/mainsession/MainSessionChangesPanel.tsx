@@ -7,6 +7,9 @@ import type {
   AgentSessionSummary
 } from '../../api/types';
 import { Modal } from '../modal/Modal';
+import { DiffViewer, type DiffSelection } from '../review/DiffViewer';
+import { SessionAnnotations } from './SessionAnnotations';
+import type { AnnotationDraftInput, SessionAnnotation } from './annotationUtils';
 import {
   MAX_COMMIT_MESSAGE_CHARS,
   MAX_PATCH_PREVIEW_CHARS,
@@ -50,6 +53,22 @@ export interface MainSessionChangesPanelProps {
   onSessionUpdated?: (session: AgentSessionSummary) => void;
 }
 
+function annotationErrorText(error: unknown, fallback: string): string {
+  let detail = '';
+  if (error instanceof Error) detail = error.message.trim();
+  else if (typeof error === 'string') detail = error.trim();
+  else if (error && typeof error === 'object' && 'message' in error) {
+    const message = (error as { message?: unknown }).message;
+    if (typeof message === 'string') detail = message.trim();
+  }
+  if (!detail || detail === fallback) return fallback;
+  return /[\u4e00-\u9fff]/.test(detail) ? detail : fallback;
+}
+
+function responseFailed(value: unknown): boolean {
+  return Boolean(value) && typeof value === 'object' && (value as { ok?: unknown }).ok === false;
+}
+
 function commitSummary(commit?: AgentCommitInfo | null): CommitSuccessState {
   const hash = typeof commit?.hash === 'string' ? commit.hash.trim() : '';
   const shortHash =
@@ -86,6 +105,8 @@ export function MainSessionChangesPanel({
   const loadSequenceRef = useRef(0);
   const actionGenerationRef = useRef(0);
   const operationKindRef = useRef<BusyAction | null>(null);
+  const annotationSequenceRef = useRef(0);
+  const annotationBusyRef = useRef(false);
 
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -101,6 +122,11 @@ export function MainSessionChangesPanel({
   const [rollbackConfirming, setRollbackConfirming] = useState(false);
   const [rollbackError, setRollbackError] = useState('');
   const [rollbackSuccess, setRollbackSuccess] = useState<RollbackSuccessState | null>(null);
+  const [selection, setSelection] = useState<DiffSelection | null>(null);
+  const [annotations, setAnnotations] = useState<SessionAnnotation[]>([]);
+  const [annotationsLoading, setAnnotationsLoading] = useState(false);
+  const [annotationsError, setAnnotationsError] = useState('');
+  const [annotationsBusy, setAnnotationsBusy] = useState(false);
 
   openRef.current = open;
   sessionIdRef.current = sessionId;
@@ -113,6 +139,43 @@ export function MainSessionChangesPanel({
       loadSequenceRef.current === token
     );
   }, []);
+
+  const isLiveAnnotationRequest = useCallback((token: number, targetSessionId: string): boolean => {
+    return (
+      mountedRef.current &&
+      openRef.current &&
+      sessionIdRef.current === targetSessionId &&
+      annotationSequenceRef.current === token
+    );
+  }, []);
+
+  const loadAnnotations = useCallback(
+    async (targetSessionId: string, mode: LoadMode): Promise<SessionAnnotation[] | null> => {
+      const token = ++annotationSequenceRef.current;
+      if (mode === 'initial') setAnnotationsLoading(true);
+
+      try {
+        const response = await api.listSessionAnnotations(targetSessionId);
+        if (!isLiveAnnotationRequest(token, targetSessionId)) return null;
+        if (responseFailed(response)) {
+          throw new Error('加载批注失败，请重试');
+        }
+        const list = Array.isArray(response?.annotations) ? response.annotations : [];
+        setAnnotations(list);
+        setAnnotationsError('');
+        return list;
+      } catch (error: unknown) {
+        if (!isLiveAnnotationRequest(token, targetSessionId)) return null;
+        setAnnotationsError(annotationErrorText(error, '加载批注失败，请重试'));
+        return null;
+      } finally {
+        if (isLiveAnnotationRequest(token, targetSessionId)) {
+          setAnnotationsLoading(false);
+        }
+      }
+    },
+    [isLiveAnnotationRequest]
+  );
 
   const loadData = useCallback(
     async (targetSessionId: string, mode: LoadMode): Promise<void> => {
@@ -137,6 +200,7 @@ export function MainSessionChangesPanel({
         );
 
         setDiff(nextDiff);
+        setSelection(null);
         setCheckpoints(nextCheckpoints);
         setHasLoaded(true);
         setSelectedCheckpointId((current) => {
@@ -164,6 +228,8 @@ export function MainSessionChangesPanel({
       mountedRef.current = false;
       loadSequenceRef.current += 1;
       actionGenerationRef.current += 1;
+      annotationSequenceRef.current += 1;
+      annotationBusyRef.current = false;
       operationKindRef.current = null;
     };
   }, []);
@@ -173,12 +239,15 @@ export function MainSessionChangesPanel({
 
     loadSequenceRef.current += 1;
     actionGenerationRef.current += 1;
+    annotationSequenceRef.current += 1;
+    annotationBusyRef.current = false;
     operationKindRef.current = null;
     setLoading(true);
     setRefreshing(false);
     setHasLoaded(false);
     setLoadError('');
     setDiff(null);
+    setSelection(null);
     setCheckpoints([]);
     setSelectedCheckpointId('');
     setCommitMessage('');
@@ -188,6 +257,10 @@ export function MainSessionChangesPanel({
     setRollbackConfirming(false);
     setRollbackError('');
     setRollbackSuccess(null);
+    setAnnotations([]);
+    setAnnotationsLoading(false);
+    setAnnotationsError('');
+    setAnnotationsBusy(false);
 
     if (!sessionId) {
       setLoading(false);
@@ -196,12 +269,15 @@ export function MainSessionChangesPanel({
     }
 
     void loadData(sessionId, 'initial');
+    void loadAnnotations(sessionId, 'initial');
     return () => {
       loadSequenceRef.current += 1;
       actionGenerationRef.current += 1;
+      annotationSequenceRef.current += 1;
+      annotationBusyRef.current = false;
       operationKindRef.current = null;
     };
-  }, [loadData, open, sessionId]);
+  }, [loadAnnotations, loadData, open, sessionId]);
 
   const normalizedDiff = normalizeAgentSessionDiff(diff);
   const hasChanges = diff ? diffHasChanges(diff) : false;
@@ -380,7 +456,84 @@ export function MainSessionChangesPanel({
     }
   }
 
+  async function runAnnotationOperation(
+    operation: (targetSessionId: string) => Promise<unknown>,
+    fallback: string
+  ): Promise<void> {
+    if (!sessionId || annotationBusyRef.current) return;
+    const targetSessionId = sessionId;
+    const isLive = (): boolean =>
+      mountedRef.current && openRef.current && sessionIdRef.current === targetSessionId;
+
+    annotationBusyRef.current = true;
+    setAnnotationsBusy(true);
+    setAnnotationsError('');
+
+    try {
+      const response = await operation(targetSessionId);
+      if (!isLive()) return;
+      if (responseFailed(response)) {
+        const detail =
+          response && typeof response === 'object' && 'error' in response
+            ? (response as { error?: unknown }).error
+            : '';
+        throw new Error(typeof detail === 'string' && detail.trim() ? detail.trim() : fallback);
+      }
+      await loadAnnotations(targetSessionId, 'refresh');
+    } catch (error: unknown) {
+      if (!isLive()) return;
+      setAnnotationsError(annotationErrorText(error, fallback));
+    } finally {
+      if (isLive()) {
+        annotationBusyRef.current = false;
+        setAnnotationsBusy(false);
+      }
+    }
+  }
+
+  function handleAddAnnotation(input: AnnotationDraftInput): Promise<void> {
+    return runAnnotationOperation(
+      (targetSessionId) => api.createSessionAnnotation(targetSessionId, input),
+      '添加批注失败，请重试'
+    );
+  }
+
+  function handleResolveAnnotation(annotationId: string): Promise<void> {
+    return runAnnotationOperation(
+      (targetSessionId) => api.resolveSessionAnnotation(targetSessionId, annotationId),
+      '标记批注已解决失败，请重试'
+    );
+  }
+
+  function handleDeleteAnnotation(annotationId: string): Promise<void> {
+    return runAnnotationOperation(
+      (targetSessionId) => api.deleteSessionAnnotation(targetSessionId, annotationId),
+      '删除批注失败，请重试'
+    );
+  }
+
+  function handleSendAnnotations(): Promise<void> {
+    return runAnnotationOperation(
+      (targetSessionId) => api.sendSessionAnnotations(targetSessionId),
+      '发送批注失败，请重试'
+    );
+  }
+
+  function handleRetryAnnotations(): void {
+    if (!sessionId || annotationsLoading || annotationsBusy) return;
+    void loadAnnotations(sessionId, annotations.length === 0 ? 'initial' : 'refresh');
+  }
+
   if (!open) return null;
+
+  const draftAnchor = selection
+    ? {
+        file: selection.file,
+        line: selection.line,
+        lineEnd: selection.lineEnd,
+        lineContent: selection.lineContent
+      }
+    : null;
 
   return (
     <Modal
@@ -538,9 +691,21 @@ export function MainSessionChangesPanel({
                   </ul>
                 )}
 
-                <pre className="ao-changes-patch" tabIndex={0} data-testid="changes-diff-patch">
-                  {displayedPatch}
-                </pre>
+                {hasPatch ? (
+                  <div className="ao-changes-diff">
+                    <DiffViewer
+                      diffText={displayedPatch}
+                      loading={refreshing}
+                      truncated={patchIsTruncated}
+                      selection={selection}
+                      onSelectionChange={setSelection}
+                    />
+                  </div>
+                ) : (
+                  <pre className="ao-changes-patch" tabIndex={0} data-testid="changes-diff-patch">
+                    {displayedPatch}
+                  </pre>
+                )}
                 {patchIsTruncated ? (
                   <p className="ao-changes-truncated" role="status">
                     补丁内容较长，当前结果已截断。
@@ -809,6 +974,21 @@ export function MainSessionChangesPanel({
                   </div>
                 ) : null}
               </section>
+
+              <div className="ao-changes-annotations">
+                <SessionAnnotations
+                  annotations={annotations}
+                  loading={annotationsLoading}
+                  error={annotationsError}
+                  busy={annotationsBusy}
+                  draftAnchor={draftAnchor}
+                  onAdd={handleAddAnnotation}
+                  onResolve={handleResolveAnnotation}
+                  onDelete={handleDeleteAnnotation}
+                  onSend={handleSendAnnotations}
+                  onRetry={handleRetryAnnotations}
+                />
+              </div>
             </>
           ) : null}
         </div>

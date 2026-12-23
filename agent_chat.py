@@ -20,6 +20,7 @@ from urllib.parse import unquote
 import agent_permissions
 import session_workers
 import session_files
+import session_annotations
 
 SESSION_ID_RE = re.compile(r"^ags-[a-f0-9]{8,32}$")
 REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,160}$")
@@ -1869,6 +1870,58 @@ def _session_handoff(session_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
     return {"ok": True, "handoff": result}
 
 
+def _annotation_call(fn: Callable[[], Any]) -> Any:
+    try:
+        return fn()
+    except session_annotations.AnnotationError as exc:
+        raise AgentChatError(str(exc), exc.code, exc.status)
+
+
+def _session_annotations_list(session_id: str) -> Dict[str, Any]:
+    _read_session(session_id)
+    return _annotation_call(
+        lambda: session_annotations.list_annotations(_session_dir(session_id)))
+
+
+def _session_annotation_add(session_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    _read_session(session_id)
+    annotation = _annotation_call(
+        lambda: session_annotations.add_annotation(_session_dir(session_id), body))
+    return {"ok": True, "annotation": annotation}
+
+
+def _session_annotation_resolve(session_id: str,
+                                annotation_id: str) -> Dict[str, Any]:
+    _read_session(session_id)
+    annotation = _annotation_call(
+        lambda: session_annotations.resolve_annotation(
+            _session_dir(session_id), annotation_id))
+    return {"ok": True, "annotation": annotation}
+
+
+def _session_annotation_delete(session_id: str,
+                               annotation_id: str) -> Dict[str, Any]:
+    _read_session(session_id)
+    return _annotation_call(
+        lambda: session_annotations.delete_annotation(
+            _session_dir(session_id), annotation_id))
+
+
+def _session_annotations_send(session_id: str) -> Dict[str, Any]:
+    record = _read_session(session_id)
+    if str(record.get("archivedAt") or ""):
+        raise AgentChatError(
+            "会话已归档，取消归档后才能发送批注", "session_archived", 409)
+    session_dir = _session_dir(session_id)
+    if not _owner_meta(session_dir):
+        raise AgentChatError(
+            "会话未在运行，无法发送批注", "session_not_running", 409)
+    return _annotation_call(lambda: session_annotations.send_annotations(
+        session_dir, session_id,
+        send_fn=lambda text, mode, rid: _send_message(
+            session_id, {"text": text, "mode": mode, "requestId": rid})))
+
+
 def handle_http(handler: Any, method: str, path: str, qs: Optional[Dict[str, Any]] = None) -> None:
     def send(payload: Dict[str, Any], status: int = 200) -> None:
         handler.send_json(_redacted(payload), status)
@@ -1955,6 +2008,9 @@ def handle_http(handler: Any, method: str, path: str, qs: Optional[Dict[str, Any
                     return
                 send(_session_file_commands(parts[1]))
                 return
+            if len(parts) == 3 and parts[2] == "annotations":
+                send(_session_annotations_list(parts[1]))
+                return
             if len(parts) == 3 and parts[2] == "workers":
                 send(_session_workers_list(parts[1]))
                 return
@@ -1990,6 +2046,20 @@ def handle_http(handler: Any, method: str, path: str, qs: Optional[Dict[str, Any
                 return
             if len(parts) == 3 and parts[2] == "file":
                 send(_session_file_write(parts[1], body))
+                return
+            if len(parts) == 3 and parts[2] == "annotations":
+                send(_session_annotation_add(parts[1], body), 201)
+                return
+            if (len(parts) == 4 and parts[2] == "annotations" and
+                    parts[3] == "send"):
+                send(_session_annotations_send(parts[1]))
+                return
+            if (len(parts) == 5 and parts[2] == "annotations" and
+                    parts[4] in ("resolve", "delete")):
+                if parts[4] == "resolve":
+                    send(_session_annotation_resolve(parts[1], parts[3]))
+                else:
+                    send(_session_annotation_delete(parts[1], parts[3]))
                 return
             if len(parts) == 3 and parts[2] == "terminal":
                 send(_session_terminal(parts[1], body))

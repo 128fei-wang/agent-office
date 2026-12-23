@@ -12,13 +12,19 @@ import type {
   AgentSessionDiffResponse,
   AgentSessionSummary
 } from '../../api/types';
+import type { SessionAnnotation } from './annotationUtils';
 import { MainSessionChangesPanel } from './MainSessionChangesPanel';
 
 const apiMocks = vi.hoisted(() => ({
   getAgentSessionDiff: vi.fn(),
   listAgentSessionCheckpoints: vi.fn(),
   commitAgentSession: vi.fn(),
-  rollbackAgentSession: vi.fn()
+  rollbackAgentSession: vi.fn(),
+  listSessionAnnotations: vi.fn(),
+  createSessionAnnotation: vi.fn(),
+  resolveSessionAnnotation: vi.fn(),
+  deleteSessionAnnotation: vi.fn(),
+  sendSessionAnnotations: vi.fn()
 }));
 
 vi.mock('../../api/client', () => ({
@@ -47,8 +53,32 @@ function makeDiff(overrides: Partial<AgentSessionDiff> = {}): AgentSessionDiff {
   return {
     summary: '1 个文件已修改',
     stat: ' web/src/App.tsx | 2 +-',
-    patch: 'diff --git a/web/src/App.tsx b/web/src/App.tsx\n-old\n+new',
+    patch: [
+      'diff --git a/web/src/App.tsx b/web/src/App.tsx',
+      '--- a/web/src/App.tsx',
+      '+++ b/web/src/App.tsx',
+      '@@ -1,2 +1,2 @@',
+      ' const title = "alpha";',
+      '-const mode = "old";',
+      '+const mode = "new";'
+    ].join('\n'),
     files: [{ path: 'web/src/App.tsx', status: 'M', additions: 1, deletions: 1 }],
+    ...overrides
+  };
+}
+
+function makeAnnotation(overrides: Partial<SessionAnnotation> = {}): SessionAnnotation {
+  return {
+    id: 'ann-1',
+    file: 'web/src/App.tsx',
+    line: 2,
+    lineEnd: 2,
+    lineContent: '2 | const mode = "new";',
+    body: '检查这里',
+    status: 'open',
+    createdAt: '2026-12-18T09:10:00Z',
+    sentAt: '',
+    requestId: '',
     ...overrides
   };
 }
@@ -101,6 +131,11 @@ function mockInitialLoad(
     ok: true,
     checkpoints
   } satisfies AgentCheckpointsResponse);
+  apiMocks.listSessionAnnotations.mockResolvedValue({
+    ok: true,
+    annotations: [],
+    counts: { total: 0, open: 0, sent: 0, resolved: 0 }
+  });
 }
 
 function renderPanel(overrides: Partial<ComponentProps<typeof MainSessionChangesPanel>> = {}) {
@@ -137,6 +172,7 @@ describe('MainSessionChangesPanel', () => {
     expect(screen.queryByTestId('main-session-changes-modal')).not.toBeInTheDocument();
     expect(apiMocks.getAgentSessionDiff).not.toHaveBeenCalled();
     expect(apiMocks.listAgentSessionCheckpoints).not.toHaveBeenCalled();
+    expect(apiMocks.listSessionAnnotations).not.toHaveBeenCalled();
   });
 
   it('打开后并行加载 diff 与 checkpoints，并展示 loading、摘要、文件与补丁', async () => {
@@ -167,7 +203,10 @@ describe('MainSessionChangesPanel', () => {
     expect(screen.getByTestId('changes-diff-stat')).toHaveTextContent('web/src/App.tsx');
     expect(screen.getByTestId('changes-diff-files')).toHaveTextContent('web/src/App.tsx');
     expect(screen.getByTestId('changes-diff-files')).toHaveTextContent('已修改');
-    expect(screen.getByTestId('changes-diff-patch')).toHaveTextContent('diff --git');
+    const diffViewer = screen.getByTestId('diff-viewer');
+    expect(diffViewer).toHaveTextContent('web/src/App.tsx');
+    expect(diffViewer).toHaveTextContent('const mode = "new";');
+    expect(screen.getByTestId('session-annotations')).toBeInTheDocument();
     expect(screen.getByText(/当前结果已截断/)).toBeInTheDocument();
 
     const radios = screen.getAllByRole('radio');
@@ -562,6 +601,173 @@ describe('MainSessionChangesPanel', () => {
       />
     );
     expect(screen.queryByTestId('main-session-changes-modal')).not.toBeInTheDocument();
+  });
+
+  it('点击 diff 行更新批注锚点，添加批注后调用接口并刷新列表与计数', async () => {
+    const added = makeAnnotation({
+      id: 'ann-1',
+      line: 2,
+      lineEnd: 2,
+      lineContent: '2 | const mode = "new";',
+      body: '检查新增行'
+    });
+    apiMocks.listSessionAnnotations
+      .mockResolvedValueOnce({
+        ok: true,
+        annotations: [],
+        counts: { total: 0, open: 0, sent: 0, resolved: 0 }
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        annotations: [added],
+        counts: { total: 1, open: 1, sent: 0, resolved: 0 }
+      });
+    apiMocks.createSessionAnnotation.mockResolvedValue({
+      ok: true,
+      annotation: added
+    });
+
+    renderPanel();
+    await screen.findByTestId('diff-viewer');
+    expect(screen.getByTestId('annotations-anchor-hint')).toHaveTextContent('在 diff 行上点击');
+
+    fireEvent.click(screen.getByRole('option', { name: /第 2 行/ }));
+    expect(screen.getByTestId('annotations-anchor')).toHaveTextContent('web/src/App.tsx:2');
+
+    fireEvent.change(screen.getByTestId('annotations-input'), {
+      target: { value: '检查新增行' }
+    });
+    fireEvent.click(screen.getByTestId('annotations-add'));
+
+    await waitFor(() =>
+      expect(apiMocks.createSessionAnnotation).toHaveBeenCalledWith('sess-1', {
+        file: 'web/src/App.tsx',
+        line: 2,
+        lineEnd: 2,
+        lineContent: '2 | const mode = "new";',
+        body: '检查新增行'
+      })
+    );
+    expect(await screen.findByTestId('annotations-item-ann-1')).toHaveTextContent('检查新增行');
+    expect(screen.getByTestId('annotations-item-status-ann-1')).toHaveTextContent('待发送');
+    expect(screen.getByTestId('annotations-count-open')).toHaveTextContent('待发送 1');
+    expect(apiMocks.listSessionAnnotations).toHaveBeenCalledTimes(2);
+  });
+
+  it('发送、解决与删除批注调用对应接口并在成功后刷新列表', async () => {
+    const first = makeAnnotation({ id: 'ann-1', body: '第一条' });
+    const second = makeAnnotation({ id: 'ann-2', line: 3, lineEnd: 3, body: '第二条' });
+    const sentFirst = makeAnnotation({ ...first, status: 'sent', sentAt: '2026-12-18T09:20:00Z' });
+    const sentSecond = makeAnnotation({
+      ...second,
+      status: 'sent',
+      sentAt: '2026-12-18T09:20:00Z'
+    });
+    const resolvedFirst = makeAnnotation({ ...first, status: 'resolved' });
+
+    apiMocks.listSessionAnnotations
+      .mockResolvedValueOnce({
+        ok: true,
+        annotations: [first, second],
+        counts: { total: 2, open: 2, sent: 0, resolved: 0 }
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        annotations: [sentFirst, sentSecond],
+        counts: { total: 2, open: 0, sent: 2, resolved: 0 }
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        annotations: [resolvedFirst, sentSecond],
+        counts: { total: 2, open: 0, sent: 1, resolved: 1 }
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        annotations: [sentSecond],
+        counts: { total: 1, open: 0, sent: 1, resolved: 0 }
+      });
+    apiMocks.sendSessionAnnotations.mockResolvedValue({
+      ok: true,
+      sentAt: '2026-12-18T09:20:00Z',
+      requestId: 'annot-1',
+      annotations: [sentFirst, sentSecond],
+      counts: { total: 2, open: 0, sent: 2, resolved: 0 }
+    });
+    apiMocks.resolveSessionAnnotation.mockResolvedValue({
+      ok: true,
+      annotation: resolvedFirst
+    });
+    apiMocks.deleteSessionAnnotation.mockResolvedValue({ ok: true, deleted: 'ann-1' });
+
+    renderPanel();
+    const sendButton = await screen.findByTestId('annotations-send');
+    expect(sendButton).toHaveTextContent('发送给主 Agent（2 条）');
+    fireEvent.click(sendButton);
+
+    await waitFor(() => expect(apiMocks.sendSessionAnnotations).toHaveBeenCalledWith('sess-1'));
+    expect(await screen.findByTestId('annotations-count-sent')).toHaveTextContent('已发送 2');
+    expect(screen.getByTestId('annotations-item-status-ann-1')).toHaveTextContent('已发送');
+    expect(screen.getByTestId('annotations-item-status-ann-2')).toHaveTextContent('已发送');
+
+    // 已发送项不能直接标记解决；换成待发送项验证解决与删除回调。
+    fireEvent.click(screen.getByTestId('annotations-delete-ann-1'));
+    await waitFor(() =>
+      expect(apiMocks.deleteSessionAnnotation).toHaveBeenCalledWith('sess-1', 'ann-1')
+    );
+  });
+
+  it('解决批注调用 resolve 接口并刷新；失败时在面板内显示错误而不弹窗', async () => {
+    const open = makeAnnotation({ id: 'ann-9', body: '请修复' });
+    const resolved = makeAnnotation({ ...open, status: 'resolved' });
+    apiMocks.listSessionAnnotations
+      .mockResolvedValueOnce({
+        ok: true,
+        annotations: [open],
+        counts: { total: 1, open: 1, sent: 0, resolved: 0 }
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        annotations: [resolved],
+        counts: { total: 1, open: 0, sent: 0, resolved: 1 }
+      });
+    apiMocks.resolveSessionAnnotation.mockResolvedValue({ ok: true, annotation: resolved });
+    const alertSpy = vi.spyOn(window, 'alert').mockImplementation(() => undefined);
+
+    renderPanel();
+    fireEvent.click(await screen.findByTestId('annotations-resolve-ann-9'));
+    await waitFor(() =>
+      expect(apiMocks.resolveSessionAnnotation).toHaveBeenCalledWith('sess-1', 'ann-9')
+    );
+    expect(await screen.findByTestId('annotations-count-resolved')).toHaveTextContent('已解决 1');
+    expect(screen.getByTestId('annotations-item-status-ann-9')).toHaveTextContent('已解决');
+
+    apiMocks.listSessionAnnotations.mockRejectedValueOnce(new Error('network down'));
+    fireEvent.click(screen.getByTestId('annotations-delete-ann-9'));
+    const error = await screen.findByTestId('annotations-error');
+    expect(error).toHaveTextContent('加载批注失败，请重试');
+    expect(alertSpy).not.toHaveBeenCalled();
+    alertSpy.mockRestore();
+  });
+
+  it('加载或操作批注失败时展示中文错误且不弹 alert', async () => {
+    apiMocks.listSessionAnnotations.mockRejectedValueOnce(new Error('backend unavailable'));
+    const alertSpy = vi.spyOn(window, 'alert').mockImplementation(() => undefined);
+
+    renderPanel();
+    const error = await screen.findByTestId('annotations-error');
+    expect(error).toHaveAttribute('role', 'alert');
+    expect(error).toHaveTextContent('加载批注失败，请重试');
+    expect(error).not.toHaveTextContent('backend unavailable');
+    expect(alertSpy).not.toHaveBeenCalled();
+
+    apiMocks.listSessionAnnotations.mockResolvedValue({
+      ok: true,
+      annotations: [],
+      counts: { total: 0, open: 0, sent: 0, resolved: 0 }
+    });
+    fireEvent.click(screen.getByTestId('annotations-retry'));
+    await waitFor(() => expect(screen.queryByTestId('annotations-error')).not.toBeInTheDocument());
+    alertSpy.mockRestore();
   });
 
   it('390px 响应式与颜色约束仅由 CSS 完成，样式不含颜色字面量', async () => {
