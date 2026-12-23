@@ -60,6 +60,15 @@
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
 
+## 2.7.0 验收证据（2026-12-24）
+
+- **工作树看板键盘导航**：`WorktreeBoard.tsx` `handleBoardKeyDown`（`boardRef` 挂 `.ao-worktree-board`；`j/J/ArrowDown`、`k/K/ArrowUp`、`Home`/`End`；`isEditableTarget` 输入目标不拦截，select 上仅放行 j/k；按钮 `[data-testid^="worktree-card-open-"]` 且 `!disabled`）；`0c05943` 补丁 + 2 条测试（select 上方向键/Home/End 仍属 select；j 从 select 进入首张卡、k 进入末张）。
+- **AI 同事筛选记忆**：`botsUtils.ts` 存储常量与 4 个纯函数；`BotsBoard.tsx` open effect 从存储恢复 query/statusFilter、写回 effect `saveBotsFilterState({ query, status: statusFilter })`（仅 open 时写回）。
+- **工作台作业**：T270-1（`disp-517fdf8300da` → `33079de`，2 文件 +325 -4）+ 主线程补丁 `0c05943`、T270-2（`disp-204cd7f9430e` → `ac1c4c9`，4 文件 +378 -3）由 Claude Code Worker 并行完成并经主线程复测 accept。
+- **独立复验（2026-12-24）**：待回填。
+- **发布门禁与部署**：待回填。
+- **尚未完成（如实列出）**：待回填。
+
 ## 2.6.0 验收证据（2026-12-24）
 
 - **Needs You 键盘导航**：`NeedsYouInbox.tsx` `handleUnifiedBodyKeyDown`（`!unifiedMode` 直接返回；修饰键/`isEditableTarget` 不拦截；按钮从 `unifiedBodyRef` 查 `[data-testid^="needs-you-item-action-"]` 且 `!disabled`）；`needsyou-shell` 挂 `onKeyDown`；`needs-you-body` testid；`d7801bc` 把 handler 移到 shell 根并补关闭按钮起手用例。

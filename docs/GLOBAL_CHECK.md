@@ -470,3 +470,13 @@ bash scripts/deep-check.sh
 - 三轮发布门禁（2026-12-24）：第 1/2 次命中 2 个抖动测试并以 `4987782`、`9a5c486`（仅测试）修复后，在 `9a5c486` 上 `RELEASE GATE: PASS (2.6.0)` **3/3 轮**（约 34 分钟；S1 行数预算 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1162 项 OK 456.750s；S2 隔离 bridge 3/3 页面 1.3s；S5 安装副本 3/3 页面 1.1s；S6 三轮 1162 项 OK 456.101s / 455.325s / 456.264s + 45/45 浏览器自检页 29.4s / 106.0s / 29.2s；S7 无密钥样式字符串；S8 health version=2.6.0 bootId=e685ec06；S9 通过）。
 - 部署与真实入口走查（2026-12-24）：同步安装副本到 `AgentOffice.app/Contents/Resources/app`（Synced 2.6.0，`ff27ea2` 合入 `dev`），重启 bridge（pid 29368）/ serve（pid 29371）；`/health` `ok=true version=2.6.0 bootId=654350aa20b587f7`，根页面 200；`verify_260.cjs`：标题「待处理 11 · Agent Office」、⌘K 导航项「当前」hint、Needs You `j/k/Home/End` 焦点移动正确；零控制台错误。
 - 2.6.0 尚未完成：j/k 仅统一模式且不环绕；标签页标题不含邮箱未读；导航「当前」hint 仅 6 个视图。
+
+## 2.7.0（2026-12-24）
+
+最近一次本机结果（2026-12-24，2.7.0）：Python 全量待回填；前端待回填；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在干净 worktree 执行。
+- 新增（2.7.0，顺手延续 4）：工作树看板键盘导航 j/k/↑/↓/Home/End（select 初始焦点上 j/k 仍进入卡片、方向键留给 select）；AI 同事视图搜索词 + 状态筛选记忆（`agent-office.bots.filters.v1`）；无后端改动。
+- Python 全量（2026-12-24）：待回填。
+- 前端检查（2026-12-24）：待回填。
+- 三轮发布门禁：待回填。
+- 部署与真实入口走查：待回填。
+- 2.7.0 尚未完成：待回填。
