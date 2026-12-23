@@ -40,6 +40,19 @@ print("霜林染尽胜春光", flush=True)
 sys.exit(0)
 `;
 
+const FAKE_CLOUDFLARED = `#!/bin/sh
+trap 'if [ -n "\${child:-}" ]; then kill "$child" 2>/dev/null; fi; exit 0' TERM INT
+printf '%s\\n' 'INF |  https://fake-tunnel-test.trycloudflare.com  |' >&2
+sleep 120 &
+child=$!
+if [ -n "\${AGENT_OFFICE_E2E_CLOUDFLARED_PID_FILE:-}" ]; then
+  printf '%s\\n%s\\n' "$$" "$child" >> "$AGENT_OFFICE_E2E_CLOUDFLARED_PID_FILE"
+fi
+wait "$child"
+`;
+
+const FAKE_TUNNEL_URL = 'https://fake-tunnel-test.trycloudflare.com';
+
 async function waitForText(locator, text, label, timeout = 15_000) {
   const deadline = Date.now() + timeout;
   let last = '';
@@ -63,6 +76,69 @@ async function waitForCount(locator, expected, label, timeout = 15_000) {
     await delay(120);
   }
   throw new Error(`等待元素数量 ${expected} 超时（${label}）；当前数量：${last}`);
+}
+
+async function fetchJson(url, options = {}) {
+  const response = await globalThis.fetch(url, {
+    method: options.method || 'GET',
+    headers: options.headers,
+    body: options.body,
+    signal: globalThis.AbortSignal.timeout(options.timeoutMs || 10_000)
+  });
+  const raw = await response.text();
+  let payload = {};
+  try {
+    payload = raw ? JSON.parse(raw) : {};
+  } catch {
+    payload = { raw: raw.slice(0, 1000) };
+  }
+  return { status: response.status, payload };
+}
+
+function isPidAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function stopFakeCloudflared(pidFile) {
+  let raw = '';
+  try {
+    raw = fs.readFileSync(pidFile, 'utf8');
+  } catch {
+    return;
+  }
+  const pids = [
+    ...new Set(
+      raw
+        .split(/\s+/)
+        .map((value) => Number(value))
+        .filter((pid) => Number.isInteger(pid) && pid > 1)
+    )
+  ];
+  if (pids.length === 0) return;
+  for (const pid of pids) {
+    try {
+      process.kill(pid, 'SIGTERM');
+    } catch {
+      // 进程已退出。
+    }
+  }
+  const deadline = Date.now() + 1500;
+  while (Date.now() < deadline) {
+    if (!pids.some(isPidAlive)) return;
+    await delay(80);
+  }
+  for (const pid of pids) {
+    try {
+      process.kill(pid, 'SIGKILL');
+    } catch {
+      // 进程已退出。
+    }
+  }
 }
 
 function stopConnectorProcess(child) {
@@ -121,6 +197,9 @@ async function main() {
   fs.mkdirSync(binDir, { recursive: true });
   fs.mkdirSync(connectorDir, { recursive: true });
   writeExecutable(path.join(binDir, 'claude'), FAKE_CLAUDE);
+  const fakeCloudflaredBin = path.join(binDir, 'cloudflared');
+  const fakeCloudflaredPidFile = path.join(tempRoot, 'fake-cloudflared.pids');
+  writeExecutable(fakeCloudflaredBin, FAKE_CLOUDFLARED);
   fs.writeFileSync(providersFile, '{}\n', { encoding: 'utf8', mode: 0o600 });
   fs.chmodSync(providersFile, 0o600);
   makeGitRepo(repoDir);
@@ -153,7 +232,11 @@ async function main() {
     BRIDGE_PROVIDERS: providersFile,
     AGENT_OFFICE_UPDATE_API: 'http://127.0.0.1:1/disabled',
     AO_EXTERNAL_AGENTS_HOST: '127.0.0.1',
-    AO_EXTERNAL_AGENTS_PORT: String(externalPort)
+    AO_EXTERNAL_AGENTS_PORT: String(externalPort),
+    AGENT_OFFICE_CLOUDFLARED_BIN: fakeCloudflaredBin,
+    AGENT_OFFICE_TUNNEL_NO_DOWNLOAD: '1',
+    AGENT_OFFICE_TUNNEL_URL_TIMEOUT: '8',
+    AGENT_OFFICE_E2E_CLOUDFLARED_PID_FILE: fakeCloudflaredPidFile
   };
   const serveEnv = {
     ...baseEnv,
@@ -182,6 +265,12 @@ async function main() {
     assert.equal(statusResult.status, 200, bridgeFailure('查询外部 Agent 状态', statusResult));
     assert.equal(statusResult.payload?.server?.running, true, '外部 Agent 服务未运行');
     assert.equal(statusResult.payload?.server?.port, externalPort, '外部 Agent 服务端口不匹配');
+    assert.equal(statusResult.payload?.tunnel?.running, false, '初始公网入口应处于未开启状态');
+    assert.equal(statusResult.payload?.a2a?.enabled, true, 'A2A 兼容端点应默认启用');
+    const directBaseUrl = String(statusResult.payload?.server?.directBaseUrl ?? '')
+      .trim()
+      .replace(/\/+$/, '');
+    assert.match(directBaseUrl, /^https?:\/\//, `直连 base 地址无效：${directBaseUrl}`);
 
     const workspaceResult = await bridgeRequest(bridge.baseUrl, sessionToken, '/code/workspaces', {
       method: 'POST',
@@ -233,6 +322,59 @@ async function main() {
     await modal.waitFor({ state: 'visible', timeout: 15_000 });
     await waitForVisibleText(page.getByTestId('external-base-url'), '接入地址输入框');
     await waitForCount(page.getByTestId('external-agents-stopped'), 0, '外部接入服务运行中');
+
+    globalThis.console.log('校验公网入口启停 UI 与 A2A 信息地址切换');
+    const tunnelStatus = page.getByTestId('external-tunnel-status');
+    await waitForText(tunnelStatus, '未开启', '初始公网入口状态', 10_000);
+    await page.getByTestId('external-tunnel-start').click();
+    await waitForText(tunnelStatus, '已开启', '公网入口开启状态', 10_000);
+    await waitForText(tunnelStatus, FAKE_TUNNEL_URL, '公网入口地址', 10_000);
+    const a2aInfo = page.getByTestId('external-a2a-info');
+    await a2aInfo.waitFor({ state: 'visible', timeout: 10_000 });
+    await waitForText(
+      a2aInfo,
+      `${FAKE_TUNNEL_URL}/.well-known/agent-card.json`,
+      '隧道 Agent Card 地址',
+      10_000
+    );
+    await waitForText(a2aInfo, `${FAKE_TUNNEL_URL}/a2a?key=`, '隧道 A2A 端点地址', 10_000);
+    const tunnelA2ACodes = (await a2aInfo.locator('code').allInnerTexts()).map((text) =>
+      text.trim()
+    );
+    assert.ok(
+      tunnelA2ACodes.includes(`${FAKE_TUNNEL_URL}/.well-known/agent-card.json`),
+      `A2A Card 地址未以隧道 URL 开头：${JSON.stringify(tunnelA2ACodes)}`
+    );
+    assert.ok(
+      tunnelA2ACodes.some(
+        (text) =>
+          text.startsWith(`${FAKE_TUNNEL_URL}/a2a?key=`) &&
+          text.length > `${FAKE_TUNNEL_URL}/a2a?key=`.length
+      ),
+      `A2A 端点地址未指向隧道：${JSON.stringify(tunnelA2ACodes)}`
+    );
+    await page.screenshot({ path: path.join(artifactsDir, 'external-agent-tunnel.png') });
+
+    await page.getByTestId('external-tunnel-stop').click();
+    await waitForText(tunnelStatus, '未开启', '关闭公网入口后状态', 10_000);
+    await waitForText(
+      a2aInfo,
+      `${directBaseUrl}/.well-known/agent-card.json`,
+      '关闭后 A2A Card 回到直连 base',
+      10_000
+    );
+    await waitForText(a2aInfo, `${directBaseUrl}/a2a?key=`, '关闭后 A2A 端点回到直连 base', 10_000);
+    const directA2ACodes = (await a2aInfo.locator('code').allInnerTexts()).map((text) =>
+      text.trim()
+    );
+    assert.ok(
+      directA2ACodes.includes(`${directBaseUrl}/.well-known/agent-card.json`),
+      `关闭后 A2A Card 未回到直连 base：${JSON.stringify(directA2ACodes)}`
+    );
+    assert.ok(
+      directA2ACodes.every((text) => !text.includes('trycloudflare.com')),
+      `关闭后 A2A 信息仍残留隧道地址：${JSON.stringify(directA2ACodes)}`
+    );
 
     globalThis.console.log('生成接入码并校验接入指令');
     await page.getByTestId('external-base-url').fill(externalBaseUrl);
@@ -368,6 +510,156 @@ async function main() {
     await headerNeedsYou0.waitFor({ state: 'visible', timeout: 15_000 });
     assert.equal(await page.getByTestId('needsyou-badge').count(), 0);
 
+    globalThis.console.log('通过 A2A 兼容端点走通 Agent Card、鉴权与 message/send 全链路');
+    const cardResult = await fetchJson(`${externalBaseUrl}/.well-known/agent-card.json`);
+    assert.equal(cardResult.status, 200, `获取 A2A Agent Card 失败：HTTP ${cardResult.status}`);
+    const card = cardResult.payload;
+    assert.equal(card?.name, 'Agent Office External Agent', `Agent Card name 不符：${card?.name}`);
+    const cardUrl = String(card?.url ?? '');
+    assert.match(cardUrl, /\/a2a\?key=/, `Agent Card url 缺少 /a2a?key=：${cardUrl}`);
+    assert.equal(
+      card?.skills?.[0]?.id,
+      'external-agent-task',
+      `Agent Card skills[0].id 不符：${JSON.stringify(card?.skills)}`
+    );
+    const a2aKey = new URL(cardUrl).searchParams.get('key') || '';
+    assert.ok(a2aKey, `Agent Card url 缺少 key：${cardUrl}`);
+
+    const a2aEndpoints = `${externalBaseUrl}/a2a?key=${encodeURIComponent(a2aKey)}`;
+    const unauthorizedResult = await fetchJson(`${externalBaseUrl}/a2a`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'a2a-no-key',
+        method: 'tasks/get',
+        params: { id: 'ext-task-missing' }
+      })
+    });
+    assert.equal(
+      unauthorizedResult.status,
+      401,
+      `无 key 调用 /a2a 应返回 401：HTTP ${unauthorizedResult.status}`
+    );
+    assert.equal(
+      unauthorizedResult.payload?.error?.code,
+      -32001,
+      `无 key 调用 /a2a 的 JSON-RPC 错误码不符：${JSON.stringify(unauthorizedResult.payload)}`
+    );
+
+    const agentRow = page.getByTestId('external-agent-row').first();
+    const agentId = String((await agentRow.getAttribute('data-agent-id')) ?? '').trim();
+    assert.ok(agentId, '外部 Agent 行缺少 data-agent-id');
+
+    const a2aPrompt = 'A2A 测试：请回复 A2A_OK';
+    const sendResult = await fetchJson(a2aEndpoints, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'a2a-send-1',
+        method: 'message/send',
+        params: {
+          message: {
+            role: 'user',
+            messageId: 'a2a-msg-1',
+            parts: [{ kind: 'text', text: a2aPrompt }]
+          },
+          metadata: { agentId }
+        }
+      })
+    });
+    assert.equal(sendResult.status, 200, `A2A message/send 失败：HTTP ${sendResult.status}`);
+    assert.ok(
+      !sendResult.payload?.error,
+      `A2A message/send 返回错误：${JSON.stringify(sendResult.payload?.error)}`
+    );
+    const sentTask = sendResult.payload?.result;
+    assert.equal(sentTask?.kind, 'task', `message/send result.kind 不符：${sentTask?.kind}`);
+    assert.equal(
+      sentTask?.status?.state,
+      'submitted',
+      `message/send 初始状态应为 submitted：${JSON.stringify(sentTask?.status)}`
+    );
+    const a2aTaskId = String(sentTask?.id ?? '').trim();
+    assert.ok(a2aTaskId, 'A2A message/send 未返回任务 id');
+    const a2aContextId = String(sentTask?.contextId ?? '').trim();
+    assert.ok(a2aContextId, 'A2A message/send 未返回 contextId');
+
+    const pollDeadline = Date.now() + 20_000;
+    const observedStates = [];
+    let pollIndex = 0;
+    let completedTask = null;
+    let lastPollPayload = null;
+    while (Date.now() < pollDeadline) {
+      pollIndex += 1;
+      const pollResult = await fetchJson(a2aEndpoints, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: `a2a-get-${pollIndex}`,
+          method: 'tasks/get',
+          params: { id: a2aTaskId }
+        })
+      });
+      assert.equal(pollResult.status, 200, `A2A tasks/get 失败：HTTP ${pollResult.status}`);
+      assert.ok(
+        !pollResult.payload?.error,
+        `A2A tasks/get 返回错误：${JSON.stringify(pollResult.payload?.error)}`
+      );
+      const polledTask = pollResult.payload?.result;
+      assert.equal(polledTask?.id, a2aTaskId, `tasks/get 返回的任务 id 不符：${polledTask?.id}`);
+      const state = String(polledTask?.status?.state ?? '');
+      if (observedStates[observedStates.length - 1] !== state) observedStates.push(state);
+      lastPollPayload = polledTask;
+      if (state === 'completed') {
+        completedTask = polledTask;
+        break;
+      }
+      assert.ok(
+        state === 'submitted' || state === 'working',
+        `A2A 任务进入意外状态：${state}；${JSON.stringify(polledTask?.status)}`
+      );
+      await delay(300);
+    }
+    assert.ok(
+      completedTask,
+      `A2A 任务未在 20s 内完成；观察状态：${observedStates.join(' -> ')}；最后响应：${JSON.stringify(
+        lastPollPayload?.status
+      )}`
+    );
+    assert.equal(
+      completedTask.contextId,
+      a2aContextId,
+      `tasks/get contextId 与 message/send 不一致：${completedTask.contextId} vs ${a2aContextId}`
+    );
+    const artifactText = completedTask?.artifacts?.[0]?.parts?.[0]?.text;
+    assert.equal(typeof artifactText, 'string', 'A2A 完成结果缺少 artifacts 文本');
+    assert.match(
+      artifactText,
+      /EXTERNAL_AGENT_DONE/,
+      `A2A artifacts 缺少 EXTERNAL_AGENT_DONE：${artifactText}`
+    );
+    assert.match(artifactText, /A2A 测试/, `A2A artifacts 缺少任务说明：${artifactText}`);
+
+    const a2aTaskRow = page.locator(
+      `[data-testid="external-task-row"][data-task-id="${a2aTaskId}"]`
+    );
+    await a2aTaskRow.waitFor({ state: 'visible', timeout: 10_000 });
+    await waitForText(
+      a2aTaskRow.getByTestId('external-task-status'),
+      '已完成',
+      'A2A 任务在面板任务列表完成',
+      10_000
+    );
+    const a2aTaskOutput = await a2aTaskRow.getByTestId('external-task-output').innerText();
+    assert.match(
+      a2aTaskOutput,
+      /EXTERNAL_AGENT_DONE/,
+      `A2A 任务面板输出缺少 EXTERNAL_AGENT_DONE：${a2aTaskOutput}`
+    );
+
     globalThis.console.log('390px 下面板无横向溢出');
     await page.setViewportSize({ width: 390, height: 844 });
     await page.waitForTimeout(400);
@@ -376,15 +668,21 @@ async function main() {
       const dialog = doc.querySelector('[data-testid="external-agents-modal"]');
       const rect = dialog ? dialog.getBoundingClientRect() : null;
       const body = doc.querySelector('.ao-external-body');
+      const tunnel = doc.querySelector('[data-testid="external-tunnel-status"]');
+      const a2a = doc.querySelector('[data-testid="external-a2a-info"]');
       return {
         innerWidth: globalThis.window.innerWidth,
         scrollWidth: doc.documentElement.scrollWidth,
         bodyScrollWidth: body ? body.scrollWidth : 0,
         bodyClientWidth: body ? body.clientWidth : 0,
         left: rect ? rect.left : -1,
-        right: rect ? rect.right : -1
+        right: rect ? rect.right : -1,
+        hasTunnel: Boolean(tunnel),
+        hasA2A: Boolean(a2a)
       };
     });
+    assert.ok(narrowLayout.hasTunnel, `390px 面板缺少公网入口区：${JSON.stringify(narrowLayout)}`);
+    assert.ok(narrowLayout.hasA2A, `390px 面板缺少 A2A 信息区：${JSON.stringify(narrowLayout)}`);
     assert.ok(
       narrowLayout.scrollWidth <= narrowLayout.innerWidth + 1,
       `390px 面板横向溢出：${JSON.stringify(narrowLayout)}`
@@ -433,6 +731,24 @@ async function main() {
         item.status === 200
     );
     assert.ok(statusPolls.length >= 3, `面板未按 2s 轮询状态：${statusPolls.length}`);
+    assert.ok(
+      observed.some(
+        (item) =>
+          item.method === 'POST' &&
+          item.pathname === '/extensions/external-agents/tunnel/start' &&
+          item.status === 200
+      ),
+      '未通过真实 bridge 开启公网入口'
+    );
+    assert.ok(
+      observed.some(
+        (item) =>
+          item.method === 'POST' &&
+          item.pathname === '/extensions/external-agents/tunnel/stop' &&
+          item.status === 200
+      ),
+      '未通过真实 bridge 关闭公网入口'
+    );
     assert.ok(
       observed.some(
         (item) =>
@@ -493,7 +809,13 @@ async function main() {
       '  - 顶栏 Needs You 计数增加、收件箱显示「外部 Agent 结果」分组、跳转面板「知道了」后未确认消失且计数归零'
     );
     globalThis.console.log(
-      '  - 撤销邀请与移除 Agent 生效；390px 面板无横向溢出；零 console/page error'
+      '  - 公网入口经假 cloudflared 开启后显示隧道地址与 A2A Card/端点，关闭后回到直连 base'
+    );
+    globalThis.console.log(
+      '  - A2A Agent Card 200、无 key 401(-32001)、message/send → 连接器执行 → tasks/get completed 且 artifacts 含 EXTERNAL_AGENT_DONE'
+    );
+    globalThis.console.log(
+      '  - 撤销邀请与移除 Agent 生效；390px 面板（含公网入口与 A2A 区）无横向溢出；零 console/page error'
     );
     globalThis.console.log(`截图目录：${artifactsDir}`);
   } catch (error) {
@@ -519,6 +841,7 @@ async function main() {
     if (browser) await browser.close().catch(() => undefined);
     await stopProcess(server?.child);
     await stopProcess(bridge?.child);
+    await stopFakeCloudflared(fakeCloudflaredPidFile);
     stopTrackedRunners(stateDir);
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }
