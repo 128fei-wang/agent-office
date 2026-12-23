@@ -1,5 +1,15 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ChangeEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type KeyboardEvent as ReactKeyboardEvent
+} from 'react';
 import { Modal } from '../modal/Modal';
+import { isEditableTarget } from '../shell/shortcuts';
 import { WorktreeCard } from './WorktreeCard';
 import {
   WORKTREE_SORT_OPTIONS,
@@ -78,6 +88,7 @@ export function WorktreeBoard({
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState('');
 
+  const boardRef = useRef<HTMLDivElement | null>(null);
   const mountedRef = useRef(true);
   const loadCardsRef = useRef(loadCards);
   const filterRef = useRef(workspaceFilter);
@@ -225,6 +236,60 @@ export function WorktreeBoard({
     setSearchQuery('');
   }, []);
 
+  const handleBoardKeyDown = useCallback((event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    if (isEditableTarget(event.target)) return;
+
+    let mode: 'next' | 'prev' | 'first' | 'last' | null = null;
+    switch (event.key) {
+      case 'j':
+      case 'J':
+      case 'ArrowDown':
+        mode = 'next';
+        break;
+      case 'k':
+      case 'K':
+      case 'ArrowUp':
+        mode = 'prev';
+        break;
+      case 'Home':
+        mode = 'first';
+        break;
+      case 'End':
+        mode = 'last';
+        break;
+      default:
+        return;
+    }
+
+    const buttons = Array.from(
+      boardRef.current?.querySelectorAll<HTMLButtonElement>(
+        '[data-testid^="worktree-card-open-"]'
+      ) ?? []
+    ).filter((el) => !el.disabled && el.isConnected);
+    if (buttons.length === 0) return;
+
+    const current = buttons.indexOf(document.activeElement as HTMLButtonElement);
+    let targetIndex: number;
+    if (mode === 'first') {
+      targetIndex = 0;
+    } else if (mode === 'last') {
+      targetIndex = buttons.length - 1;
+    } else if (mode === 'next') {
+      targetIndex = current < 0 ? 0 : Math.min(buttons.length - 1, current + 1);
+    } else {
+      targetIndex = current < 0 ? buttons.length - 1 : Math.max(0, current - 1);
+    }
+
+    const target = buttons[targetIndex];
+    if (!target) return;
+    event.preventDefault();
+    target.focus();
+    if (typeof target.scrollIntoView === 'function') {
+      target.scrollIntoView({ block: 'nearest' });
+    }
+  }, []);
+
   const statusCounts = useMemo(() => countWorktreeStatuses(cards), [cards]);
   const visibleCards = useMemo(
     () =>
@@ -255,7 +320,12 @@ export function WorktreeBoard({
       testId="worktree-board"
       overlayTestId="worktree-overlay"
     >
-      <div className="ao-worktree-board">
+      <div
+        className="ao-worktree-board"
+        data-testid="worktree-board-body"
+        ref={boardRef}
+        onKeyDown={handleBoardKeyDown}
+      >
         <header className="ao-worktree-header">
           <div className="ao-worktree-header__copy">
             <span className="ao-worktree-eyebrow">WORKTREE BOARD · 工作树看板</span>
