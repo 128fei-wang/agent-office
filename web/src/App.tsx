@@ -35,6 +35,8 @@ import {
 } from './components/worktrees/deliveryUtils';
 import { useMainSessionActivityStore } from './components/mainsession/mainSessionActivityStore';
 import { WorkspaceNav, type WorkspaceView } from './components/shell/WorkspaceNav';
+import { ShortcutsHelpModal } from './components/shell/ShortcutsHelpModal';
+import { isEditableTarget, matchChordView } from './components/shell/shortcuts';
 import { NextActionCenter } from './components/shell/NextActionCenter';
 import { GlobalFeedback } from './components/shell/GlobalFeedback';
 import { collectAttention, countAttention } from './components/needsyou/attention';
@@ -71,6 +73,7 @@ import {
   type LocalNotificationPermission
 } from './utils/notifications';
 import { hasOpenPollingModal, isRunPollingActive, PollScheduler } from './utils/polling';
+import { loadViewPreference, saveViewPreference } from './utils/viewPreference';
 
 const NEEDS_YOU_POLL_INTERVAL_MS = 10_000;
 const EXTERNAL_AGENTS_POLL_INTERVAL_MS = 2_000;
@@ -494,18 +497,22 @@ export default function App() {
   const [externalAgentsTunnelError, setExternalAgentsTunnelError] = useState('');
   const [workflowAsks, setWorkflowAsks] = useState<WorkflowAsk[]>([]);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [shortcutsHelpOpen, setShortcutsHelpOpen] = useState(false);
+  const [initialWorkspaceView] = useState<WorkspaceView>(() =>
+    legacyViewRequested() ? 'main' : loadViewPreference()
+  );
   const [removeRunOpen, setRemoveRunOpen] = useState(false);
   const [removeRunTargetId, setRemoveRunTargetId] = useState('');
   const [removeRunError, setRemoveRunError] = useState('');
   const [healthOpen, setHealthOpen] = useState(false);
-  const [workflowsOpen, setWorkflowsOpen] = useState(false);
+  const [workflowsOpen, setWorkflowsOpen] = useState(() => initialWorkspaceView === 'workflows');
   const [workbenchOpen, setWorkbenchOpen] = useState(false);
   const [workbenchCodeRunId, setWorkbenchCodeRunId] = useState('');
   const [issuesOpen, setIssuesOpen] = useState(false);
-  const [timelineOpen, setTimelineOpen] = useState(false);
-  const [ecosystemOpen, setEcosystemOpen] = useState(false);
-  const [botsOpen, setBotsOpen] = useState(false);
-  const [worktreesOpen, setWorktreesOpen] = useState(false);
+  const [timelineOpen, setTimelineOpen] = useState(() => initialWorkspaceView === 'timeline');
+  const [ecosystemOpen, setEcosystemOpen] = useState(() => initialWorkspaceView === 'ecosystem');
+  const [botsOpen, setBotsOpen] = useState(() => initialWorkspaceView === 'bots');
+  const [worktreesOpen, setWorktreesOpen] = useState(() => initialWorkspaceView === 'worktrees');
   const [raceOpen, setRaceOpen] = useState(false);
   const [worktreeDiffCard, setWorktreeDiffCard] = useState<WorkbenchWorktreeCard | null>(null);
   const [worktreeDeliveryCodeRunId, setWorktreeDeliveryCodeRunId] = useState<string | null>(null);
@@ -537,6 +544,9 @@ export default function App() {
   const seenNotificationKeysRef = useRef<Set<string>>(loadSeenNotificationKeys());
   const prefillNonceRef = useRef(0);
   const mainModeDecidedRef = useRef(legacyViewRequested());
+  const chordPendingRef = useRef(false);
+  const chordTimerRef = useRef<number | null>(null);
+  const selectWorkspaceViewRef = useRef<(view: WorkspaceView) => void>(() => undefined);
   const needsYouInFlightRef = useRef(false);
   const needsYouPendingRefreshRef = useRef(false);
   const needsYouLoadedRef = useRef(false);
@@ -582,6 +592,7 @@ export default function App() {
     ecosystemOpen ||
     botsOpen ||
     worktreesOpen ||
+    shortcutsHelpOpen ||
     acceptanceOpen ||
     multiRepoOpen ||
     externalAgentsOpen ||
@@ -919,14 +930,70 @@ export default function App() {
   }, [selectedRunId, runActive]);
 
   useEffect(() => {
-    function handleGlobalKeyDown(event: KeyboardEvent) {
-      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
-      if (event.key.toLowerCase() !== 'k') return;
-      event.preventDefault();
-      setCommandPaletteOpen((open) => !open);
+    function clearChord() {
+      chordPendingRef.current = false;
+      if (chordTimerRef.current !== null) {
+        window.clearTimeout(chordTimerRef.current);
+        chordTimerRef.current = null;
+      }
     }
+
+    function armChord() {
+      chordPendingRef.current = true;
+      if (chordTimerRef.current !== null) {
+        window.clearTimeout(chordTimerRef.current);
+      }
+      chordTimerRef.current = window.setTimeout(() => {
+        chordPendingRef.current = false;
+        chordTimerRef.current = null;
+      }, 1500);
+    }
+
+    function handleGlobalKeyDown(event: KeyboardEvent) {
+      const hasCommandModifier = event.metaKey || event.ctrlKey;
+      if (
+        hasCommandModifier &&
+        !event.altKey &&
+        !event.shiftKey &&
+        event.key.toLowerCase() === 'k'
+      ) {
+        event.preventDefault();
+        clearChord();
+        setCommandPaletteOpen((open) => !open);
+        return;
+      }
+
+      if (hasCommandModifier || event.altKey) return;
+      if (isEditableTarget(event.target)) return;
+
+      if (event.key === '?') {
+        event.preventDefault();
+        clearChord();
+        setShortcutsHelpOpen(true);
+        return;
+      }
+
+      if (chordPendingRef.current) {
+        const view = matchChordView(event.key);
+        clearChord();
+        if (view) {
+          event.preventDefault();
+          setCommandPaletteOpen(false);
+          selectWorkspaceViewRef.current(view);
+        }
+        return;
+      }
+
+      if (event.key.toLowerCase() === 'g') {
+        armChord();
+      }
+    }
+
     window.addEventListener('keydown', handleGlobalKeyDown);
-    return () => window.removeEventListener('keydown', handleGlobalKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleGlobalKeyDown);
+      clearChord();
+    };
   }, []);
 
   function openNewRun() {
@@ -1419,6 +1486,10 @@ export default function App() {
         setCommandPaletteOpen(false);
         cycleTheme();
       },
+      onOpenShortcutsHelp: () => {
+        setCommandPaletteOpen(false);
+        setShortcutsHelpOpen(true);
+      },
       themePreference
     }),
     ...baseCommandActions
@@ -1563,6 +1634,7 @@ export default function App() {
             : 'main';
 
   function selectWorkspaceView(view: WorkspaceView) {
+    saveViewPreference(view);
     setWorktreesOpen(view === 'worktrees');
     setBotsOpen(view === 'bots');
     setTimelineOpen(view === 'timeline');
@@ -1576,6 +1648,8 @@ export default function App() {
     }
     setSidebarOpen(false);
   }
+
+  selectWorkspaceViewRef.current = selectWorkspaceView;
 
   return (
     <div className="ao-app" data-testid="workspace-shell">
@@ -1857,6 +1931,7 @@ export default function App() {
           actions={commandActions}
         />
       </LazyModalBoundary>
+      <ShortcutsHelpModal open={shortcutsHelpOpen} onClose={() => setShortcutsHelpOpen(false)} />
       <LazyModalBoundary open={removeRunOpen && Boolean(removeRunTarget)}>
         <LazyRemoveRunDialog
           open

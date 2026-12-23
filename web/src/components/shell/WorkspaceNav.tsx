@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { viewShortcutHint } from './shortcuts';
 import './workspaceNav.css';
 
 export type WorkspaceView = 'main' | 'worktrees' | 'bots' | 'timeline' | 'workflows' | 'ecosystem';
@@ -123,7 +124,7 @@ export function WorkspaceNav({ activeView, onSelect }: WorkspaceNavProps) {
             type="button"
             className={`ao-workspace-nav-item${active ? ' is-active' : ''}`}
             aria-current={active ? 'page' : undefined}
-            title={item.hint}
+            title={`${item.hint}（${viewShortcutHint(item.id)}）`}
             data-testid={`nav-${item.id}`}
             onClick={() => onSelect(item.id)}
           >
