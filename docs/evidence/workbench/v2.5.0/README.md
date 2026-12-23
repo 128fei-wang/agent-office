@@ -1,0 +1,11 @@
+# v2.5.0 工作台作业证据（2026-12-24）
+
+- 工作台：本机 Agent Office 2.4.0 基线 → 顺手延续 2（工作树看板排序并持久化、命令面板切换主会话、修复最近使用不落盘与关闭视图后刷新弹回）→ 同步部署 2.5.0；开发主会话 `ags-6aca9e97759b`；任务单 `docs/workbench/tasks/v2.5/`；分支 `feature/v2.5-sort-sessions`（从 `dev` v2.4.0 `4018c92` 切出），主线程复测后 `accept`（`mergedToBase=true`），发布时 `--no-ff` 合入 `dev`（`a9de67e`）。
+- 任务（Claude Code Worker，2 个前端任务并行）：
+  - T250-1 工作树看板排序（`worktreeUtils.ts` `sortWorktreeCards`/`WORKTREE_SORT_OPTIONS`/`WORKTREE_STATUS_PRIORITY`、`WorktreeFilterState.sort`、`WorktreeBoard.tsx` `worktree-sort` 下拉、`worktrees.css`，5 文件 +532 -45）：`disp-8fa14aef9c2b` → `cr-980f94e081` → `1be56d9`。
+  - T250-2 命令面板会话切换 + 2 处实机缺陷修复（`sessionCommands.ts` 新增、`CommandPalette.tsx` `recentIdsRef` 同步落盘、`App.tsx` `buildSessionCommands` + `closeWorkspaceView`、`MainSessionView.tsx` store 选中会话同步，6 文件 +401 -18）：`disp-e5a34a44a493` → `cr-693a5189a4` → `3c56bcb`。
+- 独立复验（提交 `232f4ff` 干净 worktree）：`python3 -m unittest discover -s tests` 1162 项 OK（465.146s）；`bash scripts/check-web.sh` 全绿（130 测试文件 / 1542 项 Vitest、mock E2E + 20 套真实 bridge E2E）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
+- 发布门禁：`ROUNDS=3 CHROME_BIN=... bash scripts/release-gate.sh` → `RELEASE GATE: PASS (2.5.0)` 3/3 轮（00:40–01:17 约 37 分钟；S1 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1162 项 OK 456.115s；S2 隔离 bridge 3/3 页面 1.3s；S5 安装副本 3/3 页面 1.1s；S6 三轮 1162 项 OK 460.591s / 456.485s / 458.706s + 45/45 浏览器自检页 29.6s / 29.5s / 29.6s；S7 无密钥样式字符串；S8 health version=2.5.0 bootId=6e6f499d；S9 通过）。
+- 部署（2026-12-24）：`--no-ff` 合入 `dev`（`a9de67e`）；`scripts/sync-local.sh` 同步 2.5.0 到安装副本；重启 bridge（pid 34156）/ serve（pid 34159）；`/health` `version=2.5.0 bootId=5f956aa5b6294e18`，根页面 200。
+- 真实入口走查（`wt/func/verify_250.cjs`，零控制台错误）：`g w` 后存 `worktrees` → 点「关闭」存 `main` → 刷新 `worktree_visible=false main_visible=true`；排序下拉 3 项 `["最近更新","状态优先","名称"]`，切「名称」后首卡由「T250-2 · …」变为「调研 GitHub 会话时间线项目…」、存储 `{"status":"all","query":"","sort":"title"}`，刷新后看板恢复且 `sort_value=title`；⌘K 执行「生态中心」→ 打开且 `palette_recent_stored=["view-ecosystem"]`（修复前恒为 null）；关闭生态 → 刷新不再弹回（`stored_view=main`）；再开面板首组「最近使用」、首项 `view-ecosystem`；⌘K 点 `session:ags-6aca9e97759b` → 选中会话切到该会话（`switched=true`）且主会话可见。
+- 发布证据：`docs/ACCEPTANCE.md` §2.5.0、`docs/GLOBAL_CHECK.md` §2.5.0；机器可读摘要 `workers.json`（脱敏）。

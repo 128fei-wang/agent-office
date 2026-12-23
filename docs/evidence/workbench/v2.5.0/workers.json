@@ -1,0 +1,57 @@
+{
+  "version": "2.5.0",
+  "sessionId": "ags-6aca9e97759b",
+  "source": "Agent Office workbench /agent-sessions/<id>/workers",
+  "note": "v2.5.0 顺手延续 2：T250-1 工作树看板排序（持久化）；T250-2 命令面板会话切换 + 最近使用落盘修复 + 关闭视图后刷新弹回修复。2 个前端任务并行，由 Claude Code Worker 完成并经主线程复测 accept（mergedToBase=true）。",
+  "workers": [
+    {
+      "title": "T250-1 · 工作树看板排序（持久化）",
+      "dispatchId": "disp-8fa14aef9c2b",
+      "runId": "run-06b82b8d47f3",
+      "taskId": "otask-7e55666c7704",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-980f94e081",
+      "baseBranch": "feature/v2.5-sort-sessions",
+      "diffStat": "5 files changed, +532 -45",
+      "changedFiles": [
+        "web/src/components/worktrees/WorktreeBoard.test.tsx",
+        "web/src/components/worktrees/WorktreeBoard.tsx",
+        "web/src/components/worktrees/worktreeUtils.test.ts",
+        "web/src/components/worktrees/worktreeUtils.ts",
+        "web/src/components/worktrees/worktrees.css"
+      ],
+      "error": "",
+      "createdAt": "2026-12-23T16:27:27Z",
+      "endedAt": "2026-12-23T16:29:41Z",
+      "elapsedMs": 134000
+    },
+    {
+      "title": "T250-2 · 命令面板会话切换 + MRU落盘修复 + 关视图刷新修复",
+      "dispatchId": "disp-e5a34a44a493",
+      "runId": "run-9bc22ed382de",
+      "taskId": "otask-3bccff47f91a",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-693a5189a4",
+      "baseBranch": "feature/v2.5-sort-sessions",
+      "diffStat": "6 files changed, +401 -18",
+      "changedFiles": [
+        "web/src/App.tsx",
+        "web/src/components/commandpalette/CommandPalette.test.tsx",
+        "web/src/components/commandpalette/CommandPalette.tsx",
+        "web/src/components/commandpalette/sessionCommands.test.ts",
+        "web/src/components/commandpalette/sessionCommands.ts",
+        "web/src/components/mainsession/MainSessionView.tsx"
+      ],
+      "error": "",
+      "createdAt": "2026-12-23T16:27:28Z",
+      "endedAt": "2026-12-23T16:30:38Z",
+      "elapsedMs": 190000
+    }
+  ]
+}

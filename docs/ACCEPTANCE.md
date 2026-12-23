@@ -68,7 +68,7 @@
 - **修复 ②：关闭视图后刷新**：`App.tsx` `closeWorkspaceView()`（`saveViewPreference('main')` + 关 5 个视图 + race/diff 清理）接到 5 个面板 `onClose`。
 - **工作台作业**：T250-1（`disp-8fa14aef9c2b` → `1be56d9`，5 文件 +532 -45）、T250-2（`disp-e5a34a44a493` → `3c56bcb`，6 文件 +401 -18）由 Claude Code Worker 并行完成并经主线程复测 accept。
 - **独立复验（2026-12-24，提交 `232f4ff` 的干净 worktree）**：`python3 -m unittest discover -s tests` **1162 项 OK（465.146s）**；`pnpm --dir web test --run` **130 个测试文件 / 1542 项 Vitest 通过**；`pnpm --dir web typecheck` / `lint` / `format:check` / `build` 通过；`bash scripts/check-web.sh` 全绿（mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
-- **发布门禁与部署**：待回填。
+- **发布门禁与部署**：`RELEASE GATE: PASS (2.5.0)` **3/3 轮**（约 37 分钟；S1 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1162 项 OK 456.115s；S2 隔离 bridge 3/3 页面 1.3s；S5 安装副本 3/3 页面 1.1s；S6 三轮 1162 项 OK 460.591s / 456.485s / 458.706s + 45/45 浏览器自检页 29.6s / 29.5s / 29.6s；S7 无密钥；S8 health version=2.5.0 bootId=6e6f499d；S9 通过）；`--no-ff` 合入 `dev`（`a9de67e`），`scripts/sync-local.sh` 同步 2.5.0 到安装副本，重启 bridge（pid 34156）/ serve（pid 34159），`/health` `version=2.5.0 bootId=5f956aa5b6294e18`、根页面 200；真实走查 `verify_250.cjs`（零控制台错误）：关闭工作树看板后刷新停在主视图（存 `main`）；排序「名称」后存储 `sort:title` 且刷新恢复 `sort_value=title`；⌘K「生态中心」后 `palette_recent_stored=["view-ecosystem"]`、再开首组「最近使用」；关闭生态后刷新不弹回；⌘K 选 `session:ags-6aca9e97759b` 切到该会话（`switched=true`）。
 - **尚未完成（如实列出）**：排序仅 3 种固定模式（无手动拖拽/多列排序）；命令面板会话关键词不含会话 id；关闭视图后总是回写 main（不恢复关闭前的运行详情模式偏好）；无后端改动。
 
 ## 2.4.0 验收证据（2026-12-23）

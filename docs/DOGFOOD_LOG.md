@@ -27,8 +27,8 @@
 | 2026-12-23 | v2.0.0 部署后功能走查：⌘K 命令面板输入「工作树」「AI 同事」「时间线」 | 显示「没有匹配的运行或命令」——面板只索引运行与少量操作，缺视图导航命令 | ⌘K 能直达任意视图与常用面板（Orca 习惯） | P1 | v2.0.1 | 已修：F2 新增 9 条导航命令（中英文关键词） | `disp-b2a5d100e8aa`；`navigationCommands.ts` |
 | 2026-12-23 | v2.2.0 部署走查：开启公网入口后读取公网 `/.well-known/agent-card.json` | Card 的 `url` 为 `http://<隧道域>/a2a?key=...`（https 隧道下 scheme 不对；`/join` 生成脚本的 `__AO_JOIN_BASE__` 同样固定 http，cloudflared 会 301 → POST 可能丢 body） | 隧道运行/`X-Forwarded-Proto: https` 时使用 https 基址 | 中 | v2.3.0（T230-3） | 已修复（公网 Card `url` 实测 `https://…/a2a?key=…`） | `wt/func/verify_220_tunnel.cjs` 输出 public_card |
 | 2026-12-23 | 断线走查（`reconnect_test.cjs`）：kill bridge 后状态栏 / Worker 面板 | 显示英文 `Failed to fetch` 原文 | 中文「离线 · 正在重连…」/「无法连接本机服务，请确认 Agent Office 正在运行后重试」 | 中 | v2.3.0（T230-1/T230-2） | 已修复（`verify_230_reconnect.cjs`：断线正文无 `Failed to fetch`，恢复自动回「已连接」） | `wt/func/out/reconnect-down-v230.png` |
-| 2026-12-24 | v2.4.0 部署走查：⌘K 执行「生态中心」后查看 `localStorage['agent-office.palette.recent.v1']` | 为 null，再开面板无「最近使用」分组（组件单测未卸载故通过） | 执行后同步落盘，再开面板「最近使用」置顶 | 中 | v2.5.0（T250-2） | 已排期 | `wt/func/verify_240.cjs` 输出 `palette_stored_after_exec= null` |
-| 2026-12-24 | v2.4.0 部署走查：`g w` 打开工作树看板 → 点「关闭」→ 刷新页面 | 刷新后工作树看板又被恢复（bots/timeline/workflows/ecosystem 同理） | 关闭视图后保存 main，刷新停在主视图；视图仍打开时刷新才恢复 | 中 | v2.5.0（T250-2） | 已排期 | `verify_240.cjs`：关闭后 reload 仍 `wt_restored= true` |
+| 2026-12-24 | v2.4.0 部署走查：⌘K 执行「生态中心」后查看 `localStorage['agent-office.palette.recent.v1']` | 为 null，再开面板无「最近使用」分组（组件单测未卸载故通过） | 执行后同步落盘，再开面板「最近使用」置顶 | 中 | v2.5.0（T250-2） | 已修复（实机 `palette_recent_stored=["view-ecosystem"]`，再开首组「最近使用」） | `wt/func/verify_250.cjs` |
+| 2026-12-24 | v2.4.0 部署走查：`g w` 打开工作树看板 → 点「关闭」→ 刷新页面 | 刷新后工作树看板又被恢复（bots/timeline/workflows/ecosystem 同理） | 关闭视图后保存 main，刷新停在主视图；视图仍打开时刷新才恢复 | 中 | v2.5.0（T250-2） | 已修复（关闭后存 `main`，reload `worktree_visible=false main_visible=true`） | `wt/func/verify_250.cjs` |
 
 ## 开工前预判观察项（重点验证，未发生不记入上表）
 
