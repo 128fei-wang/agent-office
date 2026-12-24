@@ -2462,6 +2462,7 @@ export interface WorkbenchWorktreesResponse {
 export interface WorktreeCleanupRequest {
   dryRun?: boolean;
   keepDays?: number;
+  workspaceId?: string;
 }
 
 export interface WorktreeCleanupPlan {
@@ -2482,6 +2483,7 @@ export interface WorktreeCleanupResponse {
   ok: boolean;
   dryRun: boolean;
   keepDays: number;
+  workspaceId?: string;
   scanned: number;
   eligible: number;
   keptActive: number;
