@@ -234,7 +234,7 @@ def _simulate_run(store, run):
 
 
 def cleanup_worktrees(store, *, dry_run=False, keep_days=0, now=None,
-                      released_by="cleanup"):
+                      released_by="cleanup", workspace_id=""):
     """Sweep terminal code runs: release worktree (safety-checked) then
     delete safe branch.
 
@@ -243,10 +243,14 @@ def cleanup_worktrees(store, *, dry_run=False, keep_days=0, now=None,
     to ``createdAt``) is newer than ``now - keep_days * 86400``; unparseable
     timestamps are treated as old enough.
 
+    ``workspace_id`` restricts the sweep to runs belonging to that workspace;
+    an empty string covers all workspaces.
+
     ``dry_run=True`` never calls the store's mutating primitives and only
     reports the candidate statistics.
     """
     dry_run = bool(dry_run)
+    workspace_id = str(workspace_id or "").strip()
     try:
         keep_days_value = int(keep_days or 0)
     except (TypeError, ValueError):
@@ -299,6 +303,9 @@ def cleanup_worktrees(store, *, dry_run=False, keep_days=0, now=None,
 
     for run in rows:
         if not isinstance(run, dict):
+            continue
+        if (workspace_id and
+                str(run.get("workspaceId") or "").strip() != workspace_id):
             continue
         scanned += 1
         status = str(run.get("status") or "").strip().lower()
@@ -414,6 +421,7 @@ def cleanup_worktrees(store, *, dry_run=False, keep_days=0, now=None,
         "ok": True,
         "dryRun": dry_run,
         "keepDays": keep_days_value,
+        "workspaceId": workspace_id,
         "scanned": scanned,
         "eligible": eligible,
         "keptActive": kept_active,
