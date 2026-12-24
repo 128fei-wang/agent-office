@@ -8,7 +8,7 @@
 - **派 Worker 提示同步**：`WorkerDispatchPanel` Base 分支 placeholder →「留空使用仓库当前分支，如 dev」+ title 说明。
 - **测试**：新增 `tests/test_default_base_head.py`（真实临时 git 仓库 + `CodeWorkspaceStore`：默认取当前分支而非旧快照 / 显式 `baseBranch` 仍生效 / `body.base` 仍生效）；相关 83 项 Python 测试 + mainsession 363 项 Vitest 通过。
 - **开发作业**：T2160-1（`disp-dd0baf577bc0` → `0c22d3c`，2 文件 +118 -2）、T2160-2（`disp-a2b5d92856f5` → `399c8e1`，2 文件 +12 -1）并行，由 Claude Code Worker 完成，主线程复测后 accept。
-- **验证（2.16.0）**：待回填。
+- **验证（2.16.0）**：在提交 `6128cbb` 的干净 worktree 独立复验：`python3 -m unittest discover -s tests` **1228 项 OK（484.759s）**；`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1632 项 Vitest**、lint、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。发布走查：`docs/ACCEPTANCE.md` §2.16.0、`docs/GLOBAL_CHECK.md` §2.16.0。
 
 ## [2.15.0] - 2026-12-24
 
