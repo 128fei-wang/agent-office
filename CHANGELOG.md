@@ -1,5 +1,15 @@
 # Changelog
 
+## [2.17.0] - 2026-12-24
+
+### 「查看改动」失败提示中文化 + 命令面板「清除最近使用命令」（v2.17.0）
+
+- **查看改动失败提示**：`WorktreeDiffDrawer` 改用 `codeRunErrorMessage(err)`（`codeRunErrors.ts` 既有映射）——`worktree_missing` 显示「加载改动失败：工作区已不存在，无法执行 Git 操作（worktree_missing (409)：worktree is missing）」（此前为原始英文 `加载改动失败：worktree_missing (409)：worktree is missing`）；无 code 的普通错误文案不变（如「加载改动失败：网络中断」）。
+- **命令面板清除最近使用**：`recentCommands.clearRecentCommandIds()`（移除 `localStorage['agent-office.palette.recent.v1']`）；`App.tsx` `baseCommandActions` 新增「清除最近使用命令」（keywords clear/recent/history/palette/清除/清空/最近使用）——执行后关闭再开面板不再出现「最近使用」分组。
+- **测试**：`WorktreeDiffDrawer.test.tsx` 新增 worktree_missing 中文映射用例（worktrees 179 项）；`recentCommands.test.ts` + `CommandPalette.test.tsx` 新增清除用例（commandpalette 78 项）。
+- **开发作业**：T2170-1（`disp-a09224d45b1b` → `514c760`，2 文件 +29 -2）、T2170-2（`disp-e8444aed3914` → `0d1120c`，4 文件 +94 -1）并行，由 Claude Code Worker 完成，主线程复测后 accept。
+- **验证（2.17.0）**：待回填。
+
 ## [2.16.0] - 2026-12-24
 
 ### 新建 code run 默认基准改为仓库当前分支 HEAD（不再用过期的工作区快照 `workspace.base`）（v2.16.0）

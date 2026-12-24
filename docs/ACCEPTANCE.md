@@ -60,6 +60,15 @@
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
 
+## 2.17.0 验收证据（2026-12-24）
+
+- **查看改动失败提示**：`WorktreeDiffDrawer.tsx` `codeRunErrorMessage(err)`；`WorktreeDiffDrawer.test.tsx` 新增 `worktree_missing` → 「工作区已不存在，无法执行 Git 操作」用例。
+- **命令面板清除最近使用**：`recentCommands.clearRecentCommandIds()`；`App.tsx` `baseCommandActions` 新增 `clear-recent-commands`（「清除最近使用命令」）；`recentCommands.test.ts` / `CommandPalette.test.tsx` 覆盖。
+- **工作台作业**：T2170-1（`disp-a09224d45b1b` → `514c760`，2 文件 +29 -2）、T2170-2（`disp-e8444aed3914` → `0d1120c`，4 文件 +94 -1）由 Claude Code Worker 并行完成并经主线程复测 accept。
+- **独立复验（2026-12-24）**：待回填。
+- **发布门禁与部署**：待回填。
+- **尚未完成（如实列出）**：待回填。
+
 ## 2.16.0 验收证据（2026-12-24）
 
 - **默认基准 HEAD**：`code_workspace.start_run` 新建 worktree 分支 `if base_branch: ... elif body.get("base"): ... else: _resolve_base(repo, "HEAD")`；新 `tests/test_default_base_head.py` 3 项。
