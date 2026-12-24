@@ -14,7 +14,7 @@
 ![pnpm](https://img.shields.io/badge/package_manager-pnpm-f69220.svg)
 ![Python](https://img.shields.io/badge/python-3.9%2B-blue.svg)
 ![PRs welcome](https://img.shields.io/badge/PRs-welcome-ff69b4.svg)
-![Version](https://img.shields.io/badge/version-2.13.1-55d6c2.svg)
+![Version](https://img.shields.io/badge/version-2.18.0-55d6c2.svg)
 
 > **See the AI team. Ship the work.**<br>
 > Who's on it · How far · What shipped.
@@ -35,8 +35,10 @@ The default `/` entry is the **React 18 + TypeScript + Vite 6 + pnpm + Zustand**
 
 The traditional zero-build demo pages remain available, including the pixel office, Trace Lab, Mission Control, Workbench and Star Ring. They still serve as legacy entries, bookmarks, compatibility pages and local simulations. The main product, however, requires installing dependencies and building the React workspace as described below; "zero build" is no longer an accurate description of the default entry.
 
-## Recent updates (v1.93 → v2.13.1)
+## Recent updates (v1.93 → v2.18.0)
 
+- **Worktree board & cleanup v2 (v2.14–v2.18)**: the worktree board loads all worktrees (limit 200, showing "N / total worktrees" when truncated); the "Clean old worktrees" preview uses a read-only simulation to report "release X worktrees (about Y MB), delete Z branches; N more will be kept automatically", with a zero-state and no "Confirm cleanup" when nothing is actionable; stale prunable worktree registrations self-heal; cleanup follows the current workspace filter (preview prefixed "工作区「name」：", resetting when the filter changes); wording "进行中" → "未结束".
+- **Diff / messages / default base (v2.15–v2.17)**: the diff line-number gutter adapts to the widest line number per file and never wraps (4+ digit line numbers no longer stack vertically); "View changes" errors are localized (worktree_missing → 工作区已不存在，无法执行 Git 操作); new code runs default to the repository's current branch HEAD instead of a stale workspace snapshot (fixes setup failures); the command palette gains "清除最近使用命令".
 - **Keyboard-first**: press `g` then `m / w / b / t / f / e` to switch the six views, `g n` for the Needs You inbox, `g x` for Add external agent, and `?` for shortcut help (Navigation / Lists / Panels / Global / Input groups); Needs You and the worktree board support `j / k` (↑ / ↓), `Home / End` and `Enter`; the last view is remembered.
 - **Command palette (⌘/Ctrl+K)**: view, session, run and action groups; navigation commands show `g w`-style shortcut hints and a "current" marker; recently used commands pinned on top; Chinese status search ("已完成" / "失败" / "运行中"); searches all runs beyond the default 50-item cap.
 - **External agents v2**: one-click public tunnel (cloudflared quick tunnel auto-download, automatic localhost.run fallback on 429, provider badge) with public invite instructions; built-in A2A-compatible endpoints (`/.well-known/agent-card.json` + `POST /a2a?key=…` JSON-RPC `message/send` / `tasks/get`) with the card base URL following the https tunnel; external results land in Needs You.
