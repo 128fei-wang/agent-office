@@ -9,7 +9,7 @@
 - **文案「未结束」**：预览各分支里 `进行中 N 个` 改为 `未结束 N 个`（非终态 run 含待审批/待验收，本机 5 个全是 `waiting_approval`）。
 - **测试**：`tests/test_worktree_cleanup.py` 等 71 项通过（新增按工作区过滤 / plan 范围 / board 传参 / 路由透传）；`WorktreeBoard.test.tsx` worktrees 182 项通过（筛选带 workspaceId、无筛选不带、工作区名前缀、未结束文案）。
 - **开发作业**：T2180-1（`disp-e35458f9f904` → `3949f7f`，3 文件 +182 -2）、T2180-2（`disp-d6b416024b52` → `45351ee`，3 文件 +192 -15）并行，由 Claude Code Worker 完成，主线程复测后 accept。
-- **验证（2.18.0）**：待回填。
+- **验证（2.18.0）**：在提交 `dbcf674` 的干净 worktree 独立复验：`python3 -m unittest discover -s tests` **1236 项 OK（485.575s）**；`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1640 项 Vitest**、lint、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。发布走查：`docs/ACCEPTANCE.md` §2.18.0、`docs/GLOBAL_CHECK.md` §2.18.0。
 
 ## [2.17.0] - 2026-12-24
 
