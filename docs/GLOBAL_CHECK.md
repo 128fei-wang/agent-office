@@ -613,10 +613,10 @@ bash scripts/deep-check.sh
 
 ## 2.18.0（2026-12-25）
 
-最近一次本机结果（2026-12-25，2.18.0）：Python 全量待回填；前端待回填；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在干净 worktree 执行。
+最近一次本机结果（2026-12-25，2.18.0）：Python 全量 1236 项 OK；前端 131 文件 / 1643 项 Vitest + 20 套真实 bridge E2E 通过；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在提交 `776e505` 的干净 worktree 执行。
 - 新增（2.18.0，清理跟随工作区筛选 + 「未结束」文案 + 切换筛选重置）：`code_cleanup.cleanup_worktrees(..., workspace_id="")`；`worktree_board.cleanup_worktrees(body)` 读 `workspaceId`；`WorktreeBoard` 带当前筛选调用清理并显示 `工作区「名称」：` 前缀、`进行中` → `未结束`、切换工作区筛选时重置清理面板状态（T2180-3）；`formatReclaimableBytes` 移至 `worktreeUtils.ts`；`bridge.py` 未改动。
-- Python 全量（2026-12-25）：待回填。
-- 前端检查（2026-12-25）：待回填。
+- Python 全量（2026-12-25）：`python3 -m unittest discover -s tests` **1236 项 OK（481.201s）**。
+- 前端检查（2026-12-25）：`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1643 项 Vitest**、lint 0 error / 1 既有 warning、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
 - 三轮发布门禁：待回填。
 - 部署与真实入口走查：待回填。
 - 2.18.0 尚未完成：待回填。
