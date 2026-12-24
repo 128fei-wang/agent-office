@@ -167,6 +167,16 @@ describe('WorkerDispatchPanel', () => {
     expect(screen.queryByTestId('worker-dispatch-agents-loading')).not.toBeInTheDocument();
   });
 
+  it('Base 分支留空提示为仓库当前分支', async () => {
+    renderPanel();
+    await screen.findByTestId('worker-dispatch-agent-claude');
+
+    expect(screen.getByTestId('worker-dispatch-base-branch')).toHaveAttribute(
+      'placeholder',
+      '留空使用仓库当前分支，如 dev'
+    );
+  });
+
   it('默认选中 defaultAgentKind 对应的可选 Agent', async () => {
     renderPanel({ defaultAgentKind: 'codex' });
 

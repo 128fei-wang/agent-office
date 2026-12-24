@@ -593,7 +593,8 @@ export function WorkerDispatchPanel({
                   data-testid="worker-dispatch-base-branch"
                   type="text"
                   value={draft.baseBranch}
-                  placeholder="留空使用工作区默认分支，如 dev"
+                  placeholder="留空使用仓库当前分支，如 dev"
+                  title="留空时以仓库当前分支（HEAD）为基准创建 worktree"
                   disabled={submitting}
                   aria-invalid={fieldErrors.baseBranch ? 'true' : undefined}
                   aria-describedby={fieldErrors.baseBranch ? baseBranchErrorId : undefined}
