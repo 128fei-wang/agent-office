@@ -65,7 +65,7 @@
 - **看板总数**：`worktree_board.list_cards` 增加 `total`/`hasMore`（早退分支 `total 0 hasMore False`）；`App.tsx` `loadCards` 传 `limit: 200` 返回 `{cards, total}`；`WorktreeBoard` `loadCards` 类型 `WorktreeCardsResult`（数组合法），截断时摘要显示 `N / total 个工作树…（仅显示前 N 个）`。
 - **清理预演 plan**：`code_cleanup._simulate_run` 只读模拟 + dryRun summary `plan`（仅有模拟成功时出现）；执行路径 `retained` 且 reasons 仅 `worktree_missing` → `alreadyReleased` + 尝试删分支；`WorktreeBoard` 预览按 plan 文案/确认按钮/空态。
 - **工作台作业**：T2140-1（`disp-0eaff3b25628` → `3557f22`，2 文件 +653 -4）、T2140-2（`disp-58b93a169a20` → `0359a74`，2 文件 +32 -2）、T2140-3（`disp-9444dfdd7c1f` → `2db036e`，4 文件 +334 -21）由 Claude Code Worker 并行完成并经主线程复测 accept。
-- **独立复验（2026-12-24）**：待回填。
+- **独立复验（2026-12-24，提交 `ffadab5` 的干净 worktree）**：`python3 -m unittest discover -s tests` **1219 项 OK（482.278s）**；`pnpm --dir web test --run` **131 个测试文件 / 1623 项 Vitest 通过**；`pnpm --dir web typecheck` / `lint` / `format:check` / `build` 通过；`bash scripts/check-web.sh` 全绿（mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009）。
 - **发布门禁与部署**：待回填。
 - **尚未完成（如实列出）**：待回填。
 

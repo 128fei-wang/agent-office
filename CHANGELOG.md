@@ -9,7 +9,7 @@
 - **worktree_missing 不再卡死分支清理**：`release_run_worktree` 返回 `retained` 且 reasons 仅为 `["worktree_missing"]`（目录已不在）时计入 `alreadyReleased` 并照常尝试 `delete_run_branch`（其自带安全检查）——本机 `ao/cr-b4a57d0c77`（已合入 main）可被删除。
 - **测试**：`tests/test_worktree_cleanup.py` + `test_merged_branch_cleanup.py` 57 项、`tests/test_worktree_board.py` 35 项通过（新增 `SimulateRunTest` / `DryRunPlanTest` / 真实 store 集成 `RealStoreCleanupIntegrationTest`）；`WorktreeBoard.test.tsx` worktrees 173 项通过。
 - **开发作业**：T2140-1（`disp-0eaff3b25628` → `3557f22`，2 文件 +653 -4）、T2140-2（`disp-58b93a169a20` → `0359a74`，2 文件 +32 -2）、T2140-3（`disp-9444dfdd7c1f` → `2db036e`，4 文件 +334 -21）3 个任务并行，由 Claude Code Worker 完成，主线程复测后 accept。
-- **验证（2.14.0）**：待回填。
+- **验证（2.14.0）**：在提交 `ffadab5` 的干净 worktree 独立复验：`python3 -m unittest discover -s tests` **1219 项 OK（482.278s）**；`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1623 项 Vitest**、lint、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。发布走查：`docs/ACCEPTANCE.md` §2.14.0、`docs/GLOBAL_CHECK.md` §2.14.0。
 
 ## [2.13.2] - 2026-12-24
 

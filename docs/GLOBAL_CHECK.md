@@ -565,8 +565,8 @@ bash scripts/deep-check.sh
 
 最近一次本机结果（2026-12-24，2.14.0）：Python 全量待回填；前端待回填；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在干净 worktree 执行。
 - 新增（2.14.0，看板总数 + 清理预演 plan）：`worktree_board.list_cards` 响应 `total`/`hasMore`；`App.tsx` 看板 `limit: 200` 并把 `total` 传入 `WorktreeBoard`；`code_cleanup._simulate_run` 只读模拟 → dryRun `plan`；`worktree_missing` 只保留的 run 计入 `alreadyReleased` 并尝试 `delete_run_branch`；`WorktreeBoard` 预览按 `plan` 显示可释放/可删除/自动保留与空态；`bridge.py` 未改动。
-- Python 全量（2026-12-24）：待回填。
-- 前端检查（2026-12-24）：待回填。
+- Python 全量（2026-12-24）：`python3 -m unittest discover -s tests` **1219 项 OK（482.278s）**。
+- 前端检查（2026-12-24）：`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1623 项 Vitest**、lint、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
 - 三轮发布门禁：待回填。
 - 部署与真实入口走查：待回填。
 - 2.14.0 尚未完成：待回填。
