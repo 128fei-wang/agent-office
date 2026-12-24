@@ -65,7 +65,7 @@
 - **已合入本地分支可清理**：`delete_run_branch` 新增 `allow_merged_unpushed=False`；`merged is True` 且参数为 True 时从 `base["reasons"]` 移除 `unpushed_commits`；`code_cleanup.py` 传 `allow_merged_unpushed=True`。
 - **工作台作业**：T2131-1（`disp-e3de55792627`）由 Claude Code Worker 完成并经主线程复测 accept。
 - **独立复验（2026-12-24，提交 `459b052` 的干净 worktree）**：`python3 -m unittest discover -s tests` **1192 项 OK（669.708s）**；`pnpm --dir web test --run` **131 个测试文件 / 1615 项 Vitest 通过**；`pnpm --dir web typecheck` / `lint` / `format:check` / `build` 通过；`bash scripts/check-web.sh` 全绿（mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
-- **发布门禁与部署**：待回填。
+- **发布门禁与部署**：`RELEASE GATE: PASS (2.13.1)` **3/3 轮**一次通过（约 48 分钟；S1 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1192 项 OK 655.434s；S2 隔离 bridge 3/3 页面 2.2s；S5 安装副本 3/3 页面 2.0s；S6 三轮 1192 项 OK 646.331s / 640.312s / 657.632s + 45/45 浏览器自检页 52.0s / 51.9s / 51.9s；S7 无密钥；S8 health version=2.13.1 bootId=ba931eca；S9 通过）；`--no-ff` 合入 `dev`（`af773ae`），`scripts/sync-local.sh` 同步 2.13.1 到安装副本，重启 bridge（pid 97856）/ serve（pid 97859），`/health` `version=2.13.1 bootId=df47ee3aefe34967`、根页面 200；真实走查 `verify_2130.cjs`（`AO_CLEANUP_EXECUTE=1`，零控制台错误）：预览 172 扫描 / 167 可清理 / 5 进行中 → 确认执行 74.2s →「已释放 0 个工作树（原本已释放 129），保留 38 个；删除分支 80 个，保留分支 49 个；错误 0 个」→ 卡片 50 张刷新。**本机效果**：`ao/cr-*` 分支 156 → 83（删除 80；`branchCleanupState=deleted` 80；剩 83 = 16 个已合入但被安全保留 + 67 个未合入）。
 - **尚未完成（如实列出）**：只对「已合入本地 merge target」的分支放宽 unpushed 限制（未合入的 `ao/cr-*` 分支仍保留，需人工或后续归档）；`git branch -d` 仍要求当前 HEAD 含该分支（否则 `branch_delete_failed` 保留）；无前端改动。
 
 ## 2.13.0 验收证据（2026-12-24）

@@ -1,0 +1,31 @@
+{
+  "version": "2.13.1",
+  "sessionId": "ags-6aca9e97759b",
+  "source": "Agent Office workbench /agent-sessions/<id>/workers",
+  "note": "v2.13.1 批量清理可删除已合入的本地分支（delete_run_branch allow_merged_unpushed，默认 False；code_cleanup 传 True）。1 个后端任务，由 Claude Code Worker 完成并经主线程复测 accept（mergedToBase=true）。",
+  "workers": [
+    {
+      "title": "T2131-1 · 清理已合入本地分支（无需推送）",
+      "dispatchId": "disp-e3de55792627",
+      "runId": "run-07b445d9728a",
+      "taskId": "otask-5b1b1887fe12",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-2942ed1cef",
+      "baseBranch": "feature/v2.13.1-merged-branch-cleanup",
+      "diffStat": "4 files changed, +264 -9",
+      "changedFiles": [
+        "code_cleanup.py",
+        "code_workspace.py",
+        "tests/test_merged_branch_cleanup.py",
+        "tests/test_worktree_cleanup.py"
+      ],
+      "error": "",
+      "createdAt": "2026-12-24T08:06:20Z",
+      "endedAt": "2026-12-24T08:08:09Z",
+      "elapsedMs": 109000
+    }
+  ]
+}
