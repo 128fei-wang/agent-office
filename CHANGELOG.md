@@ -8,7 +8,7 @@
 - **预览空态**：`WorktreeBoard` 预览面板在 `eligible === 0` 时显示「没有需要清理的旧工作树或分支（进行中 N 个、保留期内 M 个会跳过）」且不渲染「确认清理」按钮（取消按钮在此状态文案为「关闭」）；`api/types.ts` `WorktreeCleanupResponse` 增加 `alreadyClean?: number`。
 - **测试**：`tests/test_worktree_cleanup.py` + `tests/test_merged_branch_cleanup.py` 36 项通过（含真实目录 / fake `_workspace_repo_for_run`+`_git` 分支探测 / 缓存只查一次）；worktrees 166 项通过。
 - **开发作业**：T2132-1（`disp-ac87fe0d2f69` → `284f149`，2 文件 +178 -0）、T2132-2（`disp-b6af07e07719` → `434df48`，3 文件 +85 -17）2 个任务并行，由 Claude Code Worker 完成，主线程复测后 accept；任务单 `docs/workbench/tasks/v2.13.2/`。
-- **验证（2.13.2）**：待回填。
+- **验证（2.13.2）**：在提交 `a431bc8` 的干净 worktree 独立复验：`python3 -m unittest discover -s tests` **1198 项 OK（481.507s）**；`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1616 项 Vitest**、lint、format:check、build、mock E2E + **20 套真实 bridge E2E**；首次运行真实 bridge 黄金流程等待 20s 响应超时并残留 5174 端口进程，清理后单独重跑通过）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
 
 ## [2.13.1] - 2026-12-24
 

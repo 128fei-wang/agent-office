@@ -65,9 +65,9 @@
 - **清理预演/执行准确计数**：`code_cleanup.py` `_has_local_work` + `branch_cache`；主循环在 `eligible += 1` 前跳过无本地对象 run 并计 `alreadyClean`；summary 新增 `alreadyClean`。
 - **预览空态**：`WorktreeBoard.tsx` `eligible === 0` 分支文案 + 隐藏 `worktree-cleanup-confirm` + 取消按钮文案「关闭」；`api/types.ts` `alreadyClean?: number`。
 - **工作台作业**：T2132-1（`disp-ac87fe0d2f69` → `284f149`，2 文件 +178 -0）、T2132-2（`disp-b6af07e07719` → `434df48`，3 文件 +85 -17）由 Claude Code Worker 并行完成并经主线程复测 accept。
-- **独立复验（2026-12-24）**：待回填。
+- **独立复验（2026-12-24，提交 `a431bc8` 的干净 worktree）**：`python3 -m unittest discover -s tests` **1198 项 OK（481.507s）**；`pnpm --dir web test --run` **131 个测试文件 / 1616 项 Vitest 通过**；`pnpm --dir web typecheck` / `lint` / `format:check` / `build` 通过；`bash scripts/check-web.sh` 全绿（mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。（首次并行/机器负载下真实 bridge 黄金流程 20s 等待超时并残留 5174 端口进程，清理后单独重跑通过。）
 - **发布门禁与部署**：待回填。
-- **尚未完成（如实列出）**：待回填。
+- **尚未完成（如实列出）**：`_has_local_work` 分支探测在真实 store 上按 repo 缓存 `for-each-ref`（仅首次每 repo 一次 git 调用）；fake store 回退 `branchCleanupState`；清理仍不估算释放字节；无其它改动。
 
 ## 2.13.1 验收证据（2026-12-24）
 

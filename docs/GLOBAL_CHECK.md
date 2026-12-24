@@ -553,10 +553,10 @@ bash scripts/deep-check.sh
 
 ## 2.13.2（2026-12-24）
 
-最近一次本机结果（2026-12-24，2.13.2）：Python 全量待回填；前端待回填；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在干净 worktree 执行。
+最近一次本机结果（2026-12-24，2.13.2）：Python 全量 1198 项 OK；前端 131 文件 / 1616 项 Vitest + 20 套真实 bridge E2E 通过；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在提交 `a431bc8` 的干净 worktree 执行。
 - 新增（2.13.2，清理预演准确计数 + 空态）：`code_cleanup` 只把仍有 worktree 目录或分支的终态 run 计入 `eligible`，其余计 `alreadyClean` 并跳过；`WorktreeBoard` 预览 `eligible === 0` 显示空态且无「确认清理」；`bridge.py` 未改动。
-- Python 全量（2026-12-24）：待回填。
-- 前端检查（2026-12-24）：待回填。
+- Python 全量（2026-12-24）：`python3 -m unittest discover -s tests` **1198 项 OK（481.507s）**。
+- 前端检查（2026-12-24）：`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1616 项 Vitest**、lint、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
 - 三轮发布门禁：待回填。
 - 部署与真实入口走查：待回填。
-- 2.13.2 尚未完成：待回填。
+- 2.13.2 尚未完成：`_has_local_work` 的 fake store 回退 `branchCleanupState`；不估算释放字节。
