@@ -1,0 +1,51 @@
+{
+  "version": "2.19.0",
+  "sessionId": "ags-6aca9e97759b",
+  "source": "Agent Office workbench /agent-sessions/<id>/workers",
+  "note": "v2.19.0 清理预览「未结束」按状态细分（keptActiveByStatus → 未结束 5 个：等待审批 5）+ 执行结果带工作区名前缀 + 前缀分隔符 ` · `。T2190-1/T2190-2 并行，由 Claude Code Worker 完成并经主线程复测 accept（mergedToBase=true）。",
+  "workers": [
+    {
+      "title": "T2190-1 · 清理 summary 增加 keptActiveByStatus（未结束按状态细分）",
+      "dispatchId": "disp-81af325ab5bb",
+      "runId": "run-8729b6510f8e",
+      "taskId": "otask-8493b8ca107a",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-babce026a4",
+      "baseBranch": "feature/v2.19.0-cleanup-status-breakdown",
+      "diffStat": "2 files changed, +57 -0",
+      "changedFiles": [
+        "code_cleanup.py",
+        "tests/test_worktree_cleanup.py"
+      ],
+      "error": "",
+      "createdAt": "2026-12-24T17:59:31Z",
+      "endedAt": "2026-12-24T17:59:55Z",
+      "elapsedMs": 24000
+    },
+    {
+      "title": "T2190-2 · 清理预览未结束细分 + 结果带工作区名 + 前缀分隔符",
+      "dispatchId": "disp-86bd62914b57",
+      "runId": "run-7c5a784828d9",
+      "taskId": "otask-0fa96f214466",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-90e261153d",
+      "baseBranch": "feature/v2.19.0-cleanup-status-breakdown",
+      "diffStat": "3 files changed, +154 -10",
+      "changedFiles": [
+        "web/src/api/types.ts",
+        "web/src/components/worktrees/WorktreeBoard.test.tsx",
+        "web/src/components/worktrees/WorktreeBoard.tsx"
+      ],
+      "error": "",
+      "createdAt": "2026-12-24T17:59:32Z",
+      "endedAt": "2026-12-24T18:00:41Z",
+      "elapsedMs": 69000
+    }
+  ]
+}

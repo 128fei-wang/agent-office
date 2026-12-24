@@ -627,6 +627,6 @@ bash scripts/deep-check.sh
 - 新增（2.19.0，未结束细分 + 结果工作区前缀）：`code_cleanup` summary `keptActiveByStatus`；`WorktreeBoard` `未结束 N 个：等待审批 5`、前缀 `工作区「X」 · `、结果带 `工作区「{name}」 · `；`bridge.py` 未改动。
 - Python 全量（2026-12-25）：`python3 -m unittest discover -s tests` **1239 项 OK（485.238s）**。
 - 前端检查（2026-12-25）：`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1647 项 Vitest**、lint 0 error / 1 既有 warning、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
-- 三轮发布门禁：待回填。
-- 部署与真实入口走查：待回填。
-- 2.19.0 尚未完成：待回填。
+- 三轮发布门禁（2026-12-25）：`RELEASE GATE: PASS (2.19.0)` **3/3 轮**一次通过（约 41 分钟；S1 行数预算 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1239 项 OK 472.409s；S2 隔离 bridge 3/3 页面 1.4s；S5 安装副本 3/3 页面 1.1s；S6 三轮 1239 项 OK 481.318s / 476.603s / 480.082s + 45/45 浏览器自检页 30.9s / 31.0s / 30.9s；S8 health version=2.19.0 bootId=460a2eed；S9 通过）。
+- 部署与真实入口走查（2026-12-25）：同步安装副本（Synced 2.19.0，`bf4cc6b` 合入 `dev`），重启 bridge（pid 78436）/ serve（pid 78439）；`/health` `ok=true version=2.19.0 bootId=67927696322c2a99`，根页面 200；全部工作区预览「未结束 5 个：等待审批 5」；`demo-clean` 前缀「工作区「demo-clean」 · 扫描…」；`agent-office` 筛选执行 2.3s →「工作区「agent-office」 · 已释放 1 个工作树（原本已释放 9）…删除分支 1 个，保留分支 9 个；错误 0 个」；零控制台错误。
+- 2.19.0 尚未完成：`keptActiveByStatus` 未知状态原样显示；工作区名解析找不到回退 id；其它同 v2.18.0。

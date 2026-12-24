@@ -66,8 +66,8 @@
 - **前缀/结果**：`prefix = 工作区「X」 · `；`cleanupResultWorkspaceName` → 结果以 `工作区「{name}」 · 已释放 …` 开头。
 - **工作台作业**：T2190-1（`disp-81af325ab5bb` → `5f97b7e`，2 文件 +57 -0）、T2190-2（`disp-86bd62914b57` → `55c8bb1`，3 文件 +154 -10）由 Claude Code Worker 并行完成并经主线程复测 accept。
 - **独立复验（2026-12-25，提交 `5394e52` 的干净 worktree）**：`python3 -m unittest discover -s tests` **1239 项 OK（485.238s）**；`pnpm --dir web test --run` **131 个测试文件 / 1647 项 Vitest 通过**；`pnpm --dir web typecheck` / `lint`（0 error / 1 既有 warning）/ `format:check` / `build` 通过；`bash scripts/check-web.sh` 全绿（mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009）。
-- **发布门禁与部署**：待回填。
-- **尚未完成（如实列出）**：待回填。
+- **发布门禁与部署**：`RELEASE GATE: PASS (2.19.0)` **3/3 轮**一次通过（约 41 分钟；S1 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1239 项 OK 472.409s；S2 隔离 bridge 3/3 页面 1.4s；S5 安装副本 3/3 页面 1.1s；S6 三轮 1239 项 OK 481.318s / 476.603s / 480.082s + 45/45 浏览器自检页 30.9s / 31.0s / 30.9s；S8 health version=2.19.0 bootId=460a2eed；S9 通过）；`--no-ff` 合入 `dev`（`bf4cc6b`），`scripts/sync-local.sh` 同步 2.19.0 到安装副本，重启 bridge（pid 78436）/ serve（pid 78439），`/health` `version=2.19.0 bootId=67927696322c2a99`、根页面 200；真实走查：全部工作区预览「…（未结束 5 个：等待审批 5、保留期内 0 个会跳过）」；`demo-clean` 预览「工作区「demo-clean」 · 扫描 6 个运行…（未结束 0 个…）」空态；`agent-office` 筛选执行 2.3s →「工作区「agent-office」 · 已释放 1 个工作树（原本已释放 9），保留 0 个；删除分支 1 个，保留分支 9 个；错误 0 个」；API `keptActiveByStatus {waiting_approval: 5}`（ws 筛选 4）；零控制台错误。
+- **尚未完成（如实列出）**：`keptActiveByStatus` 按原始状态 key（未映射的未知状态原样显示）；结果/预览的工作区名来自前端 `workspaces` 列表（找不到回退 id）；其它同 v2.18.0（未合入分支按设计保留、自动释放使体积提示少见）。
 
 ## 2.18.0 验收证据（2026-12-25）
 
