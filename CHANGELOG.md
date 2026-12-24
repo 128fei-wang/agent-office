@@ -8,7 +8,7 @@
 - **清理预演估算释放空间**：`code_cleanup._directory_size(path)`（`os.walk` 不跟随符号链接、只累计普通文件 `st_size`、异常吞掉）；dryRun 对 `worktree == "release"` 的 run 累加 → `plan.reclaimableBytes`；`WorktreeCleanupPlan.reclaimableBytes?: number`；`WorktreeBoard` 预览 actionable 文案显示「可释放 N 个工作树（约 1.5 MB）、删除 M 个分支」（`formatReclaimableBytes`：B/KB/MB/GB/TB，>=100 取整否则 1 位小数；0/缺失时不显示）。
 - **测试**：`tests/test_worktree_cleanup.py` 等 63 项通过（新增 `_directory_size` / reclaimableBytes 用例）；`review` + `worktrees` 284 项 Vitest 通过（DiffViewer 大行号 4.2ch / 多文件分别计算 / CSS 静态断言；`formatReclaimableBytes` 单测 + 预览字节文案用例）。
 - **开发作业**：T2150-1（`disp-98c692b37123` → `ac0b686`，3 文件 +162 -95）、T2150-2（`disp-67d3beeb625b` → `7892436`，2 文件 +92 -0）、T2150-3（`disp-43d36f9027e6` → `0aff4e8`，3 文件 +147 -2）3 个任务并行，由 Claude Code Worker 完成，主线程复测后 accept。
-- **验证（2.15.0）**：待回填。
+- **验证（2.15.0）**：在提交 `4cc0cc7` 的干净 worktree 独立复验：`python3 -m unittest discover -s tests` **1225 项 OK（479.183s）**；`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1631 项 Vitest**、lint、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。发布走查：`docs/ACCEPTANCE.md` §2.15.0、`docs/GLOBAL_CHECK.md` §2.15.0。
 
 ## [2.14.1] - 2026-12-24
 

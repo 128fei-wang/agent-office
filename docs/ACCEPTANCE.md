@@ -65,7 +65,7 @@
 - **Diff 行号槽**：`DiffViewer.tsx` 每文件 `--ao-diff-num-width`（`digits + 0.2ch`）+ `review.css` `.ao-diff-row__num` `width: var(...)` / `white-space: nowrap`。
 - **清理释放体积**：`code_cleanup._directory_size` + dryRun `plan.reclaimableBytes`；`WorktreeCleanupPlan.reclaimableBytes?`；`WorktreeBoard.formatReclaimableBytes` + 预览文案「可释放 N 个工作树（约 X）」。
 - **工作台作业**：T2150-1（`disp-98c692b37123` → `ac0b686`，3 文件 +162 -95）、T2150-2（`disp-67d3beeb625b` → `7892436`，2 文件 +92 -0）、T2150-3（`disp-43d36f9027e6` → `0aff4e8`，3 文件 +147 -2）由 Claude Code Worker 并行完成并经主线程复测 accept。
-- **独立复验（2026-12-24）**：待回填。
+- **独立复验（2026-12-24，提交 `4cc0cc7` 的干净 worktree）**：`python3 -m unittest discover -s tests` **1225 项 OK（479.183s）**；`pnpm --dir web test --run` **131 个测试文件 / 1631 项 Vitest 通过**；`pnpm --dir web typecheck` / `lint` / `format:check` / `build` 通过；`bash scripts/check-web.sh` 全绿（mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009）。
 - **发布门禁与部署**：待回填。
 - **尚未完成（如实列出）**：待回填。
 
