@@ -16,6 +16,7 @@ import type { BotEditorComponentProps, BotRecord } from './components/bots/botsU
 import { buildBotIntroMessage } from './components/bots/botsUtils';
 import type { CommandAction } from './components/commandpalette/CommandPalette';
 import { buildNavigationCommands } from './components/commandpalette/navigationCommands';
+import { clearRecentCommandIds } from './components/commandpalette/recentCommands';
 import { buildSessionCommands } from './components/commandpalette/sessionCommands';
 import { Composer } from './components/composer/Composer';
 import type {
@@ -1449,6 +1450,15 @@ export default function App() {
       group: '操作',
       run: () => {
         window.location.assign('/classic/');
+      }
+    },
+    {
+      id: 'clear-recent-commands',
+      label: '清除最近使用命令',
+      keywords: ['clear', 'recent', 'history', 'palette', '清除', '清空', '最近使用'],
+      group: '操作',
+      run: () => {
+        clearRecentCommandIds();
       }
     }
   ];

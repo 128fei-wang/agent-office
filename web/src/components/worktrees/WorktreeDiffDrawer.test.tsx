@@ -115,6 +115,33 @@ describe('WorktreeDiffDrawer', () => {
     expect(screen.queryByText(/加载改动失败/)).not.toBeInTheDocument();
   });
 
+  it('worktree_missing 错误显示中文提示并保留诊断信息，重试仍可用', async () => {
+    vi.mocked(api.getRunDiff)
+      .mockRejectedValueOnce(
+        Object.assign(new Error('worktree_missing (409)：worktree is missing'), {
+          code: 'worktree_missing',
+          status: 409
+        })
+      )
+      .mockResolvedValueOnce({ diff: SAMPLE_DIFF, diffStat: '1 file changed' });
+    render(<WorktreeDiffDrawer card={makeCard()} onClose={vi.fn()} />);
+
+    await waitFor(() =>
+      expect(screen.getByTestId('diff-viewer')).toHaveTextContent('加载改动失败：')
+    );
+    const viewer = screen.getByTestId('diff-viewer');
+    expect(viewer).toHaveTextContent('加载改动失败：工作区已不存在，无法执行 Git 操作');
+    expect(viewer).toHaveTextContent('worktree_missing');
+    expect(viewer).toHaveTextContent('worktree_missing (409)：worktree is missing');
+
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    await waitFor(() =>
+      expect(screen.getByTestId('diff-viewer')).toHaveTextContent('race-claude.txt')
+    );
+    expect(api.getRunDiff).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText(/加载改动失败/)).not.toBeInTheDocument();
+  });
+
   it('点击关闭按钮调用 onClose', async () => {
     vi.mocked(api.getRunDiff).mockResolvedValue({ diff: SAMPLE_DIFF, diffStat: '1 file changed' });
     const onClose = vi.fn();

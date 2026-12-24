@@ -600,3 +600,13 @@ bash scripts/deep-check.sh
 - 三轮发布门禁（2026-12-24）：`RELEASE GATE: PASS (2.16.0)` **3/3 轮**一次通过（约 35 分钟；S1 行数预算 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1228 项 OK 475.346s；S2 隔离 bridge 3/3 页面 1.3s；S5 安装副本 3/3 页面 1.2s；S6 三轮 1228 项 OK 478.549s / 474.919s / 480.680s + 45/45 浏览器自检页 30.9s / 30.7s / 30.5s；S8 health version=2.16.0 bootId=53410930；S9 通过）。
 - 部署与真实入口走查（2026-12-24）：同步安装副本（Synced 2.16.0，`4becaf4` 合入 `dev`），重启 bridge（pid 58429）/ serve（pid 58432）；`/health` `ok=true version=2.16.0 bootId=292411da162b5cc8`，根页面 200；`POST /code/runs` 探针 `cr-61a06e7b4e`：`baseCommit 4becaf46…` = dev HEAD、`setupStatus succeeded`、worktree 有 `web/`；派 Worker placeholder「留空使用仓库当前分支，如 dev」；清理探针预览「可释放 1 个工作树（约 172 MB）、删除 2 个分支」→ 执行 2.3s →「已释放 1 个工作树（原本已释放 10）…删除分支 2 个，保留分支 9 个」→ 空态；零控制台错误。
 - 2.16.0 尚未完成：`workspace.base` 旧快照字段保留（不再用于默认基准、未迁移）；派 Worker 不显示当前默认分支名；`agentCmd: true` 无改动 run 仍失败（既有规则）。
+
+## 2.17.0（2026-12-24）
+
+最近一次本机结果（2026-12-24，2.17.0）：Python 全量待回填；前端待回填；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在干净 worktree 执行。
+- 新增（2.17.0，查看改动失败提示 + 命令面板清除最近使用）：`WorktreeDiffDrawer` 用 `codeRunErrorMessage`（`worktree_missing` 中文提示）；`recentCommands.clearRecentCommandIds()` + 命令面板「清除最近使用命令」；`bridge.py` 未改动。
+- Python 全量（2026-12-24）：`python3 -m unittest discover -s tests` **1228 项 OK（482.045s）**。
+- 前端检查（2026-12-24）：`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1637 项 Vitest**、lint、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
+- 三轮发布门禁：待回填。
+- 部署与真实入口走查：待回填。
+- 2.17.0 尚未完成：待回填。

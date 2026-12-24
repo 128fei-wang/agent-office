@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { api } from '../../api/client';
 import type { WorkbenchWorktreeCard } from '../../api/types';
-import { errorMessage } from '../../utils/format';
 import { Modal } from '../modal/Modal';
+import { codeRunErrorMessage } from '../review/codeRunErrors';
 import { DiffViewer } from '../review/DiffViewer';
 import './worktrees.css';
 
@@ -49,7 +49,7 @@ export function WorktreeDiffDrawer({ card, onClose }: WorktreeDiffDrawerProps): 
       })
       .catch((err: unknown) => {
         if (seqRef.current !== seq) return;
-        const detail = errorMessage(err).trim();
+        const detail = codeRunErrorMessage(err).trim();
         setError(detail ? `加载改动失败：${detail}` : '加载改动失败，请重试');
       })
       .finally(() => {

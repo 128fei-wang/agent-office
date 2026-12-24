@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CommandPaletteItem } from './commandItems';
 import {
   applyRecentCommands,
+  clearRecentCommandIds,
   loadRecentCommandIds,
   MAX_RECENT_COMMANDS,
   RECENT_COMMANDS_GROUP,
@@ -252,6 +253,35 @@ describe('recentCommands', () => {
       });
 
       expect(() => saveRecentCommandIds(['a'])).not.toThrow();
+    });
+  });
+
+  describe('clearRecentCommandIds', () => {
+    it('移除 RECENT_COMMANDS_KEY，之后读取为空数组', () => {
+      saveRecentCommandIds(['a']);
+      expect(window.localStorage.getItem(RECENT_COMMANDS_KEY)).not.toBeNull();
+
+      clearRecentCommandIds();
+
+      expect(window.localStorage.getItem(RECENT_COMMANDS_KEY)).toBeNull();
+      expect(loadRecentCommandIds()).toEqual([]);
+    });
+
+    it('键不存在时调用不抛错', () => {
+      expect(window.localStorage.getItem(RECENT_COMMANDS_KEY)).toBeNull();
+
+      expect(() => clearRecentCommandIds()).not.toThrow();
+    });
+
+    it('removeItem 抛错时静默失败', () => {
+      ensureLocalStorage();
+      vi.stubGlobal('localStorage', {
+        removeItem: () => {
+          throw new Error('denied');
+        }
+      });
+
+      expect(() => clearRecentCommandIds()).not.toThrow();
     });
   });
 });
