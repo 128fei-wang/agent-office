@@ -2723,7 +2723,7 @@ class CodeWorkspaceStore:
 
         if project_mode == "folder":
             retain("folder_project", "folder projects run in place")
-        if not exists and not already_released:
+        if not exists and not already_released and registered:
             retain("worktree_missing", "worktree directory is missing")
         if exists and project_mode != "folder" and not registered:
             retain(
@@ -2833,6 +2833,19 @@ class CodeWorkspaceStore:
                     "path": inspection.get("path") or "",
                     "branch": inspection.get("branch") or "",
                 }
+            if (not inspection.get("exists") and
+                    inspection.get("registered") and
+                    (inspection.get("projectMode") or "git") != "folder"):
+                # The worktree directory is gone but Git still lists it as
+                # prunable; clear the stale registration before judging.
+                repo, repo_error = self._workspace_repo_for_run(run)
+                if repo and not repo_error:
+                    removed = self._git(
+                        repo, "worktree", "remove",
+                        str(inspection.get("path") or ""), timeout=60)
+                    if removed.returncode != 0:
+                        self._git(repo, "worktree", "prune")
+                    inspection = self._inspect_worktree_locked(run)
             extra = [
                 _text(item, 80) for item in (extra_retain_reasons or [])
                 if _text(item, 80)

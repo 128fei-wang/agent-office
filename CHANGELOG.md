@@ -1,5 +1,15 @@
 # Changelog
 
+## [2.14.1] - 2026-12-24
+
+### 陈旧 worktree 登记自愈（prunable）——预览与执行一致、已合入分支可删（v2.14.1）
+
+- **陈旧登记自愈**：`code_workspace.release_run_worktree` 在 `exists=False` 且 `registered=True`（目录已删但 Git 仍登记为 prunable，非 folder 项目）时先清理登记：`git worktree remove <path>`（失败回退 `git worktree prune`）后重新 inspect，再走既有 reasons 判断 → 走「已释放（already）」并允许 `delete_run_branch` 继续；`_inspect_worktree_locked` 的 `worktree_missing` 保留原因改为仅在 `registered` 为 True 时添加（目录已缺失且不在登记中不再永久保留）。
+- **效果**：v2.14.0 真机执行发现「预览可删 2 个分支 → 实际只删 1 个，`cr-b4a57d0c77` 被 `worktree_present` 保留」——v2.14.1 部署后该类 run 的陈旧登记被清掉，已合入分支正常删除；预览 `plan` 与执行一致。
+- **测试**：新增 `tests/test_stale_worktree_cleanup.py`（真实临时 git 仓库 + `CodeWorkspaceStore`，3 项：prunable 缺失 → 释放并删已合入分支 / 未注册缺失 → 标记已释放 / 未合入分支保留 `unmerged_commits` 且登记已清）；`python3 -m unittest tests.test_stale_worktree_cleanup tests.test_code_workspace tests.test_merged_branch_cleanup tests.test_worktree_cleanup tests.test_resource_cleanup_policy` 77 项 OK。
+- **开发作业**：T2141-1（`disp-d311a08e98f1` → `d3566be`，2 文件 +237 -1）由 Claude Code Worker 完成，主线程复测后 accept。
+- **验证（2.14.1）**：在提交 `581e055` 的干净 worktree 独立复验：`python3 -m unittest discover -s tests` **1222 项 OK（482.099s）**；`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1623 项 Vitest**、lint、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。发布走查：`docs/ACCEPTANCE.md` §2.14.1、`docs/GLOBAL_CHECK.md` §2.14.1。
+
 ## [2.14.0] - 2026-12-24
 
 ### 工作树看板显示全部工作树 + 清理预演如实显示可释放/可删除/自动保留（v2.14.0）
