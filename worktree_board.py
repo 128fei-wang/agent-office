@@ -700,9 +700,11 @@ class WorktreeBoard:
         body = body if isinstance(body, dict) else {}
         dry_run = bool(body.get("dryRun"))
         keep_days = self._cleanup_keep_days(body)
+        workspace_id = _text(body.get("workspaceId"), 120)
         try:
             return code_cleanup.cleanup_worktrees(
-                self.workspaces, dry_run=dry_run, keep_days=keep_days)
+                self.workspaces, dry_run=dry_run, keep_days=keep_days,
+                workspace_id=workspace_id)
         except WorktreeBoardError:
             raise
         except Exception:

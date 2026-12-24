@@ -12,6 +12,7 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -539,6 +540,112 @@ class CleanupWorktreesTest(unittest.TestCase):
         self.assertEqual(summary["retained"], 1)
         self.assertEqual(summary["retainReasons"], {"worktree_missing": 1})
         self.assertEqual(store.branch_calls, [])
+
+    def test_workspace_filter_limits_scan_eligible_and_release(self):
+        runs = []
+        for run_id, workspace_id, status in (
+                ("cr-a1", "ws-a", "done"),
+                ("cr-a2", "ws-a", "failed"),
+                ("cr-b1", "ws-b", "done"),
+                ("cr-b2", "ws-b", "cancelled")):
+            row = run_row(run_id, status)
+            row["workspaceId"] = workspace_id
+            runs.append(row)
+        store = FakeStore(runs)
+        summary = code_cleanup.cleanup_worktrees(
+            store, now=NOW, workspace_id="ws-a")
+
+        self.assertEqual(
+            list(summary)[:4],
+            ["ok", "dryRun", "keepDays", "workspaceId"])
+        self.assertEqual(summary["workspaceId"], "ws-a")
+        self.assertEqual(summary["scanned"], 2)
+        self.assertEqual(summary["eligible"], 2)
+        self.assertEqual(summary["byStatus"], {"done": 1, "failed": 1})
+        self.assertEqual(summary["released"], 2)
+        self.assertEqual(summary["branchesDeleted"], 2)
+        self.assertEqual(store.release_calls, ["cr-a1", "cr-a2"])
+        self.assertEqual(store.branch_calls, ["cr-a1", "cr-a2"])
+
+    def test_workspace_filter_strips_run_workspace_and_skips_missing(self):
+        runs = []
+        for run_id, workspace_id in (
+                ("cr-padded", " ws-a "),
+                ("cr-other", "ws-b"),
+                ("cr-missing", None)):
+            row = run_row(run_id, "done")
+            if workspace_id is not None:
+                row["workspaceId"] = workspace_id
+            runs.append(row)
+        store = FakeStore(runs)
+        summary = code_cleanup.cleanup_worktrees(
+            store, now=NOW, workspace_id="ws-a")
+
+        self.assertEqual(summary["workspaceId"], "ws-a")
+        self.assertEqual(summary["scanned"], 1)
+        self.assertEqual(summary["eligible"], 1)
+        self.assertEqual(store.release_calls, ["cr-padded"])
+        self.assertEqual(store.branch_calls, ["cr-padded"])
+
+    def test_dry_run_workspace_filter_limits_plan(self):
+        run_a = run_row("cr-a-release", "done")
+        run_a["workspaceId"] = "ws-a"
+        run_b = run_row("cr-b-retain", "done")
+        run_b["workspaceId"] = "ws-b"
+        store = FakeInspectStore(
+            [run_a, run_b],
+            inspections={
+                "cr-a-release": inspection(
+                    branch={"exists": True, "merged": True,
+                            "retainReasons": ["unpushed_commits"]}),
+                "cr-b-retain": inspection(
+                    reasons=["uncommitted_changes"],
+                    branch={"exists": True, "merged": False,
+                            "retainReasons": ["unmerged_commits"]}),
+            })
+        summary = code_cleanup.cleanup_worktrees(
+            store, dry_run=True, now=NOW, workspace_id="ws-a")
+
+        self.assertTrue(summary["dryRun"])
+        self.assertEqual(summary["workspaceId"], "ws-a")
+        self.assertEqual(summary["scanned"], 1)
+        self.assertEqual(summary["eligible"], 1)
+        self.assertEqual(summary["byStatus"], {"done": 1})
+        self.assertEqual([row["id"] for row in store.inspect_calls],
+                         ["cr-a-release"])
+        self.assertEqual(summary["plan"], {
+            "inspected": 1,
+            "unknown": 0,
+            "releaseWorktrees": 1,
+            "alreadyReleasedWorktrees": 0,
+            "retainWorktrees": 0,
+            "retainWorktreeReasons": {},
+            "deleteBranches": 1,
+            "retainBranches": 0,
+            "retainBranchReasons": {},
+            "absentBranches": 0,
+            "reclaimableBytes": 0,
+        })
+        self.assertEqual(store.mutating_calls, [])
+
+    def test_default_workspace_id_covers_all_and_reports_empty(self):
+        runs = []
+        for run_id, workspace_id in (
+                ("cr-a", "ws-a"),
+                ("cr-b", "ws-b"),
+                ("cr-none", None)):
+            row = run_row(run_id, "done")
+            if workspace_id is not None:
+                row["workspaceId"] = workspace_id
+            runs.append(row)
+        store = FakeStore(runs)
+        summary = code_cleanup.cleanup_worktrees(store, now=NOW)
+
+        self.assertEqual(summary["workspaceId"], "")
+        self.assertEqual(summary["scanned"], 3)
+        self.assertEqual(summary["eligible"], 3)
+        self.assertEqual(store.release_calls, ["cr-a", "cr-b", "cr-none"])
+        self.assertEqual(store.branch_calls, ["cr-a", "cr-b", "cr-none"])
 
 
 class SimulateRunTest(unittest.TestCase):
@@ -1103,6 +1210,49 @@ class WorktreeBoardCleanupTest(unittest.TestCase):
         self.assertEqual(ctx.exception.code, "cleanup_failed")
         self.assertEqual(ctx.exception.status, 500)
 
+    def test_workspace_id_passed_to_cleanup(self):
+        store = FakeBoardWorkspaces([])
+        board = WorktreeBoard("/tmp", workspaces=store)
+        sentinel = {"ok": True, "workspaceId": "ws-a"}
+        with mock.patch.object(
+                code_cleanup, "cleanup_worktrees",
+                return_value=sentinel) as cleanup:
+            result = board.cleanup_worktrees(
+                {"dryRun": True, "workspaceId": " ws-a "})
+        self.assertIs(result, sentinel)
+        cleanup.assert_called_once_with(
+            store, dry_run=True, keep_days=0, workspace_id="ws-a")
+
+    def test_workspace_id_defaults_to_empty_when_absent(self):
+        store = FakeBoardWorkspaces([run_row("cr-1", "done")])
+        board = WorktreeBoard("/tmp", workspaces=store)
+        summary = board.cleanup_worktrees({"dryRun": True})
+        self.assertEqual(summary["workspaceId"], "")
+        self.assertEqual(summary["scanned"], 1)
+
+    def test_workspace_id_limits_board_cleanup_to_workspace(self):
+        runs = []
+        for run_id, workspace_id in (
+                ("cr-a1", "ws-a"), ("cr-a2", "ws-a"), ("cr-b1", "ws-b")):
+            row = run_row(run_id, "done")
+            row["workspaceId"] = workspace_id
+            runs.append(row)
+        store = FakeBoardWorkspaces(runs)
+        board = WorktreeBoard("/tmp", workspaces=store)
+        summary = board.cleanup_worktrees({"workspaceId": "ws-a"})
+
+        self.assertEqual(summary["workspaceId"], "ws-a")
+        self.assertEqual(summary["scanned"], 2)
+        self.assertEqual(summary["eligible"], 2)
+        self.assertEqual(summary["released"], 2)
+        self.assertEqual(store.calls, [
+            ("list_runs", ""),
+            ("release_run_worktree", "cr-a1", "cleanup"),
+            ("delete_run_branch", "cr-a1", True),
+            ("release_run_worktree", "cr-a2", "cleanup"),
+            ("delete_run_branch", "cr-a2", True),
+        ])
+
 
 class FakeBoard:
     def __init__(self, summary=None, error=None):
@@ -1152,6 +1302,26 @@ class CleanupRouteTest(unittest.TestCase):
         self.assertTrue(payload["dryRun"])
         self.assertEqual(payload["eligible"], 1)
         self.assertEqual(board.bodies, [{"dryRun": True}])
+
+    def test_post_cleanup_passes_workspace_id_to_board(self):
+        summary = {
+            "dryRun": True, "keepDays": 0, "workspaceId": "ws-a",
+            "scanned": 1, "eligible": 1, "keptActive": 0, "keptRecent": 0,
+            "byStatus": {"done": 1}, "released": 0, "alreadyReleased": 0,
+            "retained": 0, "retainReasons": {}, "branchesDeleted": 0,
+            "branchesRetained": 0, "branchesAbsent": 0,
+            "branchRetainReasons": {}, "errors": 0, "errorSamples": [],
+        }
+        board = FakeBoard(summary=summary)
+        runtime = make_runtime(board)
+        payload, status = runtime._dispatch_workbench(
+            "POST", ["extensions", "workbench", "cleanup"], {},
+            {"dryRun": True, "workspaceId": "ws-a"})
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["workspaceId"], "ws-a")
+        self.assertEqual(board.bodies,
+                         [{"dryRun": True, "workspaceId": "ws-a"}])
 
     def test_get_cleanup_is_405(self):
         runtime = make_runtime(FakeBoard(summary={}))

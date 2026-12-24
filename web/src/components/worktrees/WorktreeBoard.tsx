@@ -18,6 +18,7 @@ import {
   WORKTREE_STATUS_FILTERS,
   countWorktreeStatuses,
   filterWorktreeCards,
+  formatReclaimableBytes,
   groupCardsByWorkspace,
   loadWorktreeFilterState,
   saveWorktreeFilterState,
@@ -56,24 +57,14 @@ function isDocumentHidden(): boolean {
   return Boolean(document.hidden) || document.visibilityState === 'hidden';
 }
 
-export function formatReclaimableBytes(bytes: number | undefined): string {
-  if (bytes === undefined || !Number.isFinite(bytes) || bytes <= 0) return '';
-  if (bytes < 1024) return `${Math.round(bytes)} B`;
-  const units = ['KB', 'MB', 'GB', 'TB'];
-  let value = bytes / 1024;
-  let unitIndex = 0;
-  while (value >= 1024 && unitIndex < units.length - 1) {
-    value /= 1024;
-    unitIndex += 1;
-  }
-  const text = value >= 100 ? `${Math.round(value)}` : value.toFixed(1);
-  return `${text} ${units[unitIndex]}`;
-}
-
-function cleanupConfirmMessage(preview: WorktreeCleanupResponse): {
+function cleanupConfirmMessage(
+  preview: WorktreeCleanupResponse,
+  workspaceName = ''
+): {
   text: string;
   actionable: boolean;
 } {
+  const prefix = workspaceName ? `工作区「${workspaceName}」：` : '';
   const plan = preview.plan;
   if (plan) {
     const release = plan.releaseWorktrees ?? 0;
@@ -86,25 +77,25 @@ function cleanupConfirmMessage(preview: WorktreeCleanupResponse): {
       let text = `扫描 ${preview.scanned} 个运行：可释放 ${release} 个工作树${size ? `（约 ${size}）` : ''}、删除 ${del} 个分支`;
       if (unknown > 0) text += `、${unknown} 个待检查`;
       if (retain > 0) text += `；另有 ${retain} 个含未提交/未合入改动会自动保留`;
-      text += `（进行中 ${preview.keptActive} 个、保留期内 ${preview.keptRecent} 个会跳过）。`;
-      return { text, actionable: true };
+      text += `（未结束 ${preview.keptActive} 个、保留期内 ${preview.keptRecent} 个会跳过）。`;
+      return { text: `${prefix}${text}`, actionable: true };
     }
     let text = `扫描 ${preview.scanned} 个运行：没有可释放的工作树或可删除的分支`;
     if (retain > 0) {
-      text += `（${retain} 个含未提交/未合入改动会自动保留；进行中 ${preview.keptActive} 个、保留期内 ${preview.keptRecent} 个会跳过）。`;
+      text += `（${retain} 个含未提交/未合入改动会自动保留；未结束 ${preview.keptActive} 个、保留期内 ${preview.keptRecent} 个会跳过）。`;
     } else {
-      text += `（进行中 ${preview.keptActive} 个、保留期内 ${preview.keptRecent} 个会跳过）。`;
+      text += `（未结束 ${preview.keptActive} 个、保留期内 ${preview.keptRecent} 个会跳过）。`;
     }
-    return { text, actionable: false };
+    return { text: `${prefix}${text}`, actionable: false };
   }
   if (preview.eligible > 0) {
     return {
-      text: `扫描 ${preview.scanned} 个运行：可清理 ${preview.eligible} 个已结束运行的工作树与分支（进行中 ${preview.keptActive} 个、保留期内 ${preview.keptRecent} 个会跳过）。含未提交改动或未合入提交的会被自动保留。`,
+      text: `${prefix}扫描 ${preview.scanned} 个运行：可清理 ${preview.eligible} 个已结束运行的工作树与分支（未结束 ${preview.keptActive} 个、保留期内 ${preview.keptRecent} 个会跳过）。含未提交改动或未合入提交的会被自动保留。`,
       actionable: true
     };
   }
   return {
-    text: `扫描 ${preview.scanned} 个运行：没有需要清理的旧工作树或分支（进行中 ${preview.keptActive} 个、保留期内 ${preview.keptRecent} 个会跳过）。`,
+    text: `${prefix}扫描 ${preview.scanned} 个运行：没有需要清理的旧工作树或分支（未结束 ${preview.keptActive} 个、保留期内 ${preview.keptRecent} 个会跳过）。`,
     actionable: false
   };
 }
@@ -290,6 +281,11 @@ export function WorktreeBoard({
     (event: ChangeEvent<HTMLSelectElement>) => {
       const next = event.target.value;
       filterRef.current = next;
+      cleanupSeqRef.current += 1;
+      setCleanupPhase('idle');
+      setCleanupPreview(null);
+      setCleanupResult(null);
+      setCleanupError('');
       setWorkspaceFilter(next);
       setCards([]);
       setTotal(null);
@@ -318,7 +314,8 @@ export function WorktreeBoard({
     setCleanupResult(null);
     setCleanupError('');
     try {
-      const preview = await cleanup({ dryRun: true });
+      const ws = filterRef.current;
+      const preview = await cleanup(ws ? { dryRun: true, workspaceId: ws } : { dryRun: true });
       if (!mountedRef.current || seq !== cleanupSeqRef.current) return;
       setCleanupPreview(preview);
       setCleanupPhase('confirm');
@@ -343,7 +340,8 @@ export function WorktreeBoard({
     setCleanupPhase('running');
     setCleanupError('');
     try {
-      const result = await cleanup({ dryRun: false });
+      const ws = filterRef.current;
+      const result = await cleanup(ws ? { dryRun: false, workspaceId: ws } : { dryRun: false });
       if (!mountedRef.current || seq !== cleanupSeqRef.current) return;
       setCleanupResult(result);
       setCleanupPreview(null);
@@ -457,8 +455,13 @@ export function WorktreeBoard({
     total !== null && total > cards.length
       ? `${cards.length} / ${total} 个工作树${reviewCount > 0 ? ` · ${reviewCount} 个待验收` : ''}（仅显示前 ${cards.length} 个）`
       : `${cards.length} 个工作树${reviewCount > 0 ? ` · ${reviewCount} 个待验收` : ''}`;
+  const cleanupWorkspaceName = workspaceFilter
+    ? workspaces.find((w) => w.id === workspaceFilter)?.name || workspaceFilter
+    : '';
   const cleanupConfirm =
-    cleanupPhase === 'confirm' && cleanupPreview ? cleanupConfirmMessage(cleanupPreview) : null;
+    cleanupPhase === 'confirm' && cleanupPreview
+      ? cleanupConfirmMessage(cleanupPreview, cleanupWorkspaceName)
+      : null;
   const showInitialLoading = !loaded && !error;
   const showEmpty = !showInitialLoading && !error && cards.length === 0;
   const cleanupBusy = cleanupPhase === 'previewing' || cleanupPhase === 'running';

@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.18.0] - 2026-12-25
+
+### 清理旧工作树跟随工作区筛选 + 预览「进行中」→「未结束」（v2.18.0）
+
+- **按工作区清理**：`code_cleanup.cleanup_worktrees(..., workspace_id="")` 新增可选参数——只统计 `run["workspaceId"] == workspace_id` 的 run（`scanned`/`eligible`/`plan`/各执行计数都只算该工作区），summary 回显 `workspaceId`；`WorktreeBoard.cleanup_worktrees(body)` 读取 `workspaceId`（`_text(..., 120)`）并传入。`POST /extensions/workbench/cleanup` body 新增可选 `workspaceId`。
+- **前端跟随筛选**：`WorktreeCleanupRequest.workspaceId?` / `WorktreeCleanupResponse.workspaceId?`；`WorktreeBoard` 在选了工作区时清理请求带 `workspaceId`（全部工作区时不带该键、请求体与之前一致）；预览/空态文案最前面显示 `工作区「名称」：`（无筛选不显示）。
+- **文案「未结束」**：预览各分支里 `进行中 N 个` 改为 `未结束 N 个`（非终态 run 含待审批/待验收，本机 5 个全是 `waiting_approval`）。
+- **切换筛选重置清理状态 + lint 清理**：`WorktreeBoard.handleFilterChange` 切换工作区时重置清理阶段/预览/结果/错误（修复「预览打开时切到另一工作区 → 面板仍是旧工作区数字、点确认却按新工作区清理」）；`formatReclaimableBytes` 移至 `worktreeUtils.ts` 导出（消除 `react-refresh/only-export-components` warning，lint 回到 1 个既有 warning / 0 error）。
+- **测试**：`tests/test_worktree_cleanup.py` 等 71 项通过（新增按工作区过滤 / plan 范围 / board 传参 / 路由透传）；`WorktreeBoard.test.tsx` worktrees 185 项通过（筛选带 workspaceId、无筛选不带、工作区名前缀、未结束文案、切换筛选重置预览/结果）。
+- **开发作业**：T2180-1（`disp-e35458f9f904` → `3949f7f`，3 文件 +182 -2）、T2180-2（`disp-d6b416024b52` → `45351ee`，3 文件 +192 -15）、T2180-3（`disp-bcdf0535a838` → `7166637`，3 文件 +152 -16，自查回归修复 + lint）由 Claude Code Worker 完成，主线程复测后 accept。
+- **验证（2.18.0）**：在提交 `776e505` 的干净 worktree 独立复验：`python3 -m unittest discover -s tests` **1236 项 OK（481.201s）**；`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1643 项 Vitest**、lint 0 error / 1 既有 warning、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。发布走查：`docs/ACCEPTANCE.md` §2.18.0、`docs/GLOBAL_CHECK.md` §2.18.0。
+
 ## [2.17.0] - 2026-12-24
 
 ### 「查看改动」失败提示中文化 + 命令面板「清除最近使用命令」（v2.17.0）
