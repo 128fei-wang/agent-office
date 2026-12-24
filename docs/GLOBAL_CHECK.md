@@ -543,10 +543,10 @@ bash scripts/deep-check.sh
 
 ## 2.13.1（2026-12-24）
 
-最近一次本机结果（2026-12-24，2.13.1）：Python 全量待回填；前端待回填；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在干净 worktree 执行。
+最近一次本机结果（2026-12-24，2.13.1）：Python 全量 1192 项 OK；前端 131 文件 / 1615 项 Vitest + 20 套真实 bridge E2E 通过；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在提交 `459b052` 的干净 worktree 执行。
 - 新增（2.13.1，清理已合入本地分支）：`delete_run_branch(..., allow_merged_unpushed=False)` + `code_cleanup` 传 True；已合入 merge target 的本分支可删除（非强制 `git branch -d`），未合入/被占用保留；无前端改动。
-- Python 全量（2026-12-24）：待回填。
-- 前端检查（2026-12-24）：待回填。
+- Python 全量（2026-12-24）：`python3 -m unittest discover -s tests` **1192 项 OK（669.708s）**。
+- 前端检查（2026-12-24）：`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1615 项 Vitest**、lint、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
 - 三轮发布门禁：待回填。
 - 部署与真实入口走查：待回填。
-- 2.13.1 尚未完成：待回填。
+- 2.13.1 尚未完成：只放宽已合入本地基线的 unpushed 限制；未合入分支仍保留。

@@ -8,7 +8,7 @@
 - **批量清理解锁**：`code_cleanup.py` 调用 `store.delete_run_branch(run_id, released_by=released_by, allow_merged_unpushed=True)`——v2.13.0 首次真机清理时 128 个 `ao/cr-*` 分支因从未 push 全部被保留（删除 0），本版后已合入本地 `dev` 的分支会被删除，未合入/被占用的继续保留。
 - **测试**：新增 `tests/test_merged_branch_cleanup.py`（真实临时 git 仓库 + CodeWorkspaceStore：默认保留、`allow_merged_unpushed=True` 已合入删除、未合入保留 `unmerged_commits`、被 worktree 占用保留）；`tests/test_worktree_cleanup.py` FakeStore 签名更新 + 断言清理传入 `allow_merged_unpushed=True`。
 - **开发作业**：T2131-1（`disp-e3de55792627`，后端）由 Claude Code Worker 完成，主线程复测后 accept；任务单 `docs/workbench/tasks/v2.13.1/`。
-- **验证（2.13.1）**：待回填。
+- **验证（2.13.1）**：在提交 `459b052` 的干净 worktree 独立复验：`python3 -m unittest discover -s tests` **1192 项 OK（669.708s）**；`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1615 项 Vitest**、lint、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
 
 ## [2.13.0] - 2026-12-24
 

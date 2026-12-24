@@ -64,9 +64,9 @@
 
 - **已合入本地分支可清理**：`delete_run_branch` 新增 `allow_merged_unpushed=False`；`merged is True` 且参数为 True 时从 `base["reasons"]` 移除 `unpushed_commits`；`code_cleanup.py` 传 `allow_merged_unpushed=True`。
 - **工作台作业**：T2131-1（`disp-e3de55792627`）由 Claude Code Worker 完成并经主线程复测 accept。
-- **独立复验（2026-12-24）**：待回填。
+- **独立复验（2026-12-24，提交 `459b052` 的干净 worktree）**：`python3 -m unittest discover -s tests` **1192 项 OK（669.708s）**；`pnpm --dir web test --run` **131 个测试文件 / 1615 项 Vitest 通过**；`pnpm --dir web typecheck` / `lint` / `format:check` / `build` 通过；`bash scripts/check-web.sh` 全绿（mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
 - **发布门禁与部署**：待回填。
-- **尚未完成（如实列出）**：待回填。
+- **尚未完成（如实列出）**：只对「已合入本地 merge target」的分支放宽 unpushed 限制（未合入的 `ao/cr-*` 分支仍保留，需人工或后续归档）；`git branch -d` 仍要求当前 HEAD 含该分支（否则 `branch_delete_failed` 保留）；无前端改动。
 
 ## 2.13.0 验收证据（2026-12-24）
 
