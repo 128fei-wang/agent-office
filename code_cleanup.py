@@ -19,6 +19,7 @@ sweep.
 """
 from __future__ import annotations
 
+import os
 import re
 import time
 from datetime import datetime, timezone
@@ -91,6 +92,42 @@ def _first_reason(payload: Dict[str, Any], default: str) -> str:
     return default
 
 
+def _has_local_work(store, run, branch_cache=None) -> bool:
+    """True if the run still has a worktree directory on disk or its branch exists."""
+    if not isinstance(run, dict):
+        return False
+    wt = str(run.get("worktree") or "")
+    if wt and os.path.isdir(wt):
+        return True
+    branch = str(run.get("branch") or "").strip()
+    if not branch:
+        return False
+    repo_fn = getattr(store, "_workspace_repo_for_run", None)
+    git_fn = getattr(store, "_git", None)
+    if callable(repo_fn) and callable(git_fn):
+        try:
+            repo, err = repo_fn(run)
+            if repo and not err:
+                cache = branch_cache if branch_cache is not None else {}
+                key = str(repo)
+                if key not in cache:
+                    result = git_fn(
+                        repo, "for-each-ref", "--format=%(refname:short)",
+                        "refs/heads/")
+                    if getattr(result, "returncode", 1) != 0:
+                        return run.get("branchCleanupState") not in (
+                            "deleted", "absent")
+                    stdout = str(getattr(result, "stdout", "") or "")
+                    cache[key] = {
+                        line.strip() for line in stdout.splitlines()
+                        if line.strip()
+                    }
+                return branch in cache[key]
+        except Exception:
+            pass
+    return run.get("branchCleanupState") not in ("deleted", "absent")
+
+
 def cleanup_worktrees(store, *, dry_run=False, keep_days=0, now=None,
                       released_by="cleanup"):
     """Sweep terminal code runs: release worktree (safety-checked) then
@@ -122,6 +159,8 @@ def cleanup_worktrees(store, *, dry_run=False, keep_days=0, now=None,
     eligible = 0
     kept_active = 0
     kept_recent = 0
+    already_clean = 0
+    branch_cache: Dict[str, set] = {}
     by_status: Dict[str, int] = {}
     released = 0
     already_released = 0
@@ -155,6 +194,9 @@ def cleanup_worktrees(store, *, dry_run=False, keep_days=0, now=None,
             if stamp is not None and stamp >= cutoff:
                 kept_recent += 1
                 continue
+        if not _has_local_work(store, run, branch_cache):
+            already_clean += 1
+            continue
         eligible += 1
         _bump(by_status, status)
         if dry_run:
@@ -217,6 +259,7 @@ def cleanup_worktrees(store, *, dry_run=False, keep_days=0, now=None,
         "eligible": eligible,
         "keptActive": kept_active,
         "keptRecent": kept_recent,
+        "alreadyClean": already_clean,
         "byStatus": by_status,
         "released": released,
         "alreadyReleased": already_released,

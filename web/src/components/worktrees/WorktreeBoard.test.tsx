@@ -1078,6 +1078,64 @@ describe('WorktreeBoard 旧工作树清理（T2130-2）', () => {
     expect(cleanupWorktrees).not.toHaveBeenCalledWith({ dryRun: false });
   });
 
+  it('预览 eligible:0 时显示空态文案、不显示确认清理，关闭按钮回到初始且不执行', async () => {
+    const loadCards = vi.fn().mockResolvedValue([]);
+    const preview = makeCleanupResponse({
+      ok: true,
+      dryRun: true,
+      keepDays: 0,
+      scanned: 172,
+      eligible: 0,
+      keptActive: 5,
+      keptRecent: 0,
+      alreadyClean: 167,
+      released: 0,
+      alreadyReleased: 0,
+      retained: 0,
+      branchesDeleted: 0,
+      branchesRetained: 0,
+      branchesAbsent: 0,
+      errors: 0
+    });
+    const cleanupWorktrees = vi.fn().mockResolvedValue(preview);
+    render(
+      <WorktreeBoard
+        open
+        onClose={vi.fn()}
+        loadCards={loadCards}
+        cleanupWorktrees={cleanupWorktrees}
+        pollMs={60000}
+      />
+    );
+    await act(async () => {
+      await flushPromises();
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('worktree-cleanup-open'));
+      await flushPromises();
+    });
+    expect(cleanupWorktrees).toHaveBeenCalledTimes(1);
+    expect(cleanupWorktrees).toHaveBeenCalledWith({ dryRun: true });
+
+    const panel = screen.getByTestId('worktree-cleanup-panel');
+    expect(panel).toHaveTextContent('没有需要清理的旧工作树或分支');
+    expect(panel).toHaveTextContent('扫描 172 个运行');
+    expect(panel).toHaveTextContent('进行中 5 个');
+    expect(panel).toHaveTextContent('保留期内 0 个会跳过');
+    expect(panel).not.toHaveTextContent('可清理 167 个已结束运行的工作树与分支');
+    expect(screen.queryAllByTestId('worktree-cleanup-confirm')).toHaveLength(0);
+    expect(screen.queryByTestId('worktree-cleanup-confirm')).not.toBeInTheDocument();
+
+    const cancel = screen.getByTestId('worktree-cleanup-cancel');
+    expect(cancel).toBeVisible();
+    expect(cancel).toHaveTextContent('关闭');
+    fireEvent.click(cancel);
+    expect(screen.queryByTestId('worktree-cleanup-panel')).not.toBeInTheDocument();
+    expect(cleanupWorktrees).toHaveBeenCalledTimes(1);
+    expect(cleanupWorktrees).not.toHaveBeenCalledWith({ dryRun: false });
+  });
+
   it('预览进行中禁用清理按钮并显示忙碌状态，完成后恢复', async () => {
     const loadCards = vi.fn().mockResolvedValue([]);
     const pending = deferred<WorktreeCleanupResponse>();

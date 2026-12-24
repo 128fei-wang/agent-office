@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import sys
+import tempfile
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -403,6 +405,139 @@ class CleanupWorktreesTest(unittest.TestCase):
         self.assertEqual(summary["branchesRetained"], 1)
         self.assertEqual(summary["branchRetainReasons"],
                          {"unmerged_commits": 1})
+
+
+class RealShapeFakeStore(FakeStore):
+    """FakeStore exposing the real CodeWorkspaceStore's read-only branch probe."""
+
+    def __init__(self, runs=None, refs_stdout="", repo="/tmp/ao-fake-repo",
+                 **kwargs):
+        super().__init__(runs, **kwargs)
+        self.repo = Path(repo)
+        self.refs_stdout = refs_stdout
+        self.git_calls = []
+        self.repo_calls = []
+
+    def _workspace_repo_for_run(self, run):
+        self.repo_calls.append(run.get("id"))
+        return self.repo, ""
+
+    def _git(self, cwd, *args, timeout=30):
+        self.git_calls.append((str(cwd),) + tuple(args))
+        return SimpleNamespace(returncode=0, stdout=self.refs_stdout)
+
+
+class CleanupLocalWorkTest(unittest.TestCase):
+    def test_existing_worktree_directory_remains_eligible(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = run_row("cr-dir", "done")
+            run["worktree"] = tmp
+            run["branchCleanupState"] = "deleted"
+            store = FakeStore([run])
+            summary = code_cleanup.cleanup_worktrees(store, now=NOW)
+
+        self.assertEqual(summary["eligible"], 1)
+        self.assertEqual(summary["alreadyClean"], 0)
+        self.assertEqual(summary["released"], 1)
+        self.assertEqual(summary["branchesDeleted"], 1)
+        self.assertEqual(store.release_calls, ["cr-dir"])
+        self.assertEqual(store.branch_calls, ["cr-dir"])
+
+    def test_deleted_branch_without_worktree_is_already_clean(self):
+        run = run_row("cr-gone", "done")
+        run["branchCleanupState"] = "deleted"
+        store = FakeStore([run])
+        summary = code_cleanup.cleanup_worktrees(store, now=NOW)
+
+        self.assertEqual(summary["eligible"], 0)
+        self.assertEqual(summary["alreadyClean"], 1)
+        self.assertEqual(summary["byStatus"], {})
+        self.assertEqual(summary["released"], 0)
+        self.assertEqual(summary["branchesDeleted"], 0)
+        self.assertEqual(store.release_calls, [])
+        self.assertEqual(store.branch_calls, [])
+        self.assertEqual(summary["errors"], 0)
+
+    def test_no_directory_and_no_branch_is_already_clean(self):
+        run = run_row("cr-nobranch", "done")
+        run["branch"] = ""
+        store = FakeStore([run])
+        summary = code_cleanup.cleanup_worktrees(store, now=NOW)
+        self.assertEqual(summary["eligible"], 0)
+        self.assertEqual(summary["alreadyClean"], 1)
+        self.assertEqual(store.release_calls, [])
+
+        missing_branch = run_row("cr-missing-key", "failed")
+        missing_branch.pop("branch")
+        store2 = FakeStore([missing_branch])
+        summary2 = code_cleanup.cleanup_worktrees(store2, now=NOW)
+        self.assertEqual(summary2["eligible"], 0)
+        self.assertEqual(summary2["alreadyClean"], 1)
+        self.assertEqual(store2.release_calls, [])
+
+    def test_dry_run_eligible_only_counts_runs_with_local_work(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            has_dir = run_row("cr-dir", "done")
+            has_dir["worktree"] = tmp
+            has_dir["branchCleanupState"] = "deleted"
+            branch_gone = run_row("cr-gone", "failed")
+            branch_gone["branchCleanupState"] = "deleted"
+            no_branch = run_row("cr-nobranch", "cancelled")
+            no_branch["branch"] = ""
+            active = run_row("cr-active", "running")
+            store = FakeStore([has_dir, branch_gone, no_branch, active])
+
+            summary = code_cleanup.cleanup_worktrees(
+                store, dry_run=True, now=NOW)
+
+        self.assertEqual(summary["scanned"], 4)
+        self.assertEqual(summary["eligible"], 1)
+        self.assertEqual(summary["alreadyClean"], 2)
+        self.assertEqual(summary["keptActive"], 1)
+        self.assertEqual(summary["byStatus"], {"done": 1})
+        self.assertEqual(store.calls, [("list_runs", "", True)])
+        self.assertEqual(store.release_calls, [])
+        self.assertEqual(store.branch_calls, [])
+
+    def test_real_store_probe_branch_exists_is_eligible_and_probe_cached(self):
+        refs = "main\nao/cr-x\n"
+        runs = [
+            run_row("cr-x", "done"),
+            run_row("cr-y", "done"),
+        ]
+        runs[0]["branch"] = "ao/cr-x"
+        runs[1]["branch"] = "ao/cr-y"
+        runs[1]["branchCleanupState"] = "retained"
+        store = RealShapeFakeStore(runs, refs_stdout=refs)
+        summary = code_cleanup.cleanup_worktrees(store, now=NOW)
+
+        self.assertEqual(summary["eligible"], 1)
+        self.assertEqual(summary["alreadyClean"], 1)
+        self.assertEqual(summary["byStatus"], {"done": 1})
+        self.assertEqual(store.release_calls, ["cr-x"])
+        self.assertEqual(store.branch_calls, ["cr-x"])
+        # One for-each-ref probe for the whole sweep, cached per repo.
+        self.assertEqual(len(store.git_calls), 1)
+        call = store.git_calls[0]
+        self.assertEqual(call[0], str(store.repo))
+        self.assertIn("for-each-ref", call)
+        self.assertIn("refs/heads/", call)
+        # Every candidate run still resolves its repo.
+        self.assertEqual(store.repo_calls, ["cr-x", "cr-y"])
+
+    def test_real_store_probe_empty_refs_means_branch_absent(self):
+        run = run_row("cr-x", "done")
+        run["branch"] = "ao/cr-x"
+        run["branchCleanupState"] = "retained"
+        store = RealShapeFakeStore([run], refs_stdout="")
+        summary = code_cleanup.cleanup_worktrees(store, now=NOW)
+
+        self.assertEqual(summary["eligible"], 0)
+        self.assertEqual(summary["alreadyClean"], 1)
+        self.assertEqual(store.release_calls, [])
+        self.assertEqual(store.branch_calls, [])
+        self.assertEqual(len(store.git_calls), 1)
+        self.assertIn("for-each-ref", store.git_calls[0])
 
 
 class FakeBoardWorkspaces:
