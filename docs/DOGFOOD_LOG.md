@@ -38,7 +38,7 @@
 | 2026-12-24 | v2.13.0 门禁第 1 次 round 1 browser suite：`dev-features.html`「MCP connection test」 | 页面只轮询 40×300ms=12s，门禁加压下 MCP stdio 启动超时 | 等待预算放宽（120×300ms=36s） | 中（测试页） | v2.13.0（`8f07adb`） | 已修复（第 2 次门禁 3/3 PASS） | `wt/v2130-gate.log` |
 | 2026-12-24 | 晚间功能测试：全量清理本机 worktree/分支后，工作树看板点「清理旧工作树」 | 预览仍显示「可清理 167 个已结束运行的工作树与分支」，确认执行空跑 74s 返回 0 | 只统计真正还有 worktree 目录或分支的 run；没有时显示空态且无「确认清理」 | 中 | v2.13.2（T2132-1/T2132-2） | 已修复（dryRun eligible 6 / alreadyClean 163；执行 0.8s） | `wt/func/verify_2130.cjs` / `wt/v2132-gate.log` |
 | 2026-12-24 | 晚间功能测试（部署 2.13.2）：`g w` 打开工作树看板 | 摘要「50 个工作树 · 5 个待验收」、chip「全部 50 / 已完成 2」，实际 174 个 code run（125 个已完成） | 显示全部工作树；总数为切片前总数，截断时有提示 | 中 | v2.14.0（T2140-2/T2140-3） | 已修复（limit 200 + `total`/`hasMore`：177 个工作树全部显示，chip 已完成 128） | `wt/func/verify_2140.cjs` / `wt/v2140-gate.log` |
-| 2026-12-24 | 晚间功能测试（部署 2.13.2）：工作树看板点「清理旧工作树」预览 → 确认清理 | 预览「可清理 5 个」执行后 released 0 / retained 3 / branchesDeleted 0 / branchesRetained 2；目录已缺失的 `worktree_missing` run 被 retained 后跳过分支清理 | 预览按只读模拟给出可释放/可删除/自动保留；目录缺失 run 的已合入分支可删 | 中 | v2.14.0（T2140-1/T2140-3）→ v2.14.1（T2141-1） | 部分修复：2.14.0 已按 `plan` 预览并让 `worktree_missing` 走分支清理；陈旧 prunable 登记使 `cr-b4a57d0c77` 仍被 `worktree_present` 保留 → 2.14.1 | `wt/func/verify_2140.cjs` |
+| 2026-12-24 | 晚间功能测试（部署 2.13.2）：工作树看板点「清理旧工作树」预览 → 确认清理 | 预览「可清理 5 个」执行后 released 0 / retained 3 / branchesDeleted 0 / branchesRetained 2；目录已缺失的 `worktree_missing` run 被 retained 后跳过分支清理 | 预览按只读模拟给出可释放/可删除/自动保留；目录缺失 run 的已合入分支可删 | 中 | v2.14.0（T2140-1/T2140-3）+ v2.14.1（T2141-1） | 已修复（2.14.1 真机：预览删除 2 → 执行删除 2 一致，`ao/cr-b4a57d0c77` 已删；再预览空态且无「确认清理」） | `wt/func/verify_2140.cjs` |
 
 ## 开工前预判观察项（重点验证，未发生不记入上表）
 

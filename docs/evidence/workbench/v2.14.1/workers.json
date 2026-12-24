@@ -1,0 +1,29 @@
+{
+  "version": "2.14.1",
+  "sessionId": "ags-6aca9e97759b",
+  "source": "Agent Office workbench /agent-sessions/<id>/workers",
+  "note": "v2.14.1 陈旧 worktree 登记自愈：release_run_worktree 对 exists=False 且 registered=True（prunable）先 git worktree remove（失败回退 prune）再重新 inspect；_inspect_worktree_locked 的 worktree_missing 保留仅在 registered 时生效。T2141-1 由 Claude Code Worker 完成并经主线程复测 accept（mergedToBase=true）。",
+  "workers": [
+    {
+      "title": "T2141-1 · 陈旧 worktree 登记自愈（prunable）",
+      "dispatchId": "disp-d311a08e98f1",
+      "runId": "run-b7588b50787e",
+      "taskId": "otask-7c2bc762abcd",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-c530e8a665",
+      "baseBranch": "feature/v2.14.1-stale-worktree-prune",
+      "diffStat": "2 files changed, +237 -1",
+      "changedFiles": [
+        "code_workspace.py",
+        "tests/test_stale_worktree_cleanup.py"
+      ],
+      "error": "",
+      "createdAt": "2026-12-24T12:45:32Z",
+      "endedAt": "2026-12-24T12:46:57Z",
+      "elapsedMs": 85000
+    }
+  ]
+}
