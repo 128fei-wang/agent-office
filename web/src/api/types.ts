@@ -2475,6 +2475,7 @@ export interface WorktreeCleanupPlan {
   retainBranches: number;
   retainBranchReasons: Record<string, number>;
   absentBranches: number;
+  reclaimableBytes?: number;
 }
 
 export interface WorktreeCleanupResponse {

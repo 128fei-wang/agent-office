@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WorktreeCleanupPlan, WorktreeCleanupResponse } from '../../api/types';
-import { WorktreeBoard } from './WorktreeBoard';
+import { WorktreeBoard, formatReclaimableBytes } from './WorktreeBoard';
 import { WORKTREE_FILTER_STORAGE_KEY, type WorktreeCardData } from './worktreeUtils';
 
 function makeCard(overrides: Partial<WorktreeCardData> = {}): WorktreeCardData {
@@ -1595,6 +1595,135 @@ describe('WorktreeBoard 清理预览 plan（T2140-3）', () => {
     expect(panel).toHaveTextContent('可释放 2 个工作树、删除 1 个分支');
     expect(panel).not.toHaveTextContent('会自动保留');
     expect(screen.getByTestId('worktree-cleanup-confirm')).toBeInTheDocument();
+  });
+});
+
+describe('WorktreeBoard 清理预览可释放体积（T2150-3）', () => {
+  it('formatReclaimableBytes 按规则格式化字节数', () => {
+    expect(formatReclaimableBytes(undefined)).toBe('');
+    expect(formatReclaimableBytes(Number.NaN)).toBe('');
+    expect(formatReclaimableBytes(Number.POSITIVE_INFINITY)).toBe('');
+    expect(formatReclaimableBytes(0)).toBe('');
+    expect(formatReclaimableBytes(-1)).toBe('');
+    expect(formatReclaimableBytes(512)).toBe('512 B');
+    expect(formatReclaimableBytes(1536)).toBe('1.5 KB');
+    expect(formatReclaimableBytes(1572864)).toBe('1.5 MB');
+    expect(formatReclaimableBytes(134217728)).toBe('128 MB');
+    expect(formatReclaimableBytes(2147483648)).toBe('2.0 GB');
+  });
+
+  async function openCleanupPreview(preview: WorktreeCleanupResponse): Promise<{
+    panel: HTMLElement;
+    cleanupWorktrees: ReturnType<typeof vi.fn>;
+  }> {
+    const loadCards = vi.fn().mockResolvedValue([]);
+    const cleanupWorktrees = vi
+      .fn()
+      .mockResolvedValueOnce(preview)
+      .mockResolvedValueOnce(makeCleanupResponse({ dryRun: false }));
+    render(
+      <WorktreeBoard
+        open
+        onClose={vi.fn()}
+        loadCards={loadCards}
+        cleanupWorktrees={cleanupWorktrees}
+        pollMs={60000}
+      />
+    );
+    await act(async () => {
+      await flushPromises();
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('worktree-cleanup-open'));
+      await flushPromises();
+    });
+    return { panel: screen.getByTestId('worktree-cleanup-panel'), cleanupWorktrees };
+  }
+
+  it('plan 可执行且含 reclaimableBytes 时展示约数并允许确认清理', async () => {
+    const preview = makeCleanupResponse({
+      scanned: 174,
+      eligible: 5,
+      keptActive: 5,
+      keptRecent: 0,
+      plan: makeCleanupPlan({
+        inspected: 5,
+        unknown: 0,
+        releaseWorktrees: 1,
+        deleteBranches: 2,
+        reclaimableBytes: 1572864
+      })
+    });
+    const { panel, cleanupWorktrees } = await openCleanupPreview(preview);
+    expect(panel).toHaveTextContent('可释放 1 个工作树（约 1.5 MB）、删除 2 个分支');
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('worktree-cleanup-confirm'));
+      await flushPromises();
+    });
+    expect(cleanupWorktrees).toHaveBeenNthCalledWith(2, { dryRun: false });
+  });
+
+  it.each([
+    ['为 0', 0],
+    ['缺失', undefined]
+  ])('plan 可执行且 reclaimableBytes %s 时不显示约数', async (_label, reclaimableBytes) => {
+    const preview = makeCleanupResponse({
+      scanned: 174,
+      eligible: 5,
+      keptActive: 5,
+      keptRecent: 0,
+      plan: makeCleanupPlan({
+        inspected: 5,
+        unknown: 0,
+        releaseWorktrees: 1,
+        deleteBranches: 2,
+        reclaimableBytes
+      })
+    });
+    const { panel } = await openCleanupPreview(preview);
+    expect(panel).toHaveTextContent('可释放 1 个工作树、删除 2 个分支');
+    expect(panel).not.toHaveTextContent('（约');
+  });
+
+  it('plan 空态即使带 reclaimableBytes 也不出现约数', async () => {
+    const preview = makeCleanupResponse({
+      scanned: 174,
+      eligible: 5,
+      keptActive: 5,
+      keptRecent: 0,
+      plan: makeCleanupPlan({
+        inspected: 5,
+        unknown: 0,
+        releaseWorktrees: 0,
+        deleteBranches: 0,
+        retainBranches: 4,
+        reclaimableBytes: 99999
+      })
+    });
+    // 空态不加载/不展示确认按钮
+    const loadCards = vi.fn().mockResolvedValue([]);
+    const cleanupWorktrees = vi.fn().mockResolvedValue(preview);
+    render(
+      <WorktreeBoard
+        open
+        onClose={vi.fn()}
+        loadCards={loadCards}
+        cleanupWorktrees={cleanupWorktrees}
+        pollMs={60000}
+      />
+    );
+    await act(async () => {
+      await flushPromises();
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('worktree-cleanup-open'));
+      await flushPromises();
+    });
+    const panel = screen.getByTestId('worktree-cleanup-panel');
+    expect(panel).toHaveTextContent('没有可释放的工作树或可删除的分支');
+    expect(panel).not.toHaveTextContent('（约');
+    expect(screen.queryByTestId('worktree-cleanup-confirm')).not.toBeInTheDocument();
   });
 });
 
