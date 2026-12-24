@@ -9,7 +9,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent
 } from 'react';
 import type { WorktreeCleanupRequest, WorktreeCleanupResponse } from '../../api/types';
-import { errorMessage } from '../../utils/format';
+import { errorMessage, statusLabel } from '../../utils/format';
 import { Modal } from '../modal/Modal';
 import { isEditableTarget } from '../shell/shortcuts';
 import { WorktreeCard } from './WorktreeCard';
@@ -57,6 +57,21 @@ function isDocumentHidden(): boolean {
   return Boolean(document.hidden) || document.visibilityState === 'hidden';
 }
 
+function cleanupActiveSummary(preview: WorktreeCleanupResponse): string {
+  const base = `未结束 ${preview.keptActive} 个`;
+  const counts = preview.keptActiveByStatus;
+  if (!counts) return base;
+  const parts = Object.entries(counts)
+    .filter(([, count]) => Number.isFinite(count) && count > 0)
+    .sort((a, b) => {
+      if (b[1] !== a[1]) return b[1] - a[1];
+      return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0;
+    })
+    .map(([key, count]) => `${statusLabel(key)} ${count}`);
+  if (parts.length === 0) return base;
+  return `${base}：${parts.join('、')}`;
+}
+
 function cleanupConfirmMessage(
   preview: WorktreeCleanupResponse,
   workspaceName = ''
@@ -64,7 +79,8 @@ function cleanupConfirmMessage(
   text: string;
   actionable: boolean;
 } {
-  const prefix = workspaceName ? `工作区「${workspaceName}」：` : '';
+  const prefix = workspaceName ? `工作区「${workspaceName}」 · ` : '';
+  const activePart = cleanupActiveSummary(preview);
   const plan = preview.plan;
   if (plan) {
     const release = plan.releaseWorktrees ?? 0;
@@ -77,25 +93,25 @@ function cleanupConfirmMessage(
       let text = `扫描 ${preview.scanned} 个运行：可释放 ${release} 个工作树${size ? `（约 ${size}）` : ''}、删除 ${del} 个分支`;
       if (unknown > 0) text += `、${unknown} 个待检查`;
       if (retain > 0) text += `；另有 ${retain} 个含未提交/未合入改动会自动保留`;
-      text += `（未结束 ${preview.keptActive} 个、保留期内 ${preview.keptRecent} 个会跳过）。`;
+      text += `（${activePart}、保留期内 ${preview.keptRecent} 个会跳过）。`;
       return { text: `${prefix}${text}`, actionable: true };
     }
     let text = `扫描 ${preview.scanned} 个运行：没有可释放的工作树或可删除的分支`;
     if (retain > 0) {
-      text += `（${retain} 个含未提交/未合入改动会自动保留；未结束 ${preview.keptActive} 个、保留期内 ${preview.keptRecent} 个会跳过）。`;
+      text += `（${retain} 个含未提交/未合入改动会自动保留；${activePart}、保留期内 ${preview.keptRecent} 个会跳过）。`;
     } else {
-      text += `（未结束 ${preview.keptActive} 个、保留期内 ${preview.keptRecent} 个会跳过）。`;
+      text += `（${activePart}、保留期内 ${preview.keptRecent} 个会跳过）。`;
     }
     return { text: `${prefix}${text}`, actionable: false };
   }
   if (preview.eligible > 0) {
     return {
-      text: `${prefix}扫描 ${preview.scanned} 个运行：可清理 ${preview.eligible} 个已结束运行的工作树与分支（未结束 ${preview.keptActive} 个、保留期内 ${preview.keptRecent} 个会跳过）。含未提交改动或未合入提交的会被自动保留。`,
+      text: `${prefix}扫描 ${preview.scanned} 个运行：可清理 ${preview.eligible} 个已结束运行的工作树与分支（${activePart}、保留期内 ${preview.keptRecent} 个会跳过）。含未提交改动或未合入提交的会被自动保留。`,
       actionable: true
     };
   }
   return {
-    text: `${prefix}扫描 ${preview.scanned} 个运行：没有需要清理的旧工作树或分支（未结束 ${preview.keptActive} 个、保留期内 ${preview.keptRecent} 个会跳过）。`,
+    text: `${prefix}扫描 ${preview.scanned} 个运行：没有需要清理的旧工作树或分支（${activePart}、保留期内 ${preview.keptRecent} 个会跳过）。`,
     actionable: false
   };
 }
@@ -458,6 +474,9 @@ export function WorktreeBoard({
   const cleanupWorkspaceName = workspaceFilter
     ? workspaces.find((w) => w.id === workspaceFilter)?.name || workspaceFilter
     : '';
+  const cleanupResultWorkspaceName = cleanupResult?.workspaceId
+    ? workspaces.find((w) => w.id === cleanupResult.workspaceId)?.name || cleanupResult.workspaceId
+    : '';
   const cleanupConfirm =
     cleanupPhase === 'confirm' && cleanupPreview
       ? cleanupConfirmMessage(cleanupPreview, cleanupWorkspaceName)
@@ -606,6 +625,7 @@ export function WorktreeBoard({
               role="status"
             >
               <p className="ao-worktree-cleanup__text">
+                {cleanupResultWorkspaceName ? `工作区「${cleanupResultWorkspaceName}」 · ` : ''}
                 已释放 {cleanupResult.released} 个工作树（原本已释放 {cleanupResult.alreadyReleased}
                 ），保留 {cleanupResult.retained} 个；删除分支 {cleanupResult.branchesDeleted}{' '}
                 个，保留分支 {cleanupResult.branchesRetained} 个；错误 {cleanupResult.errors} 个。

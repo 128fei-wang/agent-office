@@ -1426,7 +1426,7 @@ describe('WorktreeBoard 清理跟随工作区筛选与未结束文案（T2180-2�
     expect(cleanupWorktrees).toHaveBeenNthCalledWith(1, { dryRun: true, workspaceId: 'ws-a' });
 
     const panel = screen.getByTestId('worktree-cleanup-panel');
-    expect(panel.textContent || '').toMatch(/^工作区「Alpha」：扫描 6 个运行：/);
+    expect(panel.textContent || '').toMatch(/^工作区「Alpha」 · 扫描 6 个运行：/);
     expect(panel).toHaveTextContent('可释放 1 个工作树、删除 0 个分支');
     expect(panel).toHaveTextContent('未结束 5 个、保留期内 0 个会跳过');
     expect(panel).not.toHaveTextContent('进行中 5 个');
@@ -1531,7 +1531,7 @@ describe('WorktreeBoard 清理跟随工作区筛选与未结束文案（T2180-2�
     });
     expect(cleanupWorktrees).toHaveBeenCalledWith({ dryRun: true, workspaceId: 'ws-x' });
     const panel = screen.getByTestId('worktree-cleanup-panel');
-    expect(panel.textContent || '').toMatch(/^工作区「ws-x」：扫描 3 个运行：/);
+    expect(panel.textContent || '').toMatch(/^工作区「ws-x」 · 扫描 3 个运行：/);
     expect(panel).toHaveTextContent('未结束 3 个');
   });
 });
@@ -1585,7 +1585,7 @@ describe('WorktreeBoard 切换工作区筛选重置清理状态（T2180-3）', (
     });
     expect(cleanupWorktrees).toHaveBeenCalledTimes(2);
     expect(cleanupWorktrees).toHaveBeenNthCalledWith(2, { dryRun: true, workspaceId: 'ws-a' });
-    expect(screen.getByTestId('worktree-cleanup-panel')).toHaveTextContent('工作区「Alpha」：');
+    expect(screen.getByTestId('worktree-cleanup-panel')).toHaveTextContent('工作区「Alpha」 · ');
   });
 
   it('结果态下切换工作区筛选重置清理结果', async () => {
@@ -1659,6 +1659,129 @@ describe('WorktreeBoard 切换工作区筛选重置清理状态（T2180-3）', (
     });
     expect(screen.queryByTestId('worktree-cleanup-error')).not.toBeInTheDocument();
     expect(screen.queryByTestId('worktree-cleanup-panel')).not.toBeInTheDocument();
+  });
+});
+
+describe('WorktreeBoard 清理预览未结束细分与结果工作区前缀（T2190-2）', () => {
+  async function openCleanupPanel(preview: WorktreeCleanupResponse, workspaces = []) {
+    const loadCards = vi.fn().mockResolvedValue([]);
+    const cleanupWorktrees = vi.fn().mockResolvedValueOnce(preview);
+    render(
+      <WorktreeBoard
+        open
+        onClose={vi.fn()}
+        workspaces={workspaces}
+        loadCards={loadCards}
+        cleanupWorktrees={cleanupWorktrees}
+        pollMs={60000}
+      />
+    );
+    await act(async () => {
+      await flushPromises();
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('worktree-cleanup-open'));
+      await flushPromises();
+    });
+    return screen.getByTestId('worktree-cleanup-panel');
+  }
+
+  async function runCleanupToResult(
+    result: WorktreeCleanupResponse,
+    workspaces: { id: string; name: string }[] = []
+  ): Promise<HTMLElement> {
+    const loadCards = vi.fn().mockResolvedValue([]);
+    const cleanupWorktrees = vi
+      .fn()
+      .mockResolvedValueOnce(makeCleanupResponse())
+      .mockResolvedValueOnce(result);
+    render(
+      <WorktreeBoard
+        open
+        onClose={vi.fn()}
+        workspaces={workspaces}
+        loadCards={loadCards}
+        cleanupWorktrees={cleanupWorktrees}
+        pollMs={60000}
+      />
+    );
+    await act(async () => {
+      await flushPromises();
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('worktree-cleanup-open'));
+      await flushPromises();
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('worktree-cleanup-confirm'));
+      await flushPromises();
+    });
+    return screen.getByTestId('worktree-cleanup-result');
+  }
+
+  it('plan 可执行且 keptActiveByStatus 有正数项时展示未结束细分', async () => {
+    const preview = makeCleanupResponse({
+      scanned: 6,
+      eligible: 1,
+      keptActive: 5,
+      keptRecent: 0,
+      keptActiveByStatus: { waiting_approval: 5 },
+      plan: makeCleanupPlan({
+        inspected: 5,
+        unknown: 0,
+        releaseWorktrees: 1,
+        deleteBranches: 0
+      })
+    });
+    const panel = await openCleanupPanel(preview);
+    expect(panel).toHaveTextContent('未结束 5 个：等待审批 5');
+    expect(panel).toHaveTextContent('（未结束 5 个：等待审批 5、保留期内 0 个会跳过）');
+  });
+
+  it('keptActiveByStatus 按数量降序拼接；空对象保持原样不含冒号', async () => {
+    const sorted = makeCleanupResponse({
+      scanned: 7,
+      eligible: 4,
+      keptActive: 3,
+      keptRecent: 1,
+      keptActiveByStatus: { running: 1, waiting_approval: 2 }
+    });
+    const firstPanel = await openCleanupPanel(sorted);
+    expect(firstPanel).toHaveTextContent('未结束 3 个：等待审批 2、运行中 1');
+    cleanup();
+
+    const empty = makeCleanupResponse({
+      scanned: 7,
+      eligible: 4,
+      keptActive: 3,
+      keptRecent: 1,
+      keptActiveByStatus: {}
+    });
+    const secondPanel = await openCleanupPanel(empty);
+    expect(secondPanel).toHaveTextContent('未结束 3 个、');
+    expect(secondPanel).not.toHaveTextContent('未结束 3 个：');
+  });
+
+  it('执行结果带 workspaceId 时以工作区名前缀开头，无 workspaceId 仍以已释放开头', async () => {
+    const withWorkspace = await runCleanupToResult(
+      makeCleanupResponse({ dryRun: false, workspaceId: 'ws-a', released: 2 }),
+      [{ id: 'ws-a', name: 'Alpha' }]
+    );
+    expect(withWorkspace.textContent || '').toMatch(/^工作区「Alpha」 · 已释放 2 个工作树/);
+    cleanup();
+
+    const withoutWorkspace = await runCleanupToResult(
+      makeCleanupResponse({ dryRun: false, released: 2 })
+    );
+    expect(withoutWorkspace.textContent || '').toMatch(/^已释放 2 个工作树/);
+  });
+
+  it('结果 workspaceId 不在 workspaces 列表时回退使用 id', async () => {
+    const result = await runCleanupToResult(
+      makeCleanupResponse({ dryRun: false, workspaceId: 'ws-x', released: 1 }),
+      [{ id: 'ws-a', name: 'Alpha' }]
+    );
+    expect(result.textContent || '').toMatch(/^工作区「ws-x」 · 已释放 1 个工作树/);
   });
 });
 

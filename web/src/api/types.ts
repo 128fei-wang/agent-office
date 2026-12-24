@@ -2487,6 +2487,7 @@ export interface WorktreeCleanupResponse {
   scanned: number;
   eligible: number;
   keptActive: number;
+  keptActiveByStatus?: Record<string, number>;
   keptRecent: number;
   alreadyClean?: number;
   byStatus?: Record<string, number>;
