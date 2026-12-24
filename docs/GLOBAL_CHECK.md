@@ -570,3 +570,13 @@ bash scripts/deep-check.sh
 - 三轮发布门禁：待回填。
 - 部署与真实入口走查：待回填。
 - 2.14.0 尚未完成：待回填。
+
+## 2.14.1（2026-12-24）
+
+最近一次本机结果（2026-12-24，2.14.1）：Python 全量待回填；前端待回填；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在干净 worktree 执行。
+- 新增（2.14.1，陈旧 worktree 登记自愈）：`release_run_worktree` 对 `exists=False and registered=True` 清理陈旧登记（`git worktree remove` / 回退 `git worktree prune`）后重新 inspect；`worktree_missing` 保留仅在 `registered` 时生效；`bridge.py` 未改动。
+- Python 全量（2026-12-24）：待回填。
+- 前端检查（2026-12-24）：待回填。
+- 三轮发布门禁：待回填。
+- 部署与真实入口走查：待回填。
+- 2.14.1 尚未完成：待回填。
