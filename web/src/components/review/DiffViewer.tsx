@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useState, type KeyboardEvent, type MouseEvent } from 'react';
+import {
+  useEffect,
+  useMemo,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent,
+  type MouseEvent
+} from 'react';
 import { parseUnifiedDiff, type DiffFile, type DiffRow } from './diffParser';
 import './review.css';
 
@@ -174,102 +181,113 @@ export function DiffViewer({
 
       {hasFiles ? (
         <div className="ao-diff__files">
-          {visibleFiles.map(({ file, rows, hiddenByBudget, fileFoldRemaining }) => (
-            <section
-              key={file.path || `file-${file.rows[0]?.id ?? 0}`}
-              className="ao-diff-file"
-              data-diff-file={file.path}
-            >
-              <header className="ao-diff-file__head">
-                <code title={file.path}>{file.path || '未知文件'}</code>
-                <span className="ao-diff-file__stat" aria-label="文件增删统计">
-                  <span className="ao-diff-count ao-diff-count--add">+{file.additions}</span>
-                  <span className="ao-diff-count ao-diff-count--del">-{file.deletions}</span>
-                </span>
-              </header>
+          {visibleFiles.map(({ file, rows, hiddenByBudget, fileFoldRemaining }) => {
+            const maxLine = file.rows.reduce(
+              (max, row) => Math.max(max, row.newLine ?? 0, row.oldLine ?? 0),
+              0
+            );
+            const digits = Math.max(3, String(maxLine).length);
+            const numStyle = { '--ao-diff-num-width': `${digits + 0.2}ch` } as CSSProperties;
+            return (
+              <section
+                key={file.path || `file-${file.rows[0]?.id ?? 0}`}
+                className="ao-diff-file"
+                data-diff-file={file.path}
+              >
+                <header className="ao-diff-file__head">
+                  <code title={file.path}>{file.path || '未知文件'}</code>
+                  <span className="ao-diff-file__stat" aria-label="文件增删统计">
+                    <span className="ao-diff-count ao-diff-count--add">+{file.additions}</span>
+                    <span className="ao-diff-count ao-diff-count--del">-{file.deletions}</span>
+                  </span>
+                </header>
 
-              {file.binary ? (
-                <div className="ao-diff-file__note">二进制文件，无文本差异可显示。</div>
-              ) : file.rows.length === 0 ? (
-                <div className="ao-diff-file__note">此处没有文本行差异。</div>
-              ) : (
-                <>
-                  <div
-                    className="ao-diff__scroll"
-                    role="listbox"
-                    aria-label={`${file.path || '文件'} 差异行`}
-                    aria-multiselectable="true"
-                  >
-                    {rows.map((row) => {
-                      const interactive = row.newLine != null && !!onSelectionChange;
-                      const selected = selectedRowIds.has(row.id);
-                      return (
-                        <div
-                          key={row.id}
-                          className={`ao-diff-row is-${row.kind}${selected ? ' is-selected' : ''}`}
-                          data-row-id={row.id}
-                          data-line={row.newLine ?? undefined}
-                          data-kind={row.kind}
-                          role={interactive ? 'option' : 'presentation'}
-                          aria-selected={interactive ? selected : undefined}
-                          aria-label={
-                            interactive
-                              ? `${rowNumberLabel(row)}，${
-                                  row.kind === 'add'
-                                    ? '新增'
-                                    : row.kind === 'delete'
-                                      ? '删除'
-                                      : '上下文'
-                                }：${row.content}`
-                              : undefined
-                          }
-                          tabIndex={interactive ? 0 : undefined}
-                          onClick={
-                            interactive ? (event) => handleRowClick(event, file, row) : undefined
-                          }
-                          onKeyDown={
-                            interactive ? (event) => handleRowKeyDown(event, file, row) : undefined
-                          }
-                        >
-                          <span className="ao-diff-row__num" aria-hidden="true">
-                            {row.newLine ?? ''}
-                          </span>
-                          <span className="ao-diff-row__sign" aria-hidden="true">
-                            {rowPrefix(row)}
-                          </span>
-                          <span className="ao-diff-row__code">{row.content || ' '}</span>
-                        </div>
-                      );
-                    })}
-                  </div>
-
-                  {fileFoldRemaining > 0 ? (
-                    <button
-                      type="button"
-                      className="ao-diff-file__more"
-                      onClick={() =>
-                        setExpandedFiles((previous) => {
-                          const next = new Set(previous);
-                          next.add(file.path);
-                          return next;
-                        })
-                      }
+                {file.binary ? (
+                  <div className="ao-diff-file__note">二进制文件，无文本差异可显示。</div>
+                ) : file.rows.length === 0 ? (
+                  <div className="ao-diff-file__note">此处没有文本行差异。</div>
+                ) : (
+                  <>
+                    <div
+                      className="ao-diff__scroll"
+                      style={numStyle}
+                      role="listbox"
+                      aria-label={`${file.path || '文件'} 差异行`}
+                      aria-multiselectable="true"
                     >
-                      展开此文件的其余 {fileFoldRemaining} 行（共 {file.rows.length} 行）
-                    </button>
-                  ) : null}
-
-                  {hiddenByBudget > 0 ? (
-                    <div className="ao-diff-file__folded">
-                      {rows.length > 0
-                        ? `受渲染上限影响，当前再省略 ${hiddenByBudget} 行。`
-                        : `受渲染上限影响，已折叠 ${hiddenByBudget} 行。`}
+                      {rows.map((row) => {
+                        const interactive = row.newLine != null && !!onSelectionChange;
+                        const selected = selectedRowIds.has(row.id);
+                        return (
+                          <div
+                            key={row.id}
+                            className={`ao-diff-row is-${row.kind}${selected ? ' is-selected' : ''}`}
+                            data-row-id={row.id}
+                            data-line={row.newLine ?? undefined}
+                            data-kind={row.kind}
+                            role={interactive ? 'option' : 'presentation'}
+                            aria-selected={interactive ? selected : undefined}
+                            aria-label={
+                              interactive
+                                ? `${rowNumberLabel(row)}，${
+                                    row.kind === 'add'
+                                      ? '新增'
+                                      : row.kind === 'delete'
+                                        ? '删除'
+                                        : '上下文'
+                                  }：${row.content}`
+                                : undefined
+                            }
+                            tabIndex={interactive ? 0 : undefined}
+                            onClick={
+                              interactive ? (event) => handleRowClick(event, file, row) : undefined
+                            }
+                            onKeyDown={
+                              interactive
+                                ? (event) => handleRowKeyDown(event, file, row)
+                                : undefined
+                            }
+                          >
+                            <span className="ao-diff-row__num" aria-hidden="true">
+                              {row.newLine ?? ''}
+                            </span>
+                            <span className="ao-diff-row__sign" aria-hidden="true">
+                              {rowPrefix(row)}
+                            </span>
+                            <span className="ao-diff-row__code">{row.content || ' '}</span>
+                          </div>
+                        );
+                      })}
                     </div>
-                  ) : null}
-                </>
-              )}
-            </section>
-          ))}
+
+                    {fileFoldRemaining > 0 ? (
+                      <button
+                        type="button"
+                        className="ao-diff-file__more"
+                        onClick={() =>
+                          setExpandedFiles((previous) => {
+                            const next = new Set(previous);
+                            next.add(file.path);
+                            return next;
+                          })
+                        }
+                      >
+                        展开此文件的其余 {fileFoldRemaining} 行（共 {file.rows.length} 行）
+                      </button>
+                    ) : null}
+
+                    {hiddenByBudget > 0 ? (
+                      <div className="ao-diff-file__folded">
+                        {rows.length > 0
+                          ? `受渲染上限影响，当前再省略 ${hiddenByBudget} 行。`
+                          : `受渲染上限影响，已折叠 ${hiddenByBudget} 行。`}
+                      </div>
+                    ) : null}
+                  </>
+                )}
+              </section>
+            );
+          })}
 
           {visibleFiles.some((entry) => entry.hiddenByBudget > 0) ? (
             <button

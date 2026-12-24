@@ -266,11 +266,12 @@
 
 .ao-diff-row__num {
   display: inline-block;
-  width: 3.2ch;
+  width: var(--ao-diff-num-width, 3.2ch);
   flex: 0 0 auto;
   padding-right: var(--ao-space-2);
   color: var(--ao-faint);
   text-align: right;
+  white-space: nowrap;
   user-select: none;
 }
 

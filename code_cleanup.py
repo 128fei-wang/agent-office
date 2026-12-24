@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 import time
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
@@ -126,6 +127,30 @@ def _has_local_work(store, run, branch_cache=None) -> bool:
         except Exception:
             pass
     return run.get("branchCleanupState") not in ("deleted", "absent")
+
+
+def _directory_size(path):
+    """Best-effort total size in bytes of a directory tree (no symlink following)."""
+    if not path or not isinstance(path, str):
+        return 0
+    try:
+        if not os.path.isdir(path):
+            return 0
+    except OSError:
+        return 0
+    total = 0
+    try:
+        for root, _dirs, files in os.walk(path, followlinks=False):
+            for name in files:
+                try:
+                    st = os.lstat(os.path.join(root, name))
+                except OSError:
+                    continue
+                if stat.S_ISREG(st.st_mode):
+                    total += st.st_size
+    except Exception:
+        return total
+    return total
 
 
 def _simulate_run(store, run):
@@ -262,6 +287,7 @@ def cleanup_worktrees(store, *, dry_run=False, keep_days=0, now=None,
     plan_retain_branches = 0
     plan_retain_branch_reasons: Dict[str, int] = {}
     plan_absent_branches = 0
+    plan_reclaimable_bytes = 0
 
     def record_error(value: Any) -> None:
         nonlocal errors
@@ -298,6 +324,8 @@ def cleanup_worktrees(store, *, dry_run=False, keep_days=0, now=None,
                 worktree = simulation.get("worktree")
                 if worktree == "release":
                     plan_release_worktrees += 1
+                    plan_reclaimable_bytes += _directory_size(
+                        run.get("worktree"))
                 elif worktree in ("already", "missing"):
                     plan_already_worktrees += 1
                 elif worktree == "retain":
@@ -415,5 +443,6 @@ def cleanup_worktrees(store, *, dry_run=False, keep_days=0, now=None,
             "retainBranches": plan_retain_branches,
             "retainBranchReasons": plan_retain_branch_reasons,
             "absentBranches": plan_absent_branches,
+            "reclaimableBytes": plan_reclaimable_bytes,
         }
     return result

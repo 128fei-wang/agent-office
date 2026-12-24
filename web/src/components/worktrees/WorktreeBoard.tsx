@@ -56,6 +56,20 @@ function isDocumentHidden(): boolean {
   return Boolean(document.hidden) || document.visibilityState === 'hidden';
 }
 
+export function formatReclaimableBytes(bytes: number | undefined): string {
+  if (bytes === undefined || !Number.isFinite(bytes) || bytes <= 0) return '';
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  let value = bytes / 1024;
+  let unitIndex = 0;
+  while (value >= 1024 && unitIndex < units.length - 1) {
+    value /= 1024;
+    unitIndex += 1;
+  }
+  const text = value >= 100 ? `${Math.round(value)}` : value.toFixed(1);
+  return `${text} ${units[unitIndex]}`;
+}
+
 function cleanupConfirmMessage(preview: WorktreeCleanupResponse): {
   text: string;
   actionable: boolean;
@@ -68,7 +82,8 @@ function cleanupConfirmMessage(preview: WorktreeCleanupResponse): {
     const retain = (plan.retainWorktrees ?? 0) + (plan.retainBranches ?? 0);
     const actionable = release + del + unknown > 0;
     if (actionable) {
-      let text = `扫描 ${preview.scanned} 个运行：可释放 ${release} 个工作树、删除 ${del} 个分支`;
+      const size = formatReclaimableBytes(plan.reclaimableBytes);
+      let text = `扫描 ${preview.scanned} 个运行：可释放 ${release} 个工作树${size ? `（约 ${size}）` : ''}、删除 ${del} 个分支`;
       if (unknown > 0) text += `、${unknown} 个待检查`;
       if (retain > 0) text += `；另有 ${retain} 个含未提交/未合入改动会自动保留`;
       text += `（进行中 ${preview.keptActive} 个、保留期内 ${preview.keptRecent} 个会跳过）。`;
