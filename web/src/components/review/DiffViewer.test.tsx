@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { useState } from 'react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -121,5 +123,51 @@ describe('DiffViewer', () => {
     const expandButton = screen.getByRole('button', { name: /展开此文件的其余 170 行/ });
     fireEvent.click(expandButton);
     expect(screen.getAllByRole('option')).toHaveLength(350);
+  });
+
+  it('4 位行号按该文件最大行号位数加宽行号列', () => {
+    const largeLineNumberDiff = `diff --git a/src/app.ts b/src/app.ts
+--- a/src/app.ts
++++ b/src/app.ts
+@@ -1998,3 +1998,3 @@
+ const a = 1;
+-const b = 2;
++const b = 3;
+ const c = 4;`;
+
+    render(<DiffViewer diffText={largeLineNumberDiff} />);
+
+    const listbox = screen.getByRole('listbox');
+    expect(listbox.style.getPropertyValue('--ao-diff-num-width')).toBe('4.2ch');
+  });
+
+  it('3 位以内行号保持默认列宽，多文件时各自独立计算', () => {
+    const twoFileDiff = `diff --git a/small.ts b/small.ts
+--- a/small.ts
++++ b/small.ts
+@@ -1,2 +1,2 @@
+ const a = 1;
+-const b = 2;
++const b = 3;
+diff --git a/big.ts b/big.ts
+--- a/big.ts
++++ b/big.ts
+@@ -12345,2 +12345,2 @@
+ const c = 4;
+ const d = 5;`;
+
+    render(<DiffViewer diffText={twoFileDiff} />);
+
+    const listboxes = screen.getAllByRole('listbox');
+    expect(listboxes).toHaveLength(2);
+    expect(listboxes[0].style.getPropertyValue('--ao-diff-num-width')).toBe('3.2ch');
+    expect(listboxes[1].style.getPropertyValue('--ao-diff-num-width')).toBe('5.2ch');
+  });
+
+  it('行号列样式使用动态宽度令牌并禁止换行', () => {
+    const css = readFileSync(resolve(process.cwd(), 'src/components/review/review.css'), 'utf8');
+    const rule = css.match(/\.ao-diff-row__num\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(rule).toContain('var(--ao-diff-num-width');
+    expect(rule).toContain('white-space: nowrap');
   });
 });
