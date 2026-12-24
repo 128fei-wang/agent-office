@@ -1,0 +1,74 @@
+{
+  "version": "2.18.0",
+  "sessionId": "ags-6aca9e97759b",
+  "source": "Agent Office workbench /agent-sessions/<id>/workers",
+  "note": "v2.18.0 清理旧工作树支持按工作区筛选（code_cleanup workspace_id + worktree_board workspaceId + WorktreeBoard 跟随筛选/工作区名前缀）+ 预览文案「进行中」→「未结束」+ T2180-3 切换工作区筛选重置清理预览/结果（自查回归修复）与 formatReclaimableBytes 移至 worktreeUtils。T2180-1/T2180-2 并行，由 Claude Code Worker 完成并经主线程复测 accept（mergedToBase=true）。",
+  "workers": [
+    {
+      "title": "T2180-3 · 切换工作区筛选重置清理预览/结果 + formatReclaimableBytes 移至 worktreeUtils",
+      "dispatchId": "disp-bcdf0535a838",
+      "runId": "run-9cbf9b537f30",
+      "taskId": "otask-0400d1519611",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-34862efd01",
+      "baseBranch": "feature/v2.18.0-cleanup-workspace-scope",
+      "diffStat": "3 files changed, +152 -16",
+      "changedFiles": [
+        "web/src/components/worktrees/WorktreeBoard.test.tsx",
+        "web/src/components/worktrees/WorktreeBoard.tsx",
+        "web/src/components/worktrees/worktreeUtils.ts"
+      ],
+      "error": "",
+      "createdAt": "2026-12-24T16:58:44Z",
+      "endedAt": "2026-12-24T16:59:20Z",
+      "elapsedMs": 36000
+    },
+    {
+      "title": "T2180-2 · 清理旧工作树跟随工作区筛选 UI + 进行中→未结束",
+      "dispatchId": "disp-d6b416024b52",
+      "runId": "run-bf3a047be5e0",
+      "taskId": "otask-b330c009095c",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-4e255e8f3c",
+      "baseBranch": "feature/v2.18.0-cleanup-workspace-scope",
+      "diffStat": "3 files changed, +192 -15",
+      "changedFiles": [
+        "web/src/api/types.ts",
+        "web/src/components/worktrees/WorktreeBoard.test.tsx",
+        "web/src/components/worktrees/WorktreeBoard.tsx"
+      ],
+      "error": "",
+      "createdAt": "2026-12-24T16:41:16Z",
+      "endedAt": "2026-12-24T16:42:16Z",
+      "elapsedMs": 60000
+    },
+    {
+      "title": "T2180-1 · 清理旧工作树支持按工作区筛选 workspaceId",
+      "dispatchId": "disp-e35458f9f904",
+      "runId": "run-b9fc945ad5b1",
+      "taskId": "otask-4ddb84f7f50f",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-dd10d9c9ae",
+      "baseBranch": "feature/v2.18.0-cleanup-workspace-scope",
+      "diffStat": "3 files changed, +182 -2",
+      "changedFiles": [
+        "code_cleanup.py",
+        "tests/test_worktree_cleanup.py",
+        "worktree_board.py"
+      ],
+      "error": "",
+      "createdAt": "2026-12-24T16:41:15Z",
+      "endedAt": "2026-12-24T16:42:09Z",
+      "elapsedMs": 54000
+    }
+  ]
+}

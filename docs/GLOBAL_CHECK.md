@@ -617,6 +617,6 @@ bash scripts/deep-check.sh
 - 新增（2.18.0，清理跟随工作区筛选 + 「未结束」文案 + 切换筛选重置）：`code_cleanup.cleanup_worktrees(..., workspace_id="")`；`worktree_board.cleanup_worktrees(body)` 读 `workspaceId`；`WorktreeBoard` 带当前筛选调用清理并显示 `工作区「名称」：` 前缀、`进行中` → `未结束`、切换工作区筛选时重置清理面板状态（T2180-3）；`formatReclaimableBytes` 移至 `worktreeUtils.ts`；`bridge.py` 未改动。
 - Python 全量（2026-12-25）：`python3 -m unittest discover -s tests` **1236 项 OK（481.201s）**。
 - 前端检查（2026-12-25）：`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1643 项 Vitest**、lint 0 error / 1 既有 warning、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
-- 三轮发布门禁：待回填。
-- 部署与真实入口走查：待回填。
-- 2.18.0 尚未完成：待回填。
+- 三轮发布门禁（2026-12-25）：第一次门禁（00:58）在自查回归 T2180-3 后中止；最终 `RELEASE GATE: PASS (2.18.0)` **3/3 轮**一次通过（约 37 分钟；S1 行数预算 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1236 项 OK 482.308s；S2 隔离 bridge 3/3 页面 1.3s；S5 安装副本 3/3 页面 1.1s；S6 三轮 1236 项 OK 472.183s / 480.177s / 477.900s + 45/45 浏览器自检页 31.0s / 30.9s / 30.9s；S8 health version=2.18.0 bootId=568e1b93；S9 通过）。
+- 部署与真实入口走查（2026-12-25）：同步安装副本（Synced 2.18.0，`b702114` 合入 `dev`），重启 bridge（pid 76861）/ serve（pid 76864）；`/health` `ok=true version=2.18.0 bootId=68d1cbf9398ed031`，根页面 200；`demo-clean` 筛选预览「工作区「demo-clean」：扫描 6 个运行…（未结束 0 个…）」空态、切换筛选面板重置 ✓；全部工作区预览「扫描 190 个运行…未结束 5 个…」；API 执行 `branchesDeleted 3, branchesRetained 11, errors 0`；`dryRun {workspaceId}` → `scanned 6, eligible 2, alreadyClean 4`；零控制台错误。
+- 2.18.0 尚未完成：`workspaceId` 精确匹配（无 workspaceId 旧 run 仅在全部范围扫到）；结果文案不显示工作区名；`工作区「X」：扫描 N 个运行：` 双冒号；「未结束」含待审批/待验收无细分。

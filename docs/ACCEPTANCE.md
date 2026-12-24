@@ -67,8 +67,8 @@
 - **切换筛选重置 + lint**：`WorktreeBoard.handleFilterChange` 重置清理状态（`cleanupSeqRef++`、phase `idle`、清空 preview/result/error）；`formatReclaimableBytes` 移至 `worktreeUtils.ts`（lint 0 error / 1 既有 warning）。
 - **工作台作业**：T2180-1（`disp-e35458f9f904` → `3949f7f`，3 文件 +182 -2）、T2180-2（`disp-d6b416024b52` → `45351ee`，3 文件 +192 -15）、T2180-3（`disp-bcdf0535a838` → `7166637`，3 文件 +152 -16，自查回归修复 + lint）由 Claude Code Worker 完成并经主线程复测 accept。
 - **独立复验（2026-12-25，提交 `776e505` 的干净 worktree）**：`python3 -m unittest discover -s tests` **1236 项 OK（481.201s）**；`pnpm --dir web test --run` **131 个测试文件 / 1643 项 Vitest 通过**；`pnpm --dir web typecheck` / `lint`（0 error / 1 既有 warning）/ `format:check` / `build` 通过；`bash scripts/check-web.sh` 全绿（mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009）。
-- **发布门禁与部署**：待回填。
-- **尚未完成（如实列出）**：待回填。
+- **发布门禁与部署**：第一次门禁（00:58 启动）在自查回归 T2180-3 后中止；最终 `RELEASE GATE: PASS (2.18.0)` **3/3 轮**一次通过（01:15–01:52 约 37 分钟；S1 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1236 项 OK 482.308s；S2 隔离 bridge 3/3 页面 1.3s；S5 安装副本 3/3 页面 1.1s；S6 三轮 1236 项 OK 472.183s / 480.177s / 477.900s + 45/45 浏览器自检页 31.0s / 30.9s / 30.9s；S8 health version=2.18.0 bootId=568e1b93；S9 通过）；`--no-ff` 合入 `dev`（`b702114`），`scripts/sync-local.sh` 同步 2.18.0 到安装副本，重启 bridge（pid 76861）/ serve（pid 76864），`/health` `version=2.18.0 bootId=68d1cbf9398ed031`、根页面 200；真实走查：选 `demo-clean` → 预览「工作区「demo-clean」：扫描 6 个运行：没有可释放的工作树或可删除的分支（2 个含未提交/未合入改动会自动保留；未结束 0 个…）」空态；预览打开时切换筛选 → 面板消失（重置 ✓）；全部工作区预览「扫描 190 个运行：可释放 0 个工作树、删除 3 个分支；另有 11 个…（未结束 5 个…）」；执行 API 复核 `branchesDeleted 3, branchesRetained 11, errors 0`；`dryRun {workspaceId: ws-a772c2a3dd}` → `scanned 6, eligible 2, alreadyClean 4`；零控制台错误。
+- **尚未完成（如实列出）**：清理按工作区筛选依赖 `run.workspaceId` 精确匹配（无 workspaceId 的旧 run 只会在全部工作区范围被扫到）；结果文案不重复显示工作区名；`工作区「X」：扫描 N 个运行：…` 两个全角冒号略重复；预览「未结束」含待审批/待验收（无细分）；删掉工作区筛选后的清理预览数字不含其它工作区（设计如此）。
 
 ## 2.17.0 验收证据（2026-12-24）
 

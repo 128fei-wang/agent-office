@@ -43,6 +43,8 @@
 | 2026-12-24 | 晚间功能测试（部署 2.15.0）：`POST /code/runs` 不带 `baseBranch` 新建 code run（「派 Worker」留空 Base 分支同理） | 默认基准取工作区创建时快照 `workspace.base = feat/mission-delivery`（12/16 旧提交 `8558293`，无 `web/`）→ setup `pnpm --dir web install` 失败 `No such file or directory`；且与合并目标（仓库当前分支 `dev`）不一致 | 默认基准 = 仓库当前分支 HEAD，与 merge target 一致 | 中 | v2.16.0（T2160-1/T2160-2） | 已修复（新 run `cr-61a06e7b4e`：`baseCommit` = dev HEAD `4becaf4`、`setupStatus: succeeded`、worktree 有 `web/`；placeholder 同步） | `wt/func/verify_2160.cjs` / `wt/v2160-gate.log` |
 | 2026-12-24 | 晚间功能测试（部署 2.16.0）：工作树看板失败卡片（worktree 已释放）点「查看改动」 | 抽屉显示原始错误 `加载改动失败：worktree_missing (409)：worktree is missing`，未用已有 `codeRunErrorMessage` 中文映射 | `worktree_missing` 等已知 code 显示中文解释（工作区已不存在，无法执行 Git 操作） | 低 | v2.17.0（T2170-1） | 已修复（真机 verify_2170：`friendly_error=true`） | `wt/func/verify_2170.cjs` / `wt/v2170-gate.log` |
 | 2026-12-24 | 晨间报告已知限制：命令面板「最近使用」无手动清除入口 | `localStorage['agent-office.palette.recent.v1']` 只能被覆盖/越积越多 | 命令面板提供「清除最近使用命令」 | 低 | v2.17.0（T2170-2） | 已修复（执行后 recent 键 `null`，重开无「最近使用」分组） | `wt/func/verify_2170.cjs` |
+| 2026-12-24 | 晚间功能测试（部署 2.17.0）：工作树看板选工作区 demo-clean → 点「清理旧工作树」 | 预览仍「扫描 185 个运行…」并清理全部工作区（`cleanup` 无工作区参数），与筛选不符；「进行中 5 个」实为 `waiting_approval` 待审批 | 清理跟随工作区筛选且文案标明工作区；文案改「未结束」 | 中 | v2.18.0（T2180-1/T2180-2） | 已修复（真机：demo-clean 预览「工作区「demo-clean」：扫描 6 个运行…（未结束 0 个…）」） | `wt/func/verify_2180.cjs` / `wt/v2180-gate2.log` |
+| 2026-12-25 | v2.18.0 自查（门禁 #1 启动后）：清理预览打开时切换工作区筛选 | 清理面板不重置：预览仍是旧工作区数字，点确认却按新工作区清理 | 切换筛选重置清理状态 | 中 | v2.18.0（T2180-3） | 已修复（`handleFilterChange` 重置；真机 `panel_reset_on_filter_change=true`） | `wt/func/verify_2180.cjs` |
 
 ## 开工前预判观察项（重点验证，未发生不记入上表）
 
