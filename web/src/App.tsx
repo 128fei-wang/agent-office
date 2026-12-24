@@ -2003,8 +2003,11 @@ export default function App() {
           }))}
           loadCards={(workspaceId) =>
             api
-              .listWorkbenchWorktrees({ workspaceId: workspaceId || undefined })
-              .then((response) => response.cards || [])
+              .listWorkbenchWorktrees({ workspaceId: workspaceId || undefined, limit: 200 })
+              .then((response) => ({
+                cards: response.cards || [],
+                total: typeof response.total === 'number' ? response.total : undefined
+              }))
           }
           onOpenCard={openWorktreeCard}
           onOpenDiff={(card) => setWorktreeDiffCard(card)}

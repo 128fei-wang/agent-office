@@ -2454,12 +2454,27 @@ export interface WorkbenchWorktreesResponse {
   ok?: boolean;
   cards: WorkbenchWorktreeCard[];
   count: number;
+  total?: number;
+  hasMore?: boolean;
   generatedAt?: string;
 }
 
 export interface WorktreeCleanupRequest {
   dryRun?: boolean;
   keepDays?: number;
+}
+
+export interface WorktreeCleanupPlan {
+  inspected: number;
+  unknown: number;
+  releaseWorktrees: number;
+  alreadyReleasedWorktrees: number;
+  retainWorktrees: number;
+  retainWorktreeReasons: Record<string, number>;
+  deleteBranches: number;
+  retainBranches: number;
+  retainBranchReasons: Record<string, number>;
+  absentBranches: number;
 }
 
 export interface WorktreeCleanupResponse {
@@ -2482,6 +2497,7 @@ export interface WorktreeCleanupResponse {
   branchRetainReasons?: Record<string, number>;
   errors: number;
   errorSamples?: string[];
+  plan?: WorktreeCleanupPlan;
 }
 
 export interface WorkbenchRaceAgentInput {

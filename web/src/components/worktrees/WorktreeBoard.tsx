@@ -29,12 +29,15 @@ import {
 } from './worktreeUtils';
 import './worktrees.css';
 
+export type WorktreeCardsResult =
+  WorktreeCardData[] | { cards: WorktreeCardData[]; total?: number };
+
 export interface WorktreeBoardProps {
   open: boolean;
   onClose: () => void;
   active?: boolean;
   workspaces?: WorktreeWorkspaceOption[];
-  loadCards: (workspaceId: string) => Promise<WorktreeCardData[]>;
+  loadCards: (workspaceId: string) => Promise<WorktreeCardsResult>;
   onOpenCard?: (card: WorktreeCardData) => void;
   onOpenDiff?: (card: WorktreeCardData) => void;
   onOpenDelivery?: (codeRunId: string) => void;
@@ -51,6 +54,44 @@ const EMPTY_WORKSPACES: WorktreeWorkspaceOption[] = [];
 function isDocumentHidden(): boolean {
   if (typeof document === 'undefined') return false;
   return Boolean(document.hidden) || document.visibilityState === 'hidden';
+}
+
+function cleanupConfirmMessage(preview: WorktreeCleanupResponse): {
+  text: string;
+  actionable: boolean;
+} {
+  const plan = preview.plan;
+  if (plan) {
+    const release = plan.releaseWorktrees ?? 0;
+    const del = plan.deleteBranches ?? 0;
+    const unknown = plan.unknown ?? 0;
+    const retain = (plan.retainWorktrees ?? 0) + (plan.retainBranches ?? 0);
+    const actionable = release + del + unknown > 0;
+    if (actionable) {
+      let text = `扫描 ${preview.scanned} 个运行：可释放 ${release} 个工作树、删除 ${del} 个分支`;
+      if (unknown > 0) text += `、${unknown} 个待检查`;
+      if (retain > 0) text += `；另有 ${retain} 个含未提交/未合入改动会自动保留`;
+      text += `（进行中 ${preview.keptActive} 个、保留期内 ${preview.keptRecent} 个会跳过）。`;
+      return { text, actionable: true };
+    }
+    let text = `扫描 ${preview.scanned} 个运行：没有可释放的工作树或可删除的分支`;
+    if (retain > 0) {
+      text += `（${retain} 个含未提交/未合入改动会自动保留；进行中 ${preview.keptActive} 个、保留期内 ${preview.keptRecent} 个会跳过）。`;
+    } else {
+      text += `（进行中 ${preview.keptActive} 个、保留期内 ${preview.keptRecent} 个会跳过）。`;
+    }
+    return { text, actionable: false };
+  }
+  if (preview.eligible > 0) {
+    return {
+      text: `扫描 ${preview.scanned} 个运行：可清理 ${preview.eligible} 个已结束运行的工作树与分支（进行中 ${preview.keptActive} 个、保留期内 ${preview.keptRecent} 个会跳过）。含未提交改动或未合入提交的会被自动保留。`,
+      actionable: true
+    };
+  }
+  return {
+    text: `扫描 ${preview.scanned} 个运行：没有需要清理的旧工作树或分支（进行中 ${preview.keptActive} 个、保留期内 ${preview.keptRecent} 个会跳过）。`,
+    actionable: false
+  };
 }
 
 function loadErrorText(err: unknown): string {
@@ -90,6 +131,7 @@ export function WorktreeBoard({
   const [searchQuery, setSearchQuery] = useState(initialFilters.query);
   const [sortMode, setSortMode] = useState<WorktreeSortMode>(initialFilters.sort);
   const [cards, setCards] = useState<WorktreeCardData[]>([]);
+  const [total, setTotal] = useState<number | null>(null);
   const [loading, setLoading] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState('');
@@ -140,7 +182,18 @@ export function WorktreeBoard({
       try {
         const result = await loadCardsRef.current(targetWorkspaceId);
         if (!mountedRef.current || seq !== seqRef.current) return;
-        setCards(Array.isArray(result) ? result : []);
+        if (Array.isArray(result)) {
+          setCards(result);
+          setTotal(null);
+        } else if (result && Array.isArray(result.cards)) {
+          setCards(result.cards);
+          setTotal(
+            typeof result.total === 'number' && Number.isFinite(result.total) ? result.total : null
+          );
+        } else {
+          setCards([]);
+          setTotal(null);
+        }
         setLoaded(true);
       } catch (err) {
         if (!mountedRef.current || seq !== seqRef.current) return;
@@ -224,6 +277,7 @@ export function WorktreeBoard({
       filterRef.current = next;
       setWorkspaceFilter(next);
       setCards([]);
+      setTotal(null);
       setLoaded(false);
       setError('');
       initialDoneRef.current = false;
@@ -384,7 +438,12 @@ export function WorktreeBoard({
     [visibleCards, workspaces]
   );
   const reviewCount = statusCounts.review;
-  const summary = `${cards.length} 个工作树${reviewCount > 0 ? ` · ${reviewCount} 个待验收` : ''}`;
+  const summary =
+    total !== null && total > cards.length
+      ? `${cards.length} / ${total} 个工作树${reviewCount > 0 ? ` · ${reviewCount} 个待验收` : ''}（仅显示前 ${cards.length} 个）`
+      : `${cards.length} 个工作树${reviewCount > 0 ? ` · ${reviewCount} 个待验收` : ''}`;
+  const cleanupConfirm =
+    cleanupPhase === 'confirm' && cleanupPreview ? cleanupConfirmMessage(cleanupPreview) : null;
   const showInitialLoading = !loaded && !error;
   const showEmpty = !showInitialLoading && !error && cards.length === 0;
   const cleanupBusy = cleanupPhase === 'previewing' || cleanupPhase === 'running';
@@ -493,20 +552,9 @@ export function WorktreeBoard({
               </span>
             </div>
           ) : null}
-          {cleanupPhase === 'confirm' && cleanupPreview ? (
+          {cleanupConfirm ? (
             <div className="ao-worktree-cleanup" data-testid="worktree-cleanup-panel">
-              {cleanupPreview.eligible > 0 ? (
-                <p className="ao-worktree-cleanup__text">
-                  扫描 {cleanupPreview.scanned} 个运行：可清理 {cleanupPreview.eligible}{' '}
-                  个已结束运行的工作树与分支（进行中 {cleanupPreview.keptActive} 个、保留期内{' '}
-                  {cleanupPreview.keptRecent} 个会跳过）。含未提交改动或未合入提交的会被自动保留。
-                </p>
-              ) : (
-                <p className="ao-worktree-cleanup__text">
-                  扫描 {cleanupPreview.scanned} 个运行：没有需要清理的旧工作树或分支（进行中{' '}
-                  {cleanupPreview.keptActive} 个、保留期内 {cleanupPreview.keptRecent} 个会跳过）。
-                </p>
-              )}
+              <p className="ao-worktree-cleanup__text">{cleanupConfirm.text}</p>
               <div className="ao-worktree-cleanup__actions">
                 <button
                   type="button"
@@ -515,9 +563,9 @@ export function WorktreeBoard({
                   disabled={cleanupBusy}
                   onClick={handleCleanupCancel}
                 >
-                  {cleanupPreview.eligible > 0 ? '取消' : '关闭'}
+                  {cleanupConfirm.actionable ? '取消' : '关闭'}
                 </button>
-                {cleanupPreview.eligible > 0 ? (
+                {cleanupConfirm.actionable ? (
                   <button
                     type="button"
                     className="ao-worktree-button is-primary"

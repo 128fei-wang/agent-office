@@ -128,6 +128,86 @@ def _has_local_work(store, run, branch_cache=None) -> bool:
     return run.get("branchCleanupState") not in ("deleted", "absent")
 
 
+def _simulate_run(store, run):
+    """Read-only prediction of what a real cleanup would do for one run.
+
+    Returns ``None`` when the store cannot be inspected read-only.
+    """
+    if not isinstance(run, dict):
+        return None
+    inspect = getattr(store, "_inspect_worktree_locked", None)
+    if not callable(inspect):
+        return None
+    run_id = str(run.get("id") or "").strip()
+    find = getattr(store, "_find_run", None)
+    if run_id and callable(find):
+        try:
+            live = find(run_id)
+        except Exception:
+            live = None
+        if isinstance(live, dict):
+            run = live
+    try:
+        lock = getattr(store, "lock", None)
+        if (lock is not None and hasattr(lock, "__enter__") and
+                hasattr(lock, "__exit__")):
+            with lock:
+                inspection = inspect(run)
+        else:
+            inspection = inspect(run)
+    except Exception:
+        return None
+    if not isinstance(inspection, dict):
+        return None
+
+    raw_reasons = inspection.get("retainReasons")
+    reasons = (
+        [item for item in raw_reasons if isinstance(item, str)]
+        if isinstance(raw_reasons, (list, tuple)) else [])
+    exists = bool(inspection.get("exists"))
+    registered = bool(inspection.get("registered"))
+    already_released = bool(
+        run.get("worktreeReleasedAt") or
+        run.get("worktreeState") == "released")
+    if already_released and not exists and not registered:
+        worktree = "already"
+    elif reasons:
+        worktree = "missing" if reasons == ["worktree_missing"] else "retain"
+    elif not exists:
+        worktree = "already"
+    else:
+        worktree = "release"
+
+    branch = "skip"
+    branch_reasons = []
+    if worktree in ("release", "already", "missing"):
+        resource = inspection.get("branchResource")
+        br = resource if isinstance(resource, dict) else {}
+        project_mode = str(inspection.get("projectMode") or "git")
+        if project_mode == "folder":
+            branch = "retain"
+            branch_reasons = ["folder_project"]
+        elif not br.get("exists"):
+            branch = "absent"
+            branch_reasons = []
+        else:
+            raw_branch_reasons = br.get("retainReasons")
+            branch_reasons = (
+                [item for item in raw_branch_reasons if isinstance(item, str)]
+                if isinstance(raw_branch_reasons, (list, tuple)) else [])
+            if br.get("merged") is True:
+                branch_reasons = [
+                    item for item in branch_reasons
+                    if item != "unpushed_commits"]
+            branch = "retain" if branch_reasons else "delete"
+    return {
+        "worktree": worktree,
+        "worktreeReasons": reasons if worktree == "retain" else [],
+        "branch": branch,
+        "branchReasons": branch_reasons if branch == "retain" else [],
+    }
+
+
 def cleanup_worktrees(store, *, dry_run=False, keep_days=0, now=None,
                       released_by="cleanup"):
     """Sweep terminal code runs: release worktree (safety-checked) then
@@ -172,6 +252,16 @@ def cleanup_worktrees(store, *, dry_run=False, keep_days=0, now=None,
     branch_retain_reasons: Dict[str, int] = {}
     errors = 0
     error_samples = []
+    plan_inspected = 0
+    plan_unknown = 0
+    plan_release_worktrees = 0
+    plan_already_worktrees = 0
+    plan_retain_worktrees = 0
+    plan_retain_worktree_reasons: Dict[str, int] = {}
+    plan_delete_branches = 0
+    plan_retain_branches = 0
+    plan_retain_branch_reasons: Dict[str, int] = {}
+    plan_absent_branches = 0
 
     def record_error(value: Any) -> None:
         nonlocal errors
@@ -200,6 +290,31 @@ def cleanup_worktrees(store, *, dry_run=False, keep_days=0, now=None,
         eligible += 1
         _bump(by_status, status)
         if dry_run:
+            simulation = _simulate_run(store, run)
+            if simulation is None:
+                plan_unknown += 1
+            else:
+                plan_inspected += 1
+                worktree = simulation.get("worktree")
+                if worktree == "release":
+                    plan_release_worktrees += 1
+                elif worktree in ("already", "missing"):
+                    plan_already_worktrees += 1
+                elif worktree == "retain":
+                    plan_retain_worktrees += 1
+                    wt_reasons = simulation.get("worktreeReasons") or []
+                    _bump(plan_retain_worktree_reasons,
+                          wt_reasons[0] if wt_reasons else "retained")
+                branch = simulation.get("branch")
+                if branch == "delete":
+                    plan_delete_branches += 1
+                elif branch == "absent":
+                    plan_absent_branches += 1
+                elif branch == "retain":
+                    plan_retain_branches += 1
+                    br_reasons = simulation.get("branchReasons") or []
+                    _bump(plan_retain_branch_reasons,
+                          br_reasons[0] if br_reasons else "branch_retained")
             continue
 
         run_id = str(run.get("id") or "").strip()
@@ -217,11 +332,30 @@ def cleanup_worktrees(store, *, dry_run=False, keep_days=0, now=None,
             record_error("release_run_worktree returned invalid result")
             continue
 
+        attempt_branch = False
         if rel.get("released"):
             if rel.get("already"):
                 already_released += 1
             else:
                 released += 1
+            attempt_branch = True
+        elif rel.get("retained"):
+            raw_reasons = rel.get("reasons")
+            reasons = (
+                [item for item in raw_reasons if isinstance(item, str)]
+                if isinstance(raw_reasons, (list, tuple)) else [])
+            if not reasons:
+                single = rel.get("reason")
+                reasons = [single] if isinstance(single, str) and single else []
+            if reasons == ["worktree_missing"]:
+                # Directory already gone: nothing left to release, and the
+                # branch may still be safe to delete.
+                already_released += 1
+                attempt_branch = True
+            else:
+                retained += 1
+                _bump(retain_reasons, _first_reason(rel, "retained"))
+        if attempt_branch:
             try:
                 br = store.delete_run_branch(
                     run_id, released_by=released_by,
@@ -244,14 +378,11 @@ def cleanup_worktrees(store, *, dry_run=False, keep_days=0, now=None,
                           _first_reason(br, "branch_retained"))
             elif br is not None:
                 record_error("delete_run_branch returned invalid result")
-        elif rel.get("retained"):
-            retained += 1
-            _bump(retain_reasons, _first_reason(rel, "retained"))
 
         if rel.get("ok") is False:
             record_error(_first_reason(rel, "release failed"))
 
-    return {
+    result = {
         "ok": True,
         "dryRun": dry_run,
         "keepDays": keep_days_value,
@@ -272,3 +403,17 @@ def cleanup_worktrees(store, *, dry_run=False, keep_days=0, now=None,
         "errors": errors,
         "errorSamples": error_samples,
     }
+    if dry_run and plan_inspected > 0:
+        result["plan"] = {
+            "inspected": plan_inspected,
+            "unknown": plan_unknown,
+            "releaseWorktrees": plan_release_worktrees,
+            "alreadyReleasedWorktrees": plan_already_worktrees,
+            "retainWorktrees": plan_retain_worktrees,
+            "retainWorktreeReasons": plan_retain_worktree_reasons,
+            "deleteBranches": plan_delete_branches,
+            "retainBranches": plan_retain_branches,
+            "retainBranchReasons": plan_retain_branch_reasons,
+            "absentBranches": plan_absent_branches,
+        }
+    return result

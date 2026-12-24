@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { WorktreeCleanupResponse } from '../../api/types';
+import type { WorktreeCleanupPlan, WorktreeCleanupResponse } from '../../api/types';
 import { WorktreeBoard } from './WorktreeBoard';
 import { WORKTREE_FILTER_STORAGE_KEY, type WorktreeCardData } from './worktreeUtils';
 
@@ -40,6 +40,22 @@ function makeCleanupResponse(
     branchRetainReasons: {},
     errors: 0,
     errorSamples: [],
+    ...overrides
+  };
+}
+
+function makeCleanupPlan(overrides: Partial<WorktreeCleanupPlan> = {}): WorktreeCleanupPlan {
+  return {
+    inspected: 0,
+    unknown: 0,
+    releaseWorktrees: 0,
+    alreadyReleasedWorktrees: 0,
+    retainWorktrees: 0,
+    retainWorktreeReasons: {},
+    deleteBranches: 0,
+    retainBranches: 0,
+    retainBranchReasons: {},
+    absentBranches: 0,
     ...overrides
   };
 }
@@ -1349,6 +1365,236 @@ describe('WorktreeBoard 旧工作树清理（T2130-2）', () => {
     expect(loadCards).toHaveBeenLastCalledWith('ws-1');
     expect(loadCards).toHaveBeenCalledTimes(3);
     expect(screen.getByTestId('worktree-card-ws1-live')).toBeInTheDocument();
+  });
+});
+
+describe('WorktreeBoard 工作树总数与截断提示（T2140-3）', () => {
+  function threeWorkingCards(): WorktreeCardData[] {
+    return [
+      makeCard({ id: 'total-1', title: '任务一', status: 'working' }),
+      makeCard({ id: 'total-2', title: '任务二', status: 'working' }),
+      makeCard({ id: 'total-3', title: '任务三', status: 'working' })
+    ];
+  }
+
+  it('loadCards 返回 { cards, total } 且截断时摘要显示总数与前 N 提示', async () => {
+    const loadCards = vi.fn().mockResolvedValue({ cards: threeWorkingCards(), total: 174 });
+    render(<WorktreeBoard open onClose={vi.fn()} loadCards={loadCards} pollMs={60000} />);
+    await act(async () => {
+      await flushPromises();
+    });
+    expect(screen.getByTestId('worktree-summary')).toHaveTextContent(
+      '3 / 174 个工作树（仅显示前 3 个）'
+    );
+  });
+
+  it('loadCards 返回数组时不显示截断提示', async () => {
+    const loadCards = vi.fn().mockResolvedValue(threeWorkingCards());
+    render(<WorktreeBoard open onClose={vi.fn()} loadCards={loadCards} pollMs={60000} />);
+    await act(async () => {
+      await flushPromises();
+    });
+    const summary = screen.getByTestId('worktree-summary');
+    expect(summary).toHaveTextContent('3 个工作树');
+    expect(summary).not.toHaveTextContent('/');
+    expect(summary).not.toHaveTextContent('仅显示前');
+  });
+
+  it('total 等于已加载数量（未截断）时不显示截断提示', async () => {
+    const loadCards = vi.fn().mockResolvedValue({ cards: threeWorkingCards(), total: 3 });
+    render(<WorktreeBoard open onClose={vi.fn()} loadCards={loadCards} pollMs={60000} />);
+    await act(async () => {
+      await flushPromises();
+    });
+    const summary = screen.getByTestId('worktree-summary');
+    expect(summary).toHaveTextContent('3 个工作树');
+    expect(summary).not.toHaveTextContent('仅显示前');
+  });
+});
+
+describe('WorktreeBoard 清理预览 plan（T2140-3）', () => {
+  it('plan 可执行时如实展示可释放/可删除/自动保留，并允许确认清理', async () => {
+    const loadCards = vi.fn().mockResolvedValue([]);
+    const preview = makeCleanupResponse({
+      scanned: 174,
+      eligible: 5,
+      keptActive: 5,
+      keptRecent: 0,
+      plan: makeCleanupPlan({
+        inspected: 5,
+        unknown: 0,
+        releaseWorktrees: 1,
+        deleteBranches: 2,
+        retainWorktrees: 1,
+        retainBranches: 4
+      })
+    });
+    const cleanupWorktrees = vi
+      .fn()
+      .mockResolvedValueOnce(preview)
+      .mockResolvedValueOnce(makeCleanupResponse({ dryRun: false }));
+    render(
+      <WorktreeBoard
+        open
+        onClose={vi.fn()}
+        loadCards={loadCards}
+        cleanupWorktrees={cleanupWorktrees}
+        pollMs={60000}
+      />
+    );
+    await act(async () => {
+      await flushPromises();
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('worktree-cleanup-open'));
+      await flushPromises();
+    });
+
+    const panel = screen.getByTestId('worktree-cleanup-panel');
+    expect(panel).toHaveTextContent('扫描 174 个运行');
+    expect(panel).toHaveTextContent('可释放 1 个工作树、删除 2 个分支');
+    expect(panel).toHaveTextContent('另有 5 个含未提交/未合入改动会自动保留');
+    expect(panel).toHaveTextContent('进行中 5 个');
+    expect(panel).toHaveTextContent('保留期内 0 个会跳过');
+    expect(screen.getByTestId('worktree-cleanup-confirm')).toHaveTextContent('确认清理');
+    expect(screen.getByTestId('worktree-cleanup-cancel')).toHaveTextContent('取消');
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('worktree-cleanup-confirm'));
+      await flushPromises();
+    });
+    expect(cleanupWorktrees).toHaveBeenNthCalledWith(2, { dryRun: false });
+  });
+
+  it('plan 无可释放/可删除时显示空态、不提供确认清理，关闭按钮回到初始且不执行', async () => {
+    const loadCards = vi.fn().mockResolvedValue([]);
+    const preview = makeCleanupResponse({
+      scanned: 174,
+      eligible: 5,
+      keptActive: 5,
+      keptRecent: 0,
+      plan: makeCleanupPlan({
+        inspected: 5,
+        unknown: 0,
+        releaseWorktrees: 0,
+        deleteBranches: 0,
+        retainWorktrees: 0,
+        retainBranches: 4
+      })
+    });
+    const cleanupWorktrees = vi.fn().mockResolvedValue(preview);
+    render(
+      <WorktreeBoard
+        open
+        onClose={vi.fn()}
+        loadCards={loadCards}
+        cleanupWorktrees={cleanupWorktrees}
+        pollMs={60000}
+      />
+    );
+    await act(async () => {
+      await flushPromises();
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('worktree-cleanup-open'));
+      await flushPromises();
+    });
+
+    const panel = screen.getByTestId('worktree-cleanup-panel');
+    expect(panel).toHaveTextContent('没有可释放的工作树或可删除的分支');
+    expect(panel).toHaveTextContent('4 个含未提交/未合入改动会自动保留');
+    expect(panel).toHaveTextContent('进行中 5 个');
+    expect(screen.queryByTestId('worktree-cleanup-confirm')).not.toBeInTheDocument();
+
+    const cancel = screen.getByTestId('worktree-cleanup-cancel');
+    expect(cancel).toBeVisible();
+    expect(cancel).toHaveTextContent('关闭');
+    fireEvent.click(cancel);
+    expect(screen.queryByTestId('worktree-cleanup-panel')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('worktree-cleanup-result')).not.toBeInTheDocument();
+    expect(cleanupWorktrees).toHaveBeenCalledTimes(1);
+    expect(cleanupWorktrees).not.toHaveBeenCalledWith({ dryRun: false });
+  });
+
+  it('plan 有待检查项（unknown > 0）时仍显示确认清理并提示待检查数量', async () => {
+    const loadCards = vi.fn().mockResolvedValue([]);
+    const preview = makeCleanupResponse({
+      scanned: 174,
+      eligible: 5,
+      keptActive: 5,
+      keptRecent: 0,
+      plan: makeCleanupPlan({
+        inspected: 5,
+        unknown: 2,
+        releaseWorktrees: 0,
+        deleteBranches: 0
+      })
+    });
+    const cleanupWorktrees = vi.fn().mockResolvedValue(preview);
+    render(
+      <WorktreeBoard
+        open
+        onClose={vi.fn()}
+        loadCards={loadCards}
+        cleanupWorktrees={cleanupWorktrees}
+        pollMs={60000}
+      />
+    );
+    await act(async () => {
+      await flushPromises();
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('worktree-cleanup-open'));
+      await flushPromises();
+    });
+
+    const panel = screen.getByTestId('worktree-cleanup-panel');
+    expect(panel).toHaveTextContent('2 个待检查');
+    expect(screen.getByTestId('worktree-cleanup-confirm')).toHaveTextContent('确认清理');
+  });
+
+  it('plan 可执行但无需自动保留时文案不出现「会自动保留」', async () => {
+    const loadCards = vi.fn().mockResolvedValue([]);
+    const preview = makeCleanupResponse({
+      scanned: 174,
+      eligible: 5,
+      keptActive: 5,
+      keptRecent: 0,
+      plan: makeCleanupPlan({
+        inspected: 5,
+        unknown: 0,
+        releaseWorktrees: 2,
+        deleteBranches: 1,
+        retainWorktrees: 0,
+        retainBranches: 0
+      })
+    });
+    const cleanupWorktrees = vi.fn().mockResolvedValue(preview);
+    render(
+      <WorktreeBoard
+        open
+        onClose={vi.fn()}
+        loadCards={loadCards}
+        cleanupWorktrees={cleanupWorktrees}
+        pollMs={60000}
+      />
+    );
+    await act(async () => {
+      await flushPromises();
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('worktree-cleanup-open'));
+      await flushPromises();
+    });
+
+    const panel = screen.getByTestId('worktree-cleanup-panel');
+    expect(panel).toHaveTextContent('可释放 2 个工作树、删除 1 个分支');
+    expect(panel).not.toHaveTextContent('会自动保留');
+    expect(screen.getByTestId('worktree-cleanup-confirm')).toBeInTheDocument();
   });
 });
 
