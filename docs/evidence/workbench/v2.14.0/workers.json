@@ -1,0 +1,73 @@
+{
+  "version": "2.14.0",
+  "sessionId": "ags-6aca9e97759b",
+  "source": "Agent Office workbench /agent-sessions/<id>/workers",
+  "note": "v2.14.0 工作树看板显示全部工作树（limit 200 + total/hasMore）+ 清理预演按只读模拟 plan 如实显示可释放/可删除/自动保留 + worktree_missing 不再卡死分支清理。T2140-1/T2140-2 后端、T2140-3 前端并行，由 Claude Code Worker 完成并经主线程复测 accept（mergedToBase=true）。",
+  "workers": [
+    {
+      "title": "T2140-1 · 清理预演（dryRun）返回可信的 `plan` + `worktree_missing` 只保留不再阻塞分支清理",
+      "dispatchId": "disp-0eaff3b25628",
+      "runId": "run-9993fe8db002",
+      "taskId": "otask-39c8e3b17d81",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-983fdd81d0",
+      "baseBranch": "feature/v2.14-worktree-board-accuracy",
+      "diffStat": "2 files changed, +653 -4",
+      "changedFiles": [
+        "code_cleanup.py",
+        "tests/test_worktree_cleanup.py"
+      ],
+      "error": "",
+      "createdAt": "2026-12-24T11:43:54Z",
+      "endedAt": "2026-12-24T11:45:46Z",
+      "elapsedMs": 112000
+    },
+    {
+      "title": "T2140-2 · 工作树看板 `list_cards` 返回截断前总数 `total` / `hasMore`",
+      "dispatchId": "disp-58b93a169a20",
+      "runId": "run-fa1d98a0d7c9",
+      "taskId": "otask-02dab3bf059f",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-4d52c3588f",
+      "baseBranch": "feature/v2.14-worktree-board-accuracy",
+      "diffStat": "2 files changed, +32 -2",
+      "changedFiles": [
+        "tests/test_worktree_board.py",
+        "worktree_board.py"
+      ],
+      "error": "",
+      "createdAt": "2026-12-24T11:43:55Z",
+      "endedAt": "2026-12-24T11:44:15Z",
+      "elapsedMs": 20000
+    },
+    {
+      "title": "T2140-3 · 工作树看板显示全部工作树（limit 200 + 总数提示）+ 清理预览用后端 `plan` 如实显示可释放/可删除/自动保留",
+      "dispatchId": "disp-9444dfdd7c1f",
+      "runId": "run-237740d2444a",
+      "taskId": "otask-54989162cfea",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-a8eaa2ff84",
+      "baseBranch": "feature/v2.14-worktree-board-accuracy",
+      "diffStat": "4 files changed, +334 -21",
+      "changedFiles": [
+        "web/src/App.tsx",
+        "web/src/api/types.ts",
+        "web/src/components/worktrees/WorktreeBoard.test.tsx",
+        "web/src/components/worktrees/WorktreeBoard.tsx"
+      ],
+      "error": "",
+      "createdAt": "2026-12-24T11:43:56Z",
+      "endedAt": "2026-12-24T11:45:08Z",
+      "elapsedMs": 72000
+    }
+  ]
+}

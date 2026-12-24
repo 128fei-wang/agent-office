@@ -563,10 +563,10 @@ bash scripts/deep-check.sh
 
 ## 2.14.0（2026-12-24）
 
-最近一次本机结果（2026-12-24，2.14.0）：Python 全量待回填；前端待回填；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在干净 worktree 执行。
+最近一次本机结果（2026-12-24，2.14.0）：Python 全量 1219 项 OK；前端 131 文件 / 1623 项 Vitest + 20 套真实 bridge E2E 通过；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在提交 `ffadab5` 的干净 worktree 执行。
 - 新增（2.14.0，看板总数 + 清理预演 plan）：`worktree_board.list_cards` 响应 `total`/`hasMore`；`App.tsx` 看板 `limit: 200` 并把 `total` 传入 `WorktreeBoard`；`code_cleanup._simulate_run` 只读模拟 → dryRun `plan`；`worktree_missing` 只保留的 run 计入 `alreadyReleased` 并尝试 `delete_run_branch`；`WorktreeBoard` 预览按 `plan` 显示可释放/可删除/自动保留与空态；`bridge.py` 未改动。
 - Python 全量（2026-12-24）：`python3 -m unittest discover -s tests` **1219 项 OK（482.278s）**。
 - 前端检查（2026-12-24）：`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1623 项 Vitest**、lint、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
-- 三轮发布门禁：待回填。
-- 部署与真实入口走查：待回填。
-- 2.14.0 尚未完成：待回填。
+- 三轮发布门禁（2026-12-24）：`RELEASE GATE: PASS (2.14.0)` **3/3 轮**一次通过（约 42 分钟；S1 行数预算 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1219 项 OK 477.081s；S2 隔离 bridge 3/3 页面 1.4s；S5 安装副本 3/3 页面 1.2s；S6 三轮 1219 项 OK 472.233s / 479.133s / 478.508s + 45/45 浏览器自检页 31.0s / 31.1s / 30.9s；S7 无密钥样式字符串；S8 health version=2.14.0 bootId=be524649；S9 通过）。
+- 部署与真实入口走查（2026-12-24）：同步安装副本到 `AgentOffice.app/Contents/Resources/app`（Synced 2.14.0，`6c688a3` 合入 `dev`），重启 bridge（pid 54469）/ serve（pid 54472）；`/health` `ok=true version=2.14.0 bootId=b3a73d5011901bb9`，根页面 200；看板「177 个工作树 · 5 个待验收」、卡片 177 张（此前 50）；清理预览按 `plan`「可释放 0 个工作树、删除 2 个分支；另有 6 个会自动保留」→ 执行 1.3s →「删除分支 1 个，保留分支 7 个；错误 0 个」→ 再次预览「可释放 0 个工作树、删除 1 个分支」；`full_walk.cjs` 17/17；零控制台错误。
+- 2.14.0 尚未完成：预览对 prunable（目录缺失但仍登记）分支预测 delete 而执行被 `worktree_present` 保留（`cr-b4a57d0c77`）→ v2.14.1；`plan` 的 retain 原因在预览统一显示为「含未提交/未合入改动」；不估算释放字节。

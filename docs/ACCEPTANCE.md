@@ -66,8 +66,8 @@
 - **清理预演 plan**：`code_cleanup._simulate_run` 只读模拟 + dryRun summary `plan`（仅有模拟成功时出现）；执行路径 `retained` 且 reasons 仅 `worktree_missing` → `alreadyReleased` + 尝试删分支；`WorktreeBoard` 预览按 plan 文案/确认按钮/空态。
 - **工作台作业**：T2140-1（`disp-0eaff3b25628` → `3557f22`，2 文件 +653 -4）、T2140-2（`disp-58b93a169a20` → `0359a74`，2 文件 +32 -2）、T2140-3（`disp-9444dfdd7c1f` → `2db036e`，4 文件 +334 -21）由 Claude Code Worker 并行完成并经主线程复测 accept。
 - **独立复验（2026-12-24，提交 `ffadab5` 的干净 worktree）**：`python3 -m unittest discover -s tests` **1219 项 OK（482.278s）**；`pnpm --dir web test --run` **131 个测试文件 / 1623 项 Vitest 通过**；`pnpm --dir web typecheck` / `lint` / `format:check` / `build` 通过；`bash scripts/check-web.sh` 全绿（mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009）。
-- **发布门禁与部署**：待回填。
-- **尚未完成（如实列出）**：待回填。
+- **发布门禁与部署**：`RELEASE GATE: PASS (2.14.0)` **3/3 轮**一次通过（约 42 分钟；S1 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1219 项 OK 477.081s；S2 隔离 bridge 3/3 页面 1.4s；S5 安装副本 3/3 页面 1.2s；S6 三轮 1219 项 OK 472.233s / 479.133s / 478.508s + 45/45 浏览器自检页 31.0s / 31.1s / 30.9s；S7 无密钥；S8 health version=2.14.0 bootId=be524649；S9 通过）；`--no-ff` 合入 `dev`（`6c688a3`），`scripts/sync-local.sh` 同步 2.14.0 到安装副本，重启 bridge（pid 54469）/ serve（pid 54472），`/health` `version=2.14.0 bootId=b3a73d5011901bb9`、根页面 200；真实走查：看板摘要「177 个工作树 · 5 个待验收」、chip「全部 177 待验收 5 进行中 1 失败 43 已完成 128」、卡片 177 张（此前 50）；清理预览「可释放 0 个工作树、删除 2 个分支；另有 6 个含未提交/未合入改动会自动保留（进行中 5 个…）」→ 执行 1.3s →「已释放 0 个工作树（原本已释放 8），保留 0 个；删除分支 1 个，保留分支 7 个；错误 0 个」→ 再次预览「可释放 0 个工作树、删除 1 个分支；另有 6 个…」；`full_walk.cjs` 17/17；零控制台错误。
+- **尚未完成（如实列出）**：预览多算 1 个可删分支——`cr-b4a57d0c77` 目录已缺失但 Git 仍登记为 prunable（`registered=True`），`delete_run_branch` 返回 retained `worktree_present`（→ v2.14.1 T2141-1 陈旧登记 prune 自愈）；`plan` 的 retain 原因在预览文案里统一显示为「含未提交/未合入改动」；清理仍不估算释放字节。
 
 ## 2.13.2 验收证据（2026-12-24）
 
