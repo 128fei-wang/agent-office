@@ -62,3 +62,11 @@ ROUNDS=3 CHROME_BIN="$HOME/.local/lib/chrome-headless-shell-mac-arm64/chrome-hea
 # 部署版探针（需 127.0.0.1:8787/5173 运行）
 cd /Users/hashmai/Desktop/claude-work/wt/func && bash final_sweep.sh
 ```
+
+## 7. 建议的下一步（可选）
+
+1. 公网外部 Agent 第二台机器端到端实测（手机热点 / 另一台电脑）：真实 `join → 派任务 → 回传`。
+2. 命令面板查询同时命中运行与命令时，考虑让精确/前缀匹配的命令排在运行之前（当前运行优先，需选第二项）。
+3. 清理：保留分支原因在预览中也做细分（当前统一显示「含未提交/未合入改动会自动保留」）；`_directory_size` 可加遍历上限。
+4. `~/.agent-office` 旧数据迁移：`workspace.base` 旧快照可清理；`MainSessionView` 既有 eslint warning 可顺手修复。
+5. 稳定公网入口：配置自有 cloudflared named tunnel / 反向代理替代 localhost.run 回退。
