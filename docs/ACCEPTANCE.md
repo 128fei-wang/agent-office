@@ -64,9 +64,9 @@
 
 - **命令面板搜索全部运行**：`commandItems.ts` `BuildCommandItemsOptions { runLimit?: number }`；`buildCommandItems` 有 `runLimit` 时运行上限 = `Math.max(0, Math.floor(runLimit))` 且不 slice(50)，无则原行为；`CommandPalette.tsx` `searchItems`（`runLimit: runs.length`）+ 非空查询走 `filterCommandItems(searchItems, query)`（`filteredItems` 与 `handleQueryChange` 两处一致）。
 - **工作台作业**：T2120-1（`disp-fa76c34a55b4` → `8b059a7`，4 文件 +163 -9）由 Claude Code Worker 完成并经主线程复测 accept。
-- **独立复验（2026-12-24）**：待回填。
+- **独立复验（2026-12-24，提交 `c063d81` 的干净 worktree）**：`python3 -m unittest discover -s tests` **1162 项 OK（467.820s）**；`pnpm --dir web test --run` **131 个测试文件 / 1608 项 Vitest 通过**；`pnpm --dir web typecheck` / `lint` / `format:check` / `build` 通过；`bash scripts/check-web.sh` 全绿（mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。（首次并行跑 check-web 时 E2E 响应 20s 超时并残留 5174 端口进程，清理后单独重跑通过。）
 - **发布门禁与部署**：待回填。
-- **尚未完成（如实列出）**：待回填。
+- **尚未完成（如实列出）**：搜索集不改变空查询的 50 条展示上限（仅非空查询全量）；运行搜索仍未索引 transcript/消息正文；无后端改动。
 
 ## 2.11.0 验收证据（2026-12-24）
 

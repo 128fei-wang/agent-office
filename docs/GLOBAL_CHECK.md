@@ -523,10 +523,10 @@ bash scripts/deep-check.sh
 
 ## 2.12.0（2026-12-24）
 
-最近一次本机结果（2026-12-24，2.12.0）：Python 全量待回填；前端待回填；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在干净 worktree 执行。
+最近一次本机结果（2026-12-24，2.12.0）：Python 全量 1162 项 OK；前端 131 文件 / 1608 项 Vitest + 20 套真实 bridge E2E 通过；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在提交 `c063d81` 的干净 worktree 执行。
 - 新增（2.12.0，搜索全部运行）：命令面板非空查询使用全量运行搜索集（`runLimit: runs.length`，不被 50 条默认容量截断），空查询与最近使用路径不变；无后端改动。
-- Python 全量（2026-12-24）：待回填。
-- 前端检查（2026-12-24）：待回填。
+- Python 全量（2026-12-24）：`python3 -m unittest discover -s tests` **1162 项 OK（467.820s）**。
+- 前端检查（2026-12-24）：`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1608 项 Vitest**、lint、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
 - 三轮发布门禁：待回填。
 - 部署与真实入口走查：待回填。
-- 2.12.0 尚未完成：待回填。
+- 2.12.0 尚未完成：空查询仍限 50 条展示；运行搜索不索引 transcript 正文。
