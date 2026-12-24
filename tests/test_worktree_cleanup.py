@@ -55,6 +55,7 @@ class FakeStore:
         self.calls = []
         self.release_calls = []
         self.branch_calls = []
+        self.branch_call_args = []
 
     def list_runs(self, workspace_id="", reconcile=True):
         self.calls.append(("list_runs", workspace_id, reconcile))
@@ -76,9 +77,14 @@ class FakeStore:
             }
         return dict(result)
 
-    def delete_run_branch(self, run_id, released_by=""):
-        self.calls.append(("delete_run_branch", run_id, released_by))
+    def delete_run_branch(self, run_id, released_by="",
+                          allow_merged_unpushed=False):
+        self.calls.append((
+            "delete_run_branch", run_id, released_by,
+            allow_merged_unpushed))
         self.branch_calls.append(run_id)
+        self.branch_call_args.append(
+            (run_id, released_by, allow_merged_unpushed))
         if run_id in self.branch_errors:
             raise self.branch_errors[run_id]
         result = self.branch_results.get(run_id)
@@ -123,6 +129,14 @@ class CleanupWorktreesTest(unittest.TestCase):
             if call[0] == "release_run_worktree":
                 self.assertEqual(call[2], "cleanup")
                 self.assertEqual(call[3], "cleanup")
+            if call[0] == "delete_run_branch":
+                self.assertEqual(call[2], "cleanup")
+                self.assertTrue(call[3])
+        self.assertEqual(store.branch_call_args, [
+            ("cr-done", "cleanup", True),
+            ("cr-failed", "cleanup", True),
+            ("cr-cancelled", "cleanup", True),
+        ])
 
     def test_keep_days_uses_ended_at_or_created_at_and_invalid_is_old(self):
         day = 86400
@@ -367,6 +381,29 @@ class CleanupWorktreesTest(unittest.TestCase):
         self.assertEqual(summary["branchesDeleted"], 1)
         self.assertEqual(store.branch_calls, ["cr-1"])
 
+    def test_delete_run_branch_passes_allow_merged_unpushed_true(self):
+        runs = [run_row("cr-merged", "done"), run_row("cr-unmerged", "done")]
+        store = FakeStore(
+            runs,
+            branch_results={
+                "cr-unmerged": {
+                    "ok": True, "deleted": False, "already": False,
+                    "retained": True, "state": "retained",
+                    "reason": "", "reasons": ["unmerged_commits"],
+                },
+            })
+        summary = code_cleanup.cleanup_worktrees(
+            store, now=NOW, released_by="tester")
+
+        self.assertEqual(store.branch_call_args, [
+            ("cr-merged", "tester", True),
+            ("cr-unmerged", "tester", True),
+        ])
+        self.assertEqual(summary["branchesDeleted"], 1)
+        self.assertEqual(summary["branchesRetained"], 1)
+        self.assertEqual(summary["branchRetainReasons"],
+                         {"unmerged_commits": 1})
+
 
 class FakeBoardWorkspaces:
     def __init__(self, runs):
@@ -383,8 +420,10 @@ class FakeBoardWorkspaces:
         return {"ok": True, "released": True, "already": False,
                 "retained": False, "state": "released", "reason": reason}
 
-    def delete_run_branch(self, run_id, released_by=""):
-        self.calls.append(("delete_run_branch", run_id))
+    def delete_run_branch(self, run_id, released_by="",
+                          allow_merged_unpushed=False):
+        self.calls.append(
+            ("delete_run_branch", run_id, allow_merged_unpushed))
         return {"ok": True, "deleted": True, "already": False,
                 "retained": False, "state": "deleted", "reason": ""}
 
@@ -438,7 +477,7 @@ class WorktreeBoardCleanupTest(unittest.TestCase):
         self.assertEqual(executed["branchesDeleted"], 1)
         self.assertIn(("release_run_worktree", "cr-old", "cleanup"),
                       store.calls)
-        self.assertIn(("delete_run_branch", "cr-old"), store.calls)
+        self.assertIn(("delete_run_branch", "cr-old", True), store.calls)
 
     def test_dry_run_truthiness_and_defaults(self):
         store = FakeBoardWorkspaces([run_row("cr-1", "done")])

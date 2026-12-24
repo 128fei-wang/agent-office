@@ -2970,8 +2970,16 @@ class CodeWorkspaceStore:
                 "branch": inspection.get("branch") or "",
             }
 
-    def delete_run_branch(self, run_id, released_by=""):
-        """Delete a merged, pushed branch only after non-force safety checks."""
+    def delete_run_branch(self, run_id, released_by="",
+                          allow_merged_unpushed=False):
+        """Delete a merged, pushed branch only after non-force safety checks.
+
+        When ``allow_merged_unpushed`` is true and the branch HEAD is merged
+        into the local merge target, a branch that was never pushed to a
+        remote is acceptable: ``unpushed_commits`` alone no longer retains it
+        (all other retain reasons still apply, and deletion stays non-force
+        via ``git branch -d``).
+        """
         with self.lock:
             run = self._find_run(run_id)
             if not run:
@@ -2998,6 +3006,10 @@ class CodeWorkspaceStore:
                 "inspection": inspection,
                 "branchResource": branch_resource,
             }
+            if allow_merged_unpushed and branch_resource.get("merged") is True:
+                base["reasons"] = [
+                    reason for reason in base["reasons"]
+                    if reason != "unpushed_commits"]
             if inspection.get("projectMode") == "folder":
                 base.update({
                     "retained": True,
