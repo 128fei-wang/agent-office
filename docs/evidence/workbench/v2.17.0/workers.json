@@ -1,0 +1,52 @@
+{
+  "version": "2.17.0",
+  "sessionId": "ags-6aca9e97759b",
+  "source": "Agent Office workbench /agent-sessions/<id>/workers",
+  "note": "v2.17.0 工作树「查看改动」失败提示中文化（WorktreeDiffDrawer 用 codeRunErrorMessage）+ 命令面板「清除最近使用命令」（clearRecentCommandIds + App baseCommandActions）。T2170-1/T2170-2 并行，由 Claude Code Worker 完成并经主线程复测 accept（mergedToBase=true）。",
+  "workers": [
+    {
+      "title": "T2170-1 · 工作树查看改动失败提示中文化（codeRunErrorMessage）",
+      "dispatchId": "disp-a09224d45b1b",
+      "runId": "run-dd83eabb7e60",
+      "taskId": "otask-6eb9274ef8a7",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-9e3a8a7ecd",
+      "baseBranch": "feature/v2.17.0-diff-error-palette-clear",
+      "diffStat": "2 files changed, +29 -2",
+      "changedFiles": [
+        "web/src/components/worktrees/WorktreeDiffDrawer.test.tsx",
+        "web/src/components/worktrees/WorktreeDiffDrawer.tsx"
+      ],
+      "error": "",
+      "createdAt": "2026-12-24T15:43:50Z",
+      "endedAt": "2026-12-24T15:44:20Z",
+      "elapsedMs": 30000
+    },
+    {
+      "title": "T2170-2 · 命令面板新增「清除最近使用命令」",
+      "dispatchId": "disp-e8444aed3914",
+      "runId": "run-1fd1158ca8df",
+      "taskId": "otask-9c23f68d09c5",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-469983bf49",
+      "baseBranch": "feature/v2.17.0-diff-error-palette-clear",
+      "diffStat": "4 files changed, +94 -1",
+      "changedFiles": [
+        "web/src/App.tsx",
+        "web/src/components/commandpalette/CommandPalette.test.tsx",
+        "web/src/components/commandpalette/recentCommands.test.ts",
+        "web/src/components/commandpalette/recentCommands.ts"
+      ],
+      "error": "",
+      "createdAt": "2026-12-24T15:43:52Z",
+      "endedAt": "2026-12-24T15:45:07Z",
+      "elapsedMs": 75000
+    }
+  ]
+}

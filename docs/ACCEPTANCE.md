@@ -66,8 +66,8 @@
 - **命令面板清除最近使用**：`recentCommands.clearRecentCommandIds()`；`App.tsx` `baseCommandActions` 新增 `clear-recent-commands`（「清除最近使用命令」）；`recentCommands.test.ts` / `CommandPalette.test.tsx` 覆盖。
 - **工作台作业**：T2170-1（`disp-a09224d45b1b` → `514c760`，2 文件 +29 -2）、T2170-2（`disp-e8444aed3914` → `0d1120c`，4 文件 +94 -1）由 Claude Code Worker 并行完成并经主线程复测 accept。
 - **独立复验（2026-12-24，提交 `c5e71d9` 的干净 worktree）**：`python3 -m unittest discover -s tests` **1228 项 OK（482.045s）**；`pnpm --dir web test --run` **131 个测试文件 / 1637 项 Vitest 通过**；`pnpm --dir web typecheck` / `lint` / `format:check` / `build` 通过；`bash scripts/check-web.sh` 全绿（mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009）。
-- **发布门禁与部署**：待回填。
-- **尚未完成（如实列出）**：待回填。
+- **发布门禁与部署**：`RELEASE GATE: PASS (2.17.0)` **3/3 轮**一次通过（约 39 分钟；S1 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1228 项 OK 484.280s；S2 隔离 bridge 3/3 页面 1.4s；S5 安装副本 3/3 页面 1.1s；S6 三轮 1228 项 OK 476.088s / 478.210s / 475.646s + 45/45 浏览器自检页 31.0s / 31.4s / 31.1s；S8 health version=2.17.0 bootId=09c3f769；S9 通过）；`--no-ff` 合入 `dev`（`540345b`），`scripts/sync-local.sh` 同步 2.17.0 到安装副本，重启 bridge（pid 54786）/ serve（pid 54793），`/health` `version=2.17.0 bootId=6be22831a4c73048`、根页面 200；真实走查：失败卡片「查看改动」→「加载改动失败：工作区已不存在，无法执行 Git 操作（worktree_missing (409)：worktree is missing） 重试」；命令面板执行「清除最近使用命令」→ recent 键 `null` → 重开无「最近使用」分组；零 JS 控制台错误（1 条为 409 资源记录，预期）。
+- **尚未完成（如实列出）**：命令面板中运行结果仍排在命令之前（查询同时命中运行标题需选第二项，未调整排序）；`codeRunErrorMessage` 仍附带英文诊断括号；其他同前。
 
 ## 2.16.0 验收证据（2026-12-24）
 
