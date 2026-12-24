@@ -66,8 +66,8 @@
 - **清理释放体积**：`code_cleanup._directory_size` + dryRun `plan.reclaimableBytes`；`WorktreeCleanupPlan.reclaimableBytes?`；`WorktreeBoard.formatReclaimableBytes` + 预览文案「可释放 N 个工作树（约 X）」。
 - **工作台作业**：T2150-1（`disp-98c692b37123` → `ac0b686`，3 文件 +162 -95）、T2150-2（`disp-67d3beeb625b` → `7892436`，2 文件 +92 -0）、T2150-3（`disp-43d36f9027e6` → `0aff4e8`，3 文件 +147 -2）由 Claude Code Worker 并行完成并经主线程复测 accept。
 - **独立复验（2026-12-24，提交 `4cc0cc7` 的干净 worktree）**：`python3 -m unittest discover -s tests` **1225 项 OK（479.183s）**；`pnpm --dir web test --run` **131 个测试文件 / 1631 项 Vitest 通过**；`pnpm --dir web typecheck` / `lint` / `format:check` / `build` 通过；`bash scripts/check-web.sh` 全绿（mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009）。
-- **发布门禁与部署**：待回填。
-- **尚未完成（如实列出）**：待回填。
+- **发布门禁与部署**：`RELEASE GATE: PASS (2.15.0)` **3/3 轮**一次通过（约 40 分钟；S1 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1225 项 OK 476.051s；S2 隔离 bridge 3/3 页面 1.2s；S5 安装副本 3/3 页面 1.1s；S6 三轮 1225 项 OK 477.645s / 477.303s / 475.795s + 45/45 浏览器自检页 31.0s / 30.8s / 31.1s；S8 health version=2.15.0 bootId=7163d065；S9 通过）；`--no-ff` 合入 `dev`（`1b49334`），`scripts/sync-local.sh` 同步 2.15.0 到安装副本，重启 bridge（pid 59265）/ serve（pid 59268），`/health` `version=2.15.0 bootId=68d4bababb90df9c`、根页面 200；真实走查：diff 抽屉行号「2003」单行显示（`rows 177 / fourDigit 142`、`maxHeight 19px`、`--ao-diff-num-width: 4.2ch`，修复前 75px）；清理预览「可释放 0 个工作树、删除 1 个分支…」→ 执行 1.3s →「删除分支 1 个，保留分支 8 个；错误 0 个」→ 空态；探针 run（`autoReleasePolicy: retain`）→ 预览「可释放 1 个工作树（约 28.1 MB）、删除 1 个分支…」→ 执行 1.8s →「已释放 1 个工作树（原本已释放 8），保留 0 个；删除分支 1 个，保留分支 8 个；错误 0 个」→ 空态；零控制台错误。
+- **尚未完成（如实列出）**：`reclaimableBytes` 只统计 `worktree == "release"` 的目录（`already/missing` 不计）；`_directory_size` 逐文件遍历无上限（超大目录会慢）；本机 worker worktree 完成后自动释放（auto-release），体积提示主要在 `autoReleasePolicy=retain` / 释放失败 / 旧 run 时出现；预览「进行中 N 个」含待验收/等待审批；另发现默认 base 取工作区创建时快照导致新建 run 从旧提交建 worktree 失败（→ v2.16.0）。
 
 ## 2.14.1 验收证据（2026-12-24）
 

@@ -583,10 +583,10 @@ bash scripts/deep-check.sh
 
 ## 2.15.0（2026-12-24）
 
-最近一次本机结果（2026-12-24，2.15.0）：Python 全量待回填；前端待回填；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在干净 worktree 执行。
+最近一次本机结果（2026-12-24，2.15.0）：Python 全量 1225 项 OK；前端 131 文件 / 1631 项 Vitest + 20 套真实 bridge E2E 通过；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在提交 `4cc0cc7` 的干净 worktree 执行。
 - 新增（2.15.0，Diff 行号槽 + 清理释放体积）：`DiffViewer` 每文件行号列宽 `--ao-diff-num-width` + `.ao-diff-row__num` nowrap（修复 4 位以上行号竖排）；`code_cleanup._directory_size` → dryRun `plan.reclaimableBytes`；`WorktreeBoard` 预览显示「可释放 N 个工作树（约 X）」；`bridge.py` 未改动。
 - Python 全量（2026-12-24）：`python3 -m unittest discover -s tests` **1225 项 OK（479.183s）**。
 - 前端检查（2026-12-24）：`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1631 项 Vitest**、lint、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
-- 三轮发布门禁：待回填。
-- 部署与真实入口走查：待回填。
-- 2.15.0 尚未完成：待回填。
+- 三轮发布门禁（2026-12-24）：`RELEASE GATE: PASS (2.15.0)` **3/3 轮**一次通过（约 40 分钟；S1 行数预算 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1225 项 OK 476.051s；S2 隔离 bridge 3/3 页面 1.2s；S5 安装副本 3/3 页面 1.1s；S6 三轮 1225 项 OK 477.645s / 477.303s / 475.795s + 45/45 浏览器自检页 31.0s / 30.8s / 31.1s；S8 health version=2.15.0 bootId=7163d065；S9 通过）。
+- 部署与真实入口走查（2026-12-24）：同步安装副本（Synced 2.15.0，`1b49334` 合入 `dev`），重启 bridge（pid 59265）/ serve（pid 59268）；`/health` `ok=true version=2.15.0 bootId=68d4bababb90df9c`，根页面 200；diff 抽屉行号 4 位单行（`maxHeight 19px`、`--ao-diff-num-width: 4.2ch`）；清理预览「可释放 0 个工作树、删除 1 个分支」→ 执行 1.3s →「删除分支 1 个，保留分支 8 个」→ 空态；探针 run 预览「可释放 1 个工作树（约 28.1 MB）、删除 1 个分支」→ 执行 1.8s →「已释放 1 个工作树（原本已释放 8）…删除分支 1 个，保留分支 8 个」→ 空态；零控制台错误。
+- 2.15.0 尚未完成：`reclaimableBytes` 仅计 `release` 目录；`_directory_size` 无遍历上限；worker worktree 自动释放使体积提示少见；「进行中」含待验收；默认 base 取工作区快照导致新建 run 失败（→ v2.16.0）。

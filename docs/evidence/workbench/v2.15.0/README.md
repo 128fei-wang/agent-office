@@ -1,0 +1,18 @@
+# v2.15.0 工作台作业证据（2026-12-24）
+
+- 工作台：本机 Agent Office 2.14.1 基线 → 功能测试修复（Diff 行号槽换行修复 + 清理预演 `plan.reclaimableBytes` 估算与预览显示）→ 同步部署 2.15.0；开发主会话 `ags-6aca9e97759b`；任务单 `docs/workbench/tasks/v2.15.0/`；分支 `feature/v2.15.0-diff-gutter-cleanup-bytes`（从 `dev` v2.14.1 `d44acb4` 切出），主线程复测后 3 个任务 `accept`（`mergedToBase=true`），发布时 `--no-ff` 合入 `dev`（`1b49334`）。
+- 发现（2026-12-24 晚间真机功能测试，部署 2.14.1）：
+  1. 工作树看板 → 卡片「查看改动」→ 只读 diff 抽屉：`web/src/App.tsx` 行号 2003+ 的**行号逐位竖排**（"2003" 占 4 行、`height: 75px`、`width: 21px`）——`review.css` `.ao-diff-row__num` 写死 `width: 3.2ch` 且继承 `overflow-wrap: anywhere`；同一 `DiffViewer` 也被 `ChangesPane` / `MainSessionChangesPanel` 复用。
+  2. 清理预演 `plan` 没有「能腾出多少空间」（「尚未完成」清单中的「不估算释放字节」）。
+- 任务（Claude Code Worker，3 个任务并行）：
+  - T2150-1 前端 `DiffViewer.tsx` / `review.css` / `DiffViewer.test.tsx`：每个文件 `visibleFiles.map` 里按最大行号位数算 `digits = Math.max(3, String(maxLine).length)`、`--ao-diff-num-width: `${digits + 0.2}ch`` 写到该文件 `.ao-diff__scroll`；`.ao-diff-row__num` → `width: var(--ao-diff-num-width, 3.2ch)` + `white-space: nowrap`（3 文件 +162 -95）：`disp-98c692b37123` → `ac0b686`。
+  - T2150-2 后端 `code_cleanup.py`：新增 `_directory_size(path)`（`os.walk(followlinks=False)` 仅累计 `stat.S_ISREG` 的 `st_size`）+ dryRun 对 `worktree == "release"` 累加 → `plan.reclaimableBytes`（2 文件 +92 -0）：`disp-67d3beeb625b` → `7892436`。
+  - T2150-3 前端 `api/types.ts` / `WorktreeBoard.tsx` / `WorktreeBoard.test.tsx`：`WorktreeCleanupPlan.reclaimableBytes?: number`；`formatReclaimableBytes`（B/KB/MB/GB/TB，>=100 取整否则 1 位小数）；预览 actionable 文案「可释放 N 个工作树（约 X MB）、删除 M 个分支」（3 文件 +147 -2）：`disp-43d36f9027e6` → `0aff4e8`。
+- 独立复验（提交 `4cc0cc7` 干净 worktree）：`python3 -m unittest discover -s tests` 1225 项 OK（479.183s）；`bash scripts/check-web.sh` 全绿（131 测试文件 / 1631 项 Vitest、mock E2E + 20 套真实 bridge E2E）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
+- 发布门禁：`ROUNDS=3 CHROME_BIN=... bash scripts/release-gate.sh` → `RELEASE GATE: PASS (2.15.0)` **3/3 轮**一次通过（22:09–22:49 约 40 分钟；S1 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1225 项 OK 476.051s；S2 隔离 bridge 3/3 页面 1.2s；S5 安装副本 3/3 页面 1.1s；S6 三轮 1225 项 OK 477.645s / 477.303s / 475.795s + 45/45 浏览器自检页 31.0s / 30.8s / 31.1s；S7 无密钥样式字符串；S8 health version=2.15.0 bootId=7163d065；S9 通过）。
+- 部署（2026-12-24）：`--no-ff` 合入 `dev`（`1b49334`）；`scripts/sync-local.sh` 同步 2.15.0 到安装副本；重启 bridge（pid 59265）/ serve（pid 59268）；`/health` `version=2.15.0 bootId=68d4bababb90df9c`，根页面 200。
+- 真实入口走查（部署后）：
+  - `wt/func/verify_2150.cjs`：`version_2_15_0=true`；diff 抽屉行号 `rows 177 / fourDigit 142`（sample `2475`…）`maxHeight 19px`（修复前 75px）、`--ao-diff-num-width: 4.2ch`；清理预览「扫描 181 个运行：可释放 0 个工作树、删除 1 个分支；另有 8 个含未提交/未合入改动会自动保留（进行中 5 个、保留期内 0 个会跳过）。」→ 执行 1.3s →「已释放 0 个工作树（原本已释放 9），保留 0 个；删除分支 1 个，保留分支 8 个；错误 0 个。」→ 再次预览空态（无「确认清理」，按钮「关闭」）；零控制台错误。
+  - 体积显示走查：`POST /code/runs`（`agentCmd: "true"`、`permission: "review"`、`autoReleasePolicy: "retain"`）创建探针 run `cr-7e5512f4ea`（setup hook 失败 → worktree 保留）：dryRun `plan.reclaimableBytes: 29515204` → UI 预览「扫描 182 个运行：可释放 1 个工作树（约 28.1 MB）、删除 1 个分支；另有 8 个含未提交/未合入改动会自动保留（进行中 5 个、保留期内 0 个会跳过）。」→ 执行 1.8s →「已释放 1 个工作树（原本已释放 8），保留 0 个；删除分支 1 个，保留分支 8 个；错误 0 个。」→ 再预览空态、无「确认清理」；`code/worktrees` 0 个目录、`ao/cr-7e5512f4ea` 分支已删；零控制台错误。
+  - 走查新发现（→ v2.16.0）：该探针 run 未带 `baseBranch` 时默认 base 取工作区创建时快照 `workspace.base = feat/mission-delivery`（12/16 旧提交 `8558293`，无 `web/` 目录）→ `orca.yaml` setup `pnpm --dir web install` 失败 `No such file or directory`（`setupStatus: failed`）；工作区「派 Worker」留空 Base 分支同样会中招，且默认 base 与 `_merge_target_ref` 回退的当前分支（`dev`）不一致。
+- 发布证据：`docs/ACCEPTANCE.md` §2.15.0、`docs/GLOBAL_CHECK.md` §2.15.0；机器可读摘要 `workers.json`（脱敏）。

@@ -1,0 +1,73 @@
+{
+  "version": "2.15.0",
+  "sessionId": "ags-6aca9e97759b",
+  "source": "Agent Office workbench /agent-sessions/<id>/workers",
+  "note": "v2.15.0 Diff 行号槽换行修复（DiffViewer 每文件 --ao-diff-num-width + nowrap）+ 清理预演 plan.reclaimableBytes（_directory_size 估算）+ WorktreeBoard 预览显示「可释放 N 个工作树（约 X）」。T2150-1/T2150-2/T2150-3 并行，由 Claude Code Worker 完成并经主线程复测 accept（mergedToBase=true）。",
+  "workers": [
+    {
+      "title": "T2150-3 · 清理预览显示可释放体积（`plan.reclaimableBytes` → 「可释放 1 个工作树（约 1.5 MB）」）",
+      "dispatchId": "disp-43d36f9027e6",
+      "runId": "run-7f165af2be4b",
+      "taskId": "otask-a9abbc770f79",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-29c6b1e09d",
+      "baseBranch": "feature/v2.15.0-diff-gutter-cleanup-bytes",
+      "diffStat": "3 files changed, +147 -2",
+      "changedFiles": [
+        "web/src/api/types.ts",
+        "web/src/components/worktrees/WorktreeBoard.test.tsx",
+        "web/src/components/worktrees/WorktreeBoard.tsx"
+      ],
+      "error": "",
+      "createdAt": "2026-12-24T13:52:15Z",
+      "endedAt": "2026-12-24T13:52:54Z",
+      "elapsedMs": 39000
+    },
+    {
+      "title": "T2150-2 · 清理预演 `plan` 增加 `reclaimableBytes`（将释放的 worktree 目录大小，尽力估算）",
+      "dispatchId": "disp-67d3beeb625b",
+      "runId": "run-9252f4f4ebe9",
+      "taskId": "otask-d5ce2080cd0c",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-bab2abad86",
+      "baseBranch": "feature/v2.15.0-diff-gutter-cleanup-bytes",
+      "diffStat": "2 files changed, +92 -0",
+      "changedFiles": [
+        "code_cleanup.py",
+        "tests/test_worktree_cleanup.py"
+      ],
+      "error": "",
+      "createdAt": "2026-12-24T13:52:14Z",
+      "endedAt": "2026-12-24T13:52:49Z",
+      "elapsedMs": 35000
+    },
+    {
+      "title": "T2150-1 · Diff 视图行号槽换行修复（4 位以上行号逐位竖排、行高被撑到 4 倍）",
+      "dispatchId": "disp-98c692b37123",
+      "runId": "run-f299493c11ec",
+      "taskId": "otask-92c3745afd6c",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-2f7b1b671d",
+      "baseBranch": "feature/v2.15.0-diff-gutter-cleanup-bytes",
+      "diffStat": "3 files changed, +162 -95",
+      "changedFiles": [
+        "web/src/components/review/DiffViewer.test.tsx",
+        "web/src/components/review/DiffViewer.tsx",
+        "web/src/components/review/review.css"
+      ],
+      "error": "",
+      "createdAt": "2026-12-24T13:52:13Z",
+      "endedAt": "2026-12-24T13:53:06Z",
+      "elapsedMs": 53000
+    }
+  ]
+}
