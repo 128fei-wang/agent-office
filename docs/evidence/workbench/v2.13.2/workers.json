@@ -1,0 +1,51 @@
+{
+  "version": "2.13.2",
+  "sessionId": "ags-6aca9e97759b",
+  "source": "Agent Office workbench /agent-sessions/<id>/workers",
+  "note": "v2.13.2 功能测试修复：清理预演只统计仍有 worktree 目录或分支的 run（alreadyClean 跳过）+ 预览零空态隐藏确认清理。T2132-1 后端、T2132-2 前端并行，由 Claude Code Worker 完成并经主线程复测 accept（mergedToBase=true）。",
+  "workers": [
+    {
+      "title": "T2132-1 · 清理预演只算有本地对象的 run",
+      "dispatchId": "disp-ac87fe0d2f69",
+      "runId": "run-ab6a8bf281a4",
+      "taskId": "otask-e9ed2fec1f25",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-8ea8182d23",
+      "baseBranch": "feature/v2.13.2-cleanup-accuracy",
+      "diffStat": "2 files changed, +178 -0",
+      "changedFiles": [
+        "code_cleanup.py",
+        "tests/test_worktree_cleanup.py"
+      ],
+      "error": "",
+      "createdAt": "2026-12-24T10:30:58Z",
+      "endedAt": "2026-12-24T10:31:31Z",
+      "elapsedMs": 32000
+    },
+    {
+      "title": "T2132-2 · 清理预览空态 UI",
+      "dispatchId": "disp-b6af07e07719",
+      "runId": "run-1d53ce241fa9",
+      "taskId": "otask-b866a3166232",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-0b71116ffe",
+      "baseBranch": "feature/v2.13.2-cleanup-accuracy",
+      "diffStat": "3 files changed, +85 -17",
+      "changedFiles": [
+        "web/src/api/types.ts",
+        "web/src/components/worktrees/WorktreeBoard.test.tsx",
+        "web/src/components/worktrees/WorktreeBoard.tsx"
+      ],
+      "error": "",
+      "createdAt": "2026-12-24T10:31:00Z",
+      "endedAt": "2026-12-24T10:31:29Z",
+      "elapsedMs": 29000
+    }
+  ]
+}

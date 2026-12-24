@@ -66,7 +66,7 @@
 - **预览空态**：`WorktreeBoard.tsx` `eligible === 0` 分支文案 + 隐藏 `worktree-cleanup-confirm` + 取消按钮文案「关闭」；`api/types.ts` `alreadyClean?: number`。
 - **工作台作业**：T2132-1（`disp-ac87fe0d2f69` → `284f149`，2 文件 +178 -0）、T2132-2（`disp-b6af07e07719` → `434df48`，3 文件 +85 -17）由 Claude Code Worker 并行完成并经主线程复测 accept。
 - **独立复验（2026-12-24，提交 `a431bc8` 的干净 worktree）**：`python3 -m unittest discover -s tests` **1198 项 OK（481.507s）**；`pnpm --dir web test --run` **131 个测试文件 / 1616 项 Vitest 通过**；`pnpm --dir web typecheck` / `lint` / `format:check` / `build` 通过；`bash scripts/check-web.sh` 全绿（mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。（首次并行/机器负载下真实 bridge 黄金流程 20s 等待超时并残留 5174 端口进程，清理后单独重跑通过。）
-- **发布门禁与部署**：待回填。
+- **发布门禁与部署**：`RELEASE GATE: PASS (2.13.2)` **3/3 轮**一次通过（约 39 分钟；S1 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1198 项 OK 473.475s；S2 隔离 bridge 3/3 页面 1.4s；S5 安装副本 3/3 页面 1.1s；S6 三轮 1198 项 OK 473.531s / 473.193s / 477.647s + 45/45 浏览器自检页 31.1s / 31.0s / 31.0s；S7 无密钥；S8 health version=2.13.2 bootId=80d61f35；S9 通过）；`--no-ff` 合入 `dev`（`2bec09a`），`scripts/sync-local.sh` 同步 2.13.2 到安装副本，重启 bridge（pid 50029）/ serve（pid 50032），`/health` `version=2.13.2 bootId=01b2b7797b1fdc84`、根页面 200；真实走查：`dryRun` → `scanned 174, eligible 6, keptActive 5, alreadyClean 163, byStatus {done 4, failed 2}`（修复前 `eligible 167`）；UI 确认执行 0.8s（修复前 74s）→「已释放 0 个工作树（原本已释放 3），保留 3 个；删除分支 1 个，保留分支 2 个；错误 0 个」→ 卡片刷新；零控制台错误。说明：安全保留的工作树/分支仍会被计入 eligible（文案已说明会被自动保留）。
 - **尚未完成（如实列出）**：`_has_local_work` 分支探测在真实 store 上按 repo 缓存 `for-each-ref`（仅首次每 repo 一次 git 调用）；fake store 回退 `branchCleanupState`；清理仍不估算释放字节；无其它改动。
 
 ## 2.13.1 验收证据（2026-12-24）

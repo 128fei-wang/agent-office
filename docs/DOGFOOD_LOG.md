@@ -36,6 +36,7 @@
 | 2026-12-24 | 全量走查 `deep_probe2.cjs`：⌘K 搜旧运行 `T200-5`（本机 80 条运行） | 0 条结果（`buildCommandItems` 先按 50−actionItems 截断运行再过滤，容量外旧运行搜不到） | 非空查询覆盖全部运行 | 中 | v2.12.0（T2120-1） | 已修复（`verify_2120.cjs`：`T200-5` 命中 1 条 `run:run-c6152c973f26`） | `wt/func/final-sweep.log` |
 | 2026-12-24 | 晨间自查：`~/.agent-office/code/worktrees/` / `ao/cr-*` 分支 | Worker 工作树 102 个（8.0GB）、`git worktree list` 167、`ao/cr` 分支 155，无批量清理入口（仅 Worker 详情逐个释放） | 一键清理旧工作树与分支（预览→确认→结果），不安全的自动保留 | 中 | v2.13.0（T2130-1/T2130-2） | 已修复（工作树释放 65 个、8.0G→2.6G；v2.13.1 二次清理删除分支 80 个，`ao/cr-*` 156→83） | `wt/func/verify_2130.cjs` / `wt/v2130-gate2.log` / `wt/v2131-gate.log` |
 | 2026-12-24 | v2.13.0 门禁第 1 次 round 1 browser suite：`dev-features.html`「MCP connection test」 | 页面只轮询 40×300ms=12s，门禁加压下 MCP stdio 启动超时 | 等待预算放宽（120×300ms=36s） | 中（测试页） | v2.13.0（`8f07adb`） | 已修复（第 2 次门禁 3/3 PASS） | `wt/v2130-gate.log` |
+| 2026-12-24 | 晚间功能测试：全量清理本机 worktree/分支后，工作树看板点「清理旧工作树」 | 预览仍显示「可清理 167 个已结束运行的工作树与分支」，确认执行空跑 74s 返回 0 | 只统计真正还有 worktree 目录或分支的 run；没有时显示空态且无「确认清理」 | 中 | v2.13.2（T2132-1/T2132-2） | 已修复（dryRun eligible 6 / alreadyClean 163；执行 0.8s） | `wt/func/verify_2130.cjs` / `wt/v2132-gate.log` |
 
 ## 开工前预判观察项（重点验证，未发生不记入上表）
 

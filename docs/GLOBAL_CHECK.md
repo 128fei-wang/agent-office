@@ -557,6 +557,6 @@ bash scripts/deep-check.sh
 - 新增（2.13.2，清理预演准确计数 + 空态）：`code_cleanup` 只把仍有 worktree 目录或分支的终态 run 计入 `eligible`，其余计 `alreadyClean` 并跳过；`WorktreeBoard` 预览 `eligible === 0` 显示空态且无「确认清理」；`bridge.py` 未改动。
 - Python 全量（2026-12-24）：`python3 -m unittest discover -s tests` **1198 项 OK（481.507s）**。
 - 前端检查（2026-12-24）：`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1616 项 Vitest**、lint、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
-- 三轮发布门禁：待回填。
-- 部署与真实入口走查：待回填。
+- 三轮发布门禁（2026-12-24）：`RELEASE GATE: PASS (2.13.2)` **3/3 轮**一次通过（约 39 分钟；S1 行数预算 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1198 项 OK 473.475s；S2 隔离 bridge 3/3 页面 1.4s；S5 安装副本 3/3 页面 1.1s；S6 三轮 1198 项 OK 473.531s / 473.193s / 477.647s + 45/45 浏览器自检页 31.1s / 31.0s / 31.0s；S7 无密钥样式字符串；S8 health version=2.13.2 bootId=80d61f35；S9 通过）。
+- 部署与真实入口走查（2026-12-24）：同步安装副本到 `AgentOffice.app/Contents/Resources/app`（Synced 2.13.2，`2bec09a` 合入 `dev`），重启 bridge（pid 50029）/ serve（pid 50032）；`/health` `ok=true version=2.13.2 bootId=01b2b7797b1fdc84`，根页面 200；`cleanup dryRun`：eligible 6（修复前 167）、alreadyClean 163；UI 执行 0.8s（修复前 74s）→ 删除分支 1、保留 3 工作树/2 分支、错误 0。
 - 2.13.2 尚未完成：`_has_local_work` 的 fake store 回退 `branchCleanupState`；不估算释放字节。
