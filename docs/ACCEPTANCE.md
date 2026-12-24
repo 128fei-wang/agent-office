@@ -60,6 +60,15 @@
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
 
+## 2.13.0 验收证据（2026-12-24）
+
+- **后端批量清理**：`code_cleanup.py` `cleanup_worktrees`（终态集合、keep_days 截止、dry-run 零写调用、逐个 `release_run_worktree`→`delete_run_branch`、异常隔离计数）；`worktree_board.py` `_cleanup_keep_days` 校验（拒绝 bool/负数/小数/超界/非数字，接受数字字符串）与 `cleanup_worktrees`；`extension_runtime.py` `_dispatch_workbench` 新增 `cleanup` action（POST；GET 405）。
+- **工作树看板 UI**：`WorktreeBoard.tsx` `WorktreeBoardProps.cleanupWorktrees?`、`cleanupPhase` 状态机、`worktree-cleanup-open/panel/confirm/cancel/result/dismiss/error`；`App.tsx` 传入 `api.cleanupWorkbenchWorktrees`；`api/types.ts`/`api/client.ts` 新类型与请求（timeoutMs 120000）。
+- **工作台作业**：T2130-1（`disp-5caaf363f70b` → `34cd5b3`，4 文件 +854 -0）、T2130-2（`disp-51db9ef0919a` → `17ae51b`，6 文件 +573 -0）由 Claude Code Worker 并行完成并经主线程复测 accept。
+- **独立复验（2026-12-24）**：待回填。
+- **发布门禁与部署**：待回填。
+- **尚未完成（如实列出）**：待回填。
+
 ## 2.12.0 验收证据（2026-12-24）
 
 - **命令面板搜索全部运行**：`commandItems.ts` `BuildCommandItemsOptions { runLimit?: number }`；`buildCommandItems` 有 `runLimit` 时运行上限 = `Math.max(0, Math.floor(runLimit))` 且不 slice(50)，无则原行为；`CommandPalette.tsx` `searchItems`（`runLimit: runs.length`）+ 非空查询走 `filterCommandItems(searchItems, query)`（`filteredItems` 与 `handleQueryChange` 两处一致）。

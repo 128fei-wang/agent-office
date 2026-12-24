@@ -1,5 +1,16 @@
 # Changelog
 
+## [2.13.0] - 2026-12-24
+
+### 旧 Worker worktree / 分支批量清理（dry-run 预览 → 确认执行）（v2.13.0）
+
+- **后端批量清理**：新增 `code_cleanup.py` `cleanup_worktrees(store, dry_run, keep_days, now)`——遍历 `CodeWorkspaceStore.list_runs()`，仅终态 run（`done`/`failed`/`cancelled`/`canceled`/`stopped`/`timeout`/`timed_out`；其它计 `keptActive`；`keep_days>0` 时保留期内计 `keptRecent`）为候选；`dryRun` 不调用任何写原语只出统计；执行时逐个调用既有安全原语 `release_run_worktree(run_id, reason="cleanup", released_by="cleanup")`（内置安全检查：未提交改动/未合入提交/活动运行时自动 `retained` 并给出 `retainReasons`）与 `delete_run_branch(run_id)`（仅删已合入安全分支），汇总 `released`/`alreadyReleased`/`retained`/`retainReasons`/`branchesDeleted`/`branchesRetained`/`branchesAbsent`/`errors`/`errorSamples`；单个 run 失败不中断。
+- **API**：`POST /extensions/workbench/cleanup`（body `{dryRun?: bool, keepDays?: int 0–3650}`，经既有浏览器会话+Origin 鉴权）→ `WorktreeBoard.cleanup_worktrees(body)`（`bad_keep_days` 400 / `workbench_unavailable` 503 / `cleanup_failed` 500）；`bridge.py` 不改（行数 21564 ≤ 21564）。
+- **工作树看板 UI**：头部新增「清理旧工作树」按钮（`worktree-cleanup-open`）→ `dryRun:true` 预览面板（`worktree-cleanup-panel` 显示 scanned/eligible/keptActive/keptRecent）→ 确认（`worktree-cleanup-confirm`）/取消（`worktree-cleanup-cancel`）→ 结果（`worktree-cleanup-result`：已释放/原本已释放/保留/删除分支/保留分支/错误）并刷新卡片；错误 `worktree-cleanup-error`（中文 errorMessage）；`api/types.ts` 新增 `WorktreeCleanupRequest/Response`，`api/client.ts` 新增 `cleanupWorkbenchWorktrees`。
+- **测试**：`tests/test_worktree_cleanup.py` 24 项（假 store 调用轨迹/保留原因/继续执行/校验/路由）+ `tests.test_worktree_board` 35 项通过；worktrees 165 项（新增清理 UI 用例）通过。
+- **开发作业**：T2130-1（`disp-5caaf363f70b` → `34cd5b3`，4 文件 +854 -0）、T2130-2（`disp-51db9ef0919a` → `17ae51b`，6 文件 +573 -0）2 个任务并行（后端 + 前端），由 Claude Code Worker 完成，主线程复测后 accept（`mergedToBase=true`）；任务单 `docs/workbench/tasks/v2.13/`。
+- **验证（2.13.0）**：待回填。
+
 ## [2.12.0] - 2026-12-24
 
 ### 命令面板可搜到全部运行（突破 50 条默认容量截断）（v2.12.0）

@@ -530,3 +530,13 @@ bash scripts/deep-check.sh
 - 三轮发布门禁（2026-12-24）：`RELEASE GATE: PASS (2.12.0)` **3/3 轮**一次通过（约 33 分钟；S1 行数预算 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1162 项 OK 457.304s；S2 隔离 bridge 3/3 页面 1.4s；S5 安装副本 3/3 页面 1.1s；S6 三轮 1162 项 OK 460.292s / 462.237s / 461.568s + 45/45 浏览器自检页 30.3s / 29.8s / 30.3s；S7 无密钥样式字符串；S8 health version=2.12.0 bootId=1b7c8535；S9 通过）。
 - 部署与真实入口走查（2026-12-24）：同步安装副本到 `AgentOffice.app/Contents/Resources/app`（Synced 2.12.0，`449697a` 合入 `dev`），重启 bridge（pid 15372）/ serve（pid 15375）；`/health` `ok=true version=2.12.0 bootId=9719198e87b9049a`，根页面 200；`verify_2120.cjs`：⌘K 搜旧运行 `T200-5` 命中 1 条（修复前 0）、空查询导航/操作仍在；零控制台错误。
 - 2.12.0 尚未完成：空查询仍限 50 条展示；运行搜索不索引 transcript 正文。
+
+## 2.13.0（2026-12-24）
+
+最近一次本机结果（2026-12-24，2.13.0）：Python 全量待回填；前端待回填；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在干净 worktree 执行。
+- 新增（2.13.0，旧 Worker worktree / 分支批量清理）：`code_cleanup.py` + `POST /extensions/workbench/cleanup`（dryRun / keepDays）+ 工作树看板「清理旧工作树」交互（预览→确认→结果+刷新）；复用既有安全原语自动保留未提交/未合入/活动工作树；`bridge.py` 未改动。
+- Python 全量（2026-12-24）：待回填。
+- 前端检查（2026-12-24）：待回填。
+- 三轮发布门禁：待回填。
+- 部署与真实入口走查：待回填。
+- 2.13.0 尚未完成：待回填。
