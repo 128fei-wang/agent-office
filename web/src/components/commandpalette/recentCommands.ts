@@ -54,6 +54,16 @@ export function saveRecentCommandIds(ids: readonly string[]): void {
   }
 }
 
+/** 清空最近使用记录（移除 localStorage 键）；无 window / 存储不可用时静默忽略。 */
+export function clearRecentCommandIds(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(RECENT_COMMANDS_KEY);
+  } catch {
+    // localStorage 不可用时静默忽略，不影响面板使用。
+  }
+}
+
 /**
  * 记录一次命令执行：把 id 放到最前并移除旧位置，去重后截断到 MAX_RECENT_COMMANDS。
  * 空白 id 返回原列表的浅拷贝；不修改入参数组。

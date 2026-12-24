@@ -3,7 +3,7 @@ import { useState, type ReactElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentSessionSummary, RunSummary } from '../../api/types';
 import { CommandPalette, type CommandAction, type CommandPaletteProps } from './CommandPalette';
-import { RECENT_COMMANDS_KEY } from './recentCommands';
+import { clearRecentCommandIds, RECENT_COMMANDS_KEY } from './recentCommands';
 import { buildSessionCommands } from './sessionCommands';
 
 const runs: RunSummary[] = [
@@ -530,6 +530,49 @@ describe('CommandPalette', () => {
       'run:run-1',
       'run:run-2',
       'action:mailbox'
+    ]);
+  });
+
+  it('执行「清除最近使用命令」后关闭再打开，空查询不再出现最近使用分组', () => {
+    const { actions } = makeActions();
+    actions.push(
+      { id: 'view-worktrees', label: '工作树', group: '导航', run: vi.fn() },
+      {
+        id: 'clear-recent-commands',
+        label: '清除最近使用命令',
+        keywords: ['clear', 'recent', 'history', 'palette', '清除', '清空', '最近使用'],
+        group: '操作',
+        run: () => {
+          clearRecentCommandIds();
+        }
+      }
+    );
+    window.localStorage.setItem(
+      RECENT_COMMANDS_KEY,
+      JSON.stringify(['view-worktrees', 'action:new'])
+    );
+    const { rerender, props } = setup({ actions });
+    const input = screen.getByTestId('command-palette-input');
+
+    fireEvent.change(input, { target: { value: '清除最近使用' } });
+    expect(optionIds()).toEqual(['clear-recent-commands']);
+
+    fireEvent.click(optionElement('clear-recent-commands')!);
+
+    expect(window.localStorage.getItem(RECENT_COMMANDS_KEY)).toBeNull();
+
+    reopen(rerender, props);
+
+    expect(
+      screen.queryAllByTestId('command-palette-group').map((group) => group.textContent)
+    ).not.toContain('最近使用');
+    expect(optionIds()).toEqual([
+      'run:run-1',
+      'run:run-2',
+      'action:new',
+      'action:mailbox',
+      'clear-recent-commands',
+      'view-worktrees'
     ]);
   });
 
