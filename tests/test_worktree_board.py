@@ -752,13 +752,20 @@ class ListCardsTest(unittest.TestCase):
                 "cr-blocked", "cr-review2", "cr-review", "cr-working",
                 "cr-failed", "cr-done2", "cr-done", "cr-idle",
             ])
+        self.assertEqual(result["count"], 8)
+        self.assertEqual(result["total"], 8)
+        self.assertIs(result["hasMore"], False)
         limited = board.list_cards(limit=3)
         self.assertEqual(limited["count"], 3)
+        self.assertEqual(limited["total"], 8)
+        self.assertIs(limited["hasMore"], True)
         self.assertEqual(
             [card["codeRunId"] for card in limited["cards"]],
             ["cr-blocked", "cr-review2", "cr-review"])
         clamped_low = board.list_cards(limit=0)
         self.assertEqual(clamped_low["count"], 1)
+        self.assertEqual(clamped_low["total"], 8)
+        self.assertIs(clamped_low["hasMore"], True)
         self.assertEqual(
             [card["codeRunId"] for card in clamped_low["cards"]],
             ["cr-blocked"])
@@ -783,6 +790,13 @@ class ListCardsTest(unittest.TestCase):
         clamped_high = many_board.list_cards(limit=999)
         self.assertEqual(clamped_high["count"], 200)
         self.assertEqual(len(clamped_high["cards"]), 200)
+        self.assertEqual(clamped_high["total"], 205)
+        self.assertIs(clamped_high["hasMore"], True)
+        exact_limit = many_board.list_cards(limit=205)
+        self.assertEqual(exact_limit["count"], 200)
+        self.assertEqual(len(exact_limit["cards"]), 200)
+        self.assertEqual(exact_limit["total"], 205)
+        self.assertIs(exact_limit["hasMore"], True)
 
     def test_folder_project_and_standalone_cards(self):
         workspaces = FakeWorkspaces(
@@ -956,6 +970,8 @@ class ListCardsTest(unittest.TestCase):
             self.tmp, orchestration=FakeOrchStore(), workspaces=workspaces)
         result = board.list_cards("ws-2")
         self.assertEqual(result["count"], 1)
+        self.assertEqual(result["total"], 1)
+        self.assertIs(result["hasMore"], False)
         self.assertEqual(result["cards"][0]["codeRunId"], "cr-2")
         self.assertEqual(result["cards"][0]["workspaceName"], "Repo Two")
         self.assertIn(("list_runs", "ws-2"), workspaces.calls)
@@ -968,10 +984,15 @@ class ListCardsTest(unittest.TestCase):
         result = empty_board.list_cards()
         self.assertEqual(result["cards"], [])
         self.assertEqual(result["count"], 0)
+        self.assertEqual(result["total"], 0)
+        self.assertIs(result["hasMore"], False)
         self.assertRegex(result["generatedAt"], r"T\d{2}:\d{2}:\d{2}Z$")
         none_ws = WorktreeBoard(
             self.tmp, orchestration=FakeOrchStore(), workspaces=None)
-        self.assertEqual(none_ws.list_cards()["cards"], [])
+        none_ws_result = none_ws.list_cards()
+        self.assertEqual(none_ws_result["cards"], [])
+        self.assertEqual(none_ws_result["total"], 0)
+        self.assertIs(none_ws_result["hasMore"], False)
 
         full_board = WorktreeBoard(
             self.tmp,

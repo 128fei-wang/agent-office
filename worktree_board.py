@@ -542,7 +542,13 @@ class WorktreeBoard:
     def list_cards(self, workspace_id="", limit=50) -> Dict[str, Any]:
         generated_at = _now_iso()
         if self.orchestration is None or self.workspaces is None:
-            return {"cards": [], "count": 0, "generatedAt": generated_at}
+            return {
+                "cards": [],
+                "count": 0,
+                "total": 0,
+                "hasMore": False,
+                "generatedAt": generated_at,
+            }
         workspace_id = _text(workspace_id, 120)
         limit_value = _int(limit, 50) if limit is not None else 50
         limit_value = max(1, min(200, limit_value))
@@ -655,10 +661,13 @@ class WorktreeBoard:
             STATUS_WEIGHT.get(card.get("status"), 5),
             -_ts_key(card.get("updatedAt")),
         ))
+        total = len(cards)
         cards = cards[:limit_value]
         return {
             "cards": cards,
             "count": len(cards),
+            "total": total,
+            "hasMore": total > len(cards),
             "generatedAt": generated_at,
         }
 
