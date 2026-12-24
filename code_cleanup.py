@@ -4,7 +4,9 @@ The sweep only delegates to the existing safety-checked primitives on the
 code workspace store:
 
 - ``release_run_worktree(run_id, reason="cleanup", released_by=...)``
-- ``delete_run_branch(run_id, released_by=...)``
+- ``delete_run_branch(run_id, released_by=..., allow_merged_unpushed=True)``
+  (merged local branches may be deleted without having been pushed; all other
+  retain reasons and non-force deletion still apply)
 
 Both primitives re-inspect the worktree/branch and return ``retained`` with
 ``retainReasons`` whenever discarding would be unsafe, so this module never
@@ -180,7 +182,8 @@ def cleanup_worktrees(store, *, dry_run=False, keep_days=0, now=None,
                 released += 1
             try:
                 br = store.delete_run_branch(
-                    run_id, released_by=released_by)
+                    run_id, released_by=released_by,
+                    allow_merged_unpushed=True)
             except Exception as exc:
                 record_error(str(exc) or exc.__class__.__name__)
                 br = None
