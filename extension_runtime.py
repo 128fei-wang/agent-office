@@ -734,6 +734,16 @@ class ExtensionRuntime:
                 "ok": True,
                 **self.worktree_board.list_cards(workspace_id, limit),
             }, 200
+        if action == "cleanup":
+            if method != "POST":
+                raise _method_not_allowed()
+            if self.worktree_board is None:
+                raise _extensions.ExtensionError(
+                    "工作树服务暂不可用", "workbench_unavailable", 503)
+            return {
+                "ok": True,
+                **self.worktree_board.cleanup_worktrees(body),
+            }, 200
         if action == "delivery":
             if method != "GET":
                 raise _method_not_allowed()

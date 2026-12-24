@@ -11,6 +11,8 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
+import code_cleanup
+
 try:
     import orchestration as _orchestration
 except Exception:  # pragma: no cover - repository module is always present
@@ -659,6 +661,44 @@ class WorktreeBoard:
             "count": len(cards),
             "generatedAt": generated_at,
         }
+
+    # ------------------------------------------------------------- cleanup
+
+    @staticmethod
+    def _cleanup_keep_days(body: Dict[str, Any]) -> int:
+        raw = body.get("keepDays", 0)
+        value: Optional[int] = None
+        if isinstance(raw, bool):
+            value = None
+        elif isinstance(raw, int):
+            value = raw
+        elif isinstance(raw, str):
+            text = raw.strip()
+            if re.fullmatch(r"-?\d+", text):
+                try:
+                    value = int(text)
+                except ValueError:
+                    value = None
+        if value is None or value < 0 or value > 3650:
+            raise WorktreeBoardError(
+                "keepDays 必须是 0-3650 的整数", "bad_keep_days", 400)
+        return value
+
+    def cleanup_worktrees(self, body: Any = None) -> Dict[str, Any]:
+        if self.workspaces is None:
+            raise WorktreeBoardError(
+                "工作树服务暂不可用", "workbench_unavailable", 503)
+        body = body if isinstance(body, dict) else {}
+        dry_run = bool(body.get("dryRun"))
+        keep_days = self._cleanup_keep_days(body)
+        try:
+            return code_cleanup.cleanup_worktrees(
+                self.workspaces, dry_run=dry_run, keep_days=keep_days)
+        except WorktreeBoardError:
+            raise
+        except Exception:
+            raise WorktreeBoardError(
+                "清理旧工作树失败", "cleanup_failed", 500)
 
     # ------------------------------------------------------------- race
 
