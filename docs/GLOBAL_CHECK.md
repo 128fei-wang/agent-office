@@ -560,3 +560,13 @@ bash scripts/deep-check.sh
 - 三轮发布门禁（2026-12-24）：`RELEASE GATE: PASS (2.13.2)` **3/3 轮**一次通过（约 39 分钟；S1 行数预算 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1198 项 OK 473.475s；S2 隔离 bridge 3/3 页面 1.4s；S5 安装副本 3/3 页面 1.1s；S6 三轮 1198 项 OK 473.531s / 473.193s / 477.647s + 45/45 浏览器自检页 31.1s / 31.0s / 31.0s；S7 无密钥样式字符串；S8 health version=2.13.2 bootId=80d61f35；S9 通过）。
 - 部署与真实入口走查（2026-12-24）：同步安装副本到 `AgentOffice.app/Contents/Resources/app`（Synced 2.13.2，`2bec09a` 合入 `dev`），重启 bridge（pid 50029）/ serve（pid 50032）；`/health` `ok=true version=2.13.2 bootId=01b2b7797b1fdc84`，根页面 200；`cleanup dryRun`：eligible 6（修复前 167）、alreadyClean 163；UI 执行 0.8s（修复前 74s）→ 删除分支 1、保留 3 工作树/2 分支、错误 0。
 - 2.13.2 尚未完成：`_has_local_work` 的 fake store 回退 `branchCleanupState`；不估算释放字节。
+
+## 2.14.0（2026-12-24）
+
+最近一次本机结果（2026-12-24，2.14.0）：Python 全量待回填；前端待回填；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在干净 worktree 执行。
+- 新增（2.14.0，看板总数 + 清理预演 plan）：`worktree_board.list_cards` 响应 `total`/`hasMore`；`App.tsx` 看板 `limit: 200` 并把 `total` 传入 `WorktreeBoard`；`code_cleanup._simulate_run` 只读模拟 → dryRun `plan`；`worktree_missing` 只保留的 run 计入 `alreadyReleased` 并尝试 `delete_run_branch`；`WorktreeBoard` 预览按 `plan` 显示可释放/可删除/自动保留与空态；`bridge.py` 未改动。
+- Python 全量（2026-12-24）：待回填。
+- 前端检查（2026-12-24）：待回填。
+- 三轮发布门禁：待回填。
+- 部署与真实入口走查：待回填。
+- 2.14.0 尚未完成：待回填。
