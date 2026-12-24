@@ -1,5 +1,15 @@
 # Changelog
 
+## [2.13.1] - 2026-12-24
+
+### 批量清理可删除已合入的本地分支（无需远端推送）（v2.13.1）
+
+- **已合入本地分支可清理**：`code_workspace.py` `delete_run_branch(run_id, released_by="", allow_merged_unpushed=False)` 新增可选参数（默认 False，行为不变）；为 True 且 `branch_resource["merged"]` 为 True（分支 HEAD 已包含在 merge target 中）时忽略 `unpushed_commits` 这一条保留原因（`unmerged_commits` / `base_branch_protected` / `shared_worktree` / `worktree_present` / `branch_in_use` 等其它保留原因照常生效；仍用 `git branch -d` 非强制删除，失败则 `branch_delete_failed` 保留）。
+- **批量清理解锁**：`code_cleanup.py` 调用 `store.delete_run_branch(run_id, released_by=released_by, allow_merged_unpushed=True)`——v2.13.0 首次真机清理时 128 个 `ao/cr-*` 分支因从未 push 全部被保留（删除 0），本版后已合入本地 `dev` 的分支会被删除，未合入/被占用的继续保留。
+- **测试**：新增 `tests/test_merged_branch_cleanup.py`（真实临时 git 仓库 + CodeWorkspaceStore：默认保留、`allow_merged_unpushed=True` 已合入删除、未合入保留 `unmerged_commits`、被 worktree 占用保留）；`tests/test_worktree_cleanup.py` FakeStore 签名更新 + 断言清理传入 `allow_merged_unpushed=True`。
+- **开发作业**：T2131-1（`disp-e3de55792627`，后端）由 Claude Code Worker 完成，主线程复测后 accept；任务单 `docs/workbench/tasks/v2.13.1/`。
+- **验证（2.13.1）**：待回填。
+
 ## [2.13.0] - 2026-12-24
 
 ### 旧 Worker worktree / 分支批量清理（dry-run 预览 → 确认执行）（v2.13.0）
