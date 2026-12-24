@@ -2010,6 +2010,7 @@ export default function App() {
           onOpenDiff={(card) => setWorktreeDiffCard(card)}
           onOpenDelivery={(codeRunId) => openWorktreeDelivery(codeRunId)}
           onOpenRace={() => setRaceOpen(true)}
+          cleanupWorktrees={(body) => api.cleanupWorkbenchWorktrees(body)}
           refreshKey={worktreeRefreshKey}
           onClose={() => {
             closeWorkspaceView();

@@ -305,6 +305,63 @@
   overflow-wrap: anywhere;
 }
 
+/* 旧工作树清理面板（T2130-2）。 */
+
+.ao-worktree-cleanup {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: var(--ao-space-2);
+  min-width: 0;
+  max-width: 100%;
+  padding: var(--ao-space-3);
+  border: 1px solid var(--ao-border);
+  border-radius: var(--ao-radius-md);
+  background: var(--ao-surface);
+}
+
+.ao-worktree-cleanup.is-busy {
+  flex-direction: row;
+  align-items: center;
+  gap: var(--ao-space-2);
+}
+
+.ao-worktree-cleanup.is-result {
+  border-color: var(--ao-success);
+  background: var(--ao-success-soft);
+}
+
+.ao-worktree-cleanup.is-error {
+  border-color: var(--ao-danger);
+  background: var(--ao-danger-soft);
+}
+
+.ao-worktree-cleanup__text {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  color: var(--ao-text);
+  font-size: var(--ao-text-sm);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.ao-worktree-cleanup.is-busy .ao-worktree-cleanup__text {
+  color: var(--ao-muted);
+}
+
+.ao-worktree-cleanup.is-error .ao-worktree-cleanup__text {
+  color: var(--ao-danger);
+}
+
+.ao-worktree-cleanup__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--ao-space-2);
+  min-width: 0;
+}
+
 .ao-worktree-error {
   display: flex;
   flex-wrap: wrap;

@@ -134,6 +134,8 @@ import type {
   WorkbenchRaceResponse,
   WorkbenchWorktreesResponse,
   WorkbenchDeliveryResponse,
+  WorktreeCleanupRequest,
+  WorktreeCleanupResponse,
   ReviewDeliveryResponse,
   ReworkDeliveryResponse,
   CreateSessionAnnotationInput,
@@ -1209,6 +1211,12 @@ export const api = {
       method: 'POST',
       body,
       timeoutMs: 60000
+    }),
+  cleanupWorkbenchWorktrees: (body: WorktreeCleanupRequest = {}) =>
+    request<WorktreeCleanupResponse>('/extensions/workbench/cleanup', {
+      method: 'POST',
+      body,
+      timeoutMs: 120000
     }),
   getNeedsYou: () => request<NeedsYouResponse>('/extensions/needs-you', { timeoutMs: 15000 }),
   listSessionAnnotations: (sessionId: string) =>
