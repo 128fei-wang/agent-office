@@ -76,15 +76,24 @@ function buildActionItem(action: CommandAction): CommandPaletteItem {
   };
 }
 
+export interface BuildCommandItemsOptions {
+  runLimit?: number;
+}
+
 export function buildCommandItems(
   runs: RunSummary[],
   actions: CommandAction[] = [],
-  selectedRunId?: string
+  selectedRunId?: string,
+  options: BuildCommandItemsOptions = {}
 ): CommandPaletteItem[] {
   const actionItems = (Array.isArray(actions) ? actions : [])
     .slice(0, MAX_COMMAND_ITEMS)
     .map(buildActionItem);
-  const runCapacity = Math.max(0, MAX_COMMAND_ITEMS - actionItems.length);
+  const rawRunLimit = options?.runLimit;
+  const hasRunLimit = typeof rawRunLimit === 'number' && Number.isFinite(rawRunLimit);
+  const runCapacity = hasRunLimit
+    ? Math.max(0, Math.floor(rawRunLimit))
+    : Math.max(0, MAX_COMMAND_ITEMS - actionItems.length);
   const runItems: CommandPaletteItem[] = [];
   const selectedId = cleanText(selectedRunId);
 
@@ -96,7 +105,8 @@ export function buildCommandItems(
     }
   }
 
-  return [...runItems, ...actionItems].slice(0, MAX_COMMAND_ITEMS);
+  const items = [...runItems, ...actionItems];
+  return hasRunLimit ? items : items.slice(0, MAX_COMMAND_ITEMS);
 }
 
 export function filterCommandItems(

@@ -1,5 +1,14 @@
 # Changelog
 
+## [2.12.0] - 2026-12-24
+
+### 命令面板可搜到全部运行（突破 50 条默认容量截断）（v2.12.0）
+
+- **命令面板搜索全部运行**：`commandItems.ts` `buildCommandItems` 新增可选 `BuildCommandItemsOptions { runLimit?: number }`——不传时与旧行为一致（运行容量 = `MAX_COMMAND_ITEMS(50) - actionItems.length`，末尾 `slice(0, 50)`）；传 `runLimit` 时按该数量生成运行条目且不做 50 条总截断。`CommandPalette.tsx` 新增全量搜索集 `searchItems = buildCommandItems(runs, actions, selectedRunId, { runLimit: runs.length })`：**非空查询**用 `searchItems` 过滤（`filterCommandItems` 仍按 50 条截断结果），空查询仍走原路径（`allItems` + `applyRecentCommands`），空态展示与导航/操作可见性不变。修复本机 80 条运行时 ⌘K 搜旧运行（如 `T200-5`）无结果的问题。
+- **测试**：commandpalette 74 项通过（新增 60 条运行搜索第 55 条、空查询仍含导航/操作、`runLimit` 边界用例）。
+- **开发作业**：T2120-1（`disp-fa76c34a55b4` → `8b059a7`，4 文件 +163 -9）由 Claude Code Worker 完成，主线程复测后 accept（`mergedToBase=true`）；任务单 `docs/workbench/tasks/v2.12/`。
+- **验证（2.12.0）**：在提交 `c063d81` 的干净 worktree 独立复验：`python3 -m unittest discover -s tests` **1162 项 OK（467.820s）**；`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1608 项 Vitest**、lint、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。（首次 check-web 与 unittest 并行时 `real-bridge-writes` 等桥接响应 20s 超时并残留 5174 端口进程；清理残留后单独重跑 `check-web.sh` 全绿 20 套 E2E。）
+
 ## [2.11.0] - 2026-12-24
 
 ### 搜得更准：命令面板运行可按中文状态搜 + 工作树搜索含中文状态标签与模型（v2.11.0）

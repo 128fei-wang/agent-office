@@ -613,6 +613,62 @@ describe('CommandPalette', () => {
     expect(optionIds()).toEqual(['view-ecosystem']);
   });
 
+  it('60 条 runs 时可按查询搜索到默认列表之外的运行并点击执行', () => {
+    const manyRuns: RunSummary[] = Array.from({ length: 60 }, (_, index) => ({
+      id: `run-${index}`,
+      objective: `运行 ${index}`
+    }));
+    const onSelectRun = vi.fn();
+    const onClose = vi.fn();
+    setup({ runs: manyRuns, onSelectRun, onClose });
+    const input = screen.getByTestId('command-palette-input');
+
+    expect(optionElement('run:run-55')).toBeUndefined();
+
+    fireEvent.change(input, { target: { value: 'run-55' } });
+    expect(optionIds()).toEqual(['run:run-55']);
+
+    fireEvent.click(optionElement('run:run-55')!);
+    expect(onSelectRun).toHaveBeenCalledTimes(1);
+    expect(onSelectRun).toHaveBeenCalledWith('run-55');
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('60 条 runs 空查询仍只展示 50 条以内，操作项不被挤出且可点击', () => {
+    const manyRuns: RunSummary[] = Array.from({ length: 60 }, (_, index) => ({
+      id: `run-${index}`,
+      objective: `运行 ${index}`
+    }));
+    const { actions, mailbox } = makeActions();
+    const onClose = vi.fn();
+    setup({ runs: manyRuns, actions, onClose });
+
+    const ids = optionIds();
+    expect(ids).toHaveLength(50);
+    expect(ids.filter((id) => id.startsWith('run:'))).toHaveLength(48);
+    expect(ids.slice(-2)).toEqual(['action:new', 'action:mailbox']);
+    expect(optionElement('run:run-48')).toBeUndefined();
+
+    fireEvent.click(optionElement('action:mailbox')!);
+    expect(mailbox).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('60 条 runs 时空查询仍保留最近使用分组', () => {
+    const manyRuns: RunSummary[] = Array.from({ length: 60 }, (_, index) => ({
+      id: `run-${index}`,
+      objective: `运行 ${index}`
+    }));
+    const { actions } = makeActions();
+    actions.push({ id: 'view-worktrees', label: '工作树', group: '导航', run: vi.fn() });
+    window.localStorage.setItem(RECENT_COMMANDS_KEY, JSON.stringify(['view-worktrees']));
+    setup({ runs: manyRuns, actions });
+
+    expect(screen.getAllByTestId('command-palette-group')[0]).toHaveTextContent('最近使用');
+    expect(optionIds()[0]).toBe('view-worktrees');
+    expect(optionIds().filter((id) => id === 'view-worktrees')).toHaveLength(1);
+  });
+
   it('会话命令按「会话」分组展示，支持当前提示、关键词过滤与执行', () => {
     const onSelectSession = vi.fn();
     const actions = buildSessionCommands(
