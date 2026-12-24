@@ -1,0 +1,56 @@
+{
+  "version": "2.13.0",
+  "sessionId": "ags-6aca9e97759b",
+  "source": "Agent Office workbench /agent-sessions/<id>/workers",
+  "note": "v2.13.0 旧 Worker worktree/分支批量清理：T2130-1 后端（code_cleanup.py + POST /extensions/workbench/cleanup); T2130-2 工作树看板清理入口 UI（预览→确认→结果+刷新）。2 个任务并行，由 Claude Code Worker 完成并经主线程复测 accept（mergedToBase=true）。",
+  "workers": [
+    {
+      "title": "T2130-2 · 工作树看板清理入口 UI",
+      "dispatchId": "disp-51db9ef0919a",
+      "runId": "run-53088be97396",
+      "taskId": "otask-4789c7f8b287",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-7fc4703ecf",
+      "baseBranch": "feature/v2.13-worktree-cleanup",
+      "diffStat": "6 files changed, +573 -0",
+      "changedFiles": [
+        "web/src/App.tsx",
+        "web/src/api/client.ts",
+        "web/src/api/types.ts",
+        "web/src/components/worktrees/WorktreeBoard.test.tsx",
+        "web/src/components/worktrees/WorktreeBoard.tsx",
+        "web/src/components/worktrees/worktrees.css"
+      ],
+      "error": "",
+      "createdAt": "2026-12-24T04:07:55Z",
+      "endedAt": "2026-12-24T04:11:34Z",
+      "elapsedMs": 219000
+    },
+    {
+      "title": "T2130-1 · 旧工作树批量清理后端",
+      "dispatchId": "disp-5caaf363f70b",
+      "runId": "run-a3c788158982",
+      "taskId": "otask-fffe9749a7ac",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-964e52d8a3",
+      "baseBranch": "feature/v2.13-worktree-cleanup",
+      "diffStat": "4 files changed, +854 -0",
+      "changedFiles": [
+        "code_cleanup.py",
+        "extension_runtime.py",
+        "tests/test_worktree_cleanup.py",
+        "worktree_board.py"
+      ],
+      "error": "",
+      "createdAt": "2026-12-24T04:07:52Z",
+      "endedAt": "2026-12-24T04:08:50Z",
+      "elapsedMs": 58000
+    }
+  ]
+}

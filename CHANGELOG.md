@@ -9,7 +9,7 @@
 - **工作树看板 UI**：头部新增「清理旧工作树」按钮（`worktree-cleanup-open`）→ `dryRun:true` 预览面板（`worktree-cleanup-panel` 显示 scanned/eligible/keptActive/keptRecent）→ 确认（`worktree-cleanup-confirm`）/取消（`worktree-cleanup-cancel`）→ 结果（`worktree-cleanup-result`：已释放/原本已释放/保留/删除分支/保留分支/错误）并刷新卡片；错误 `worktree-cleanup-error`（中文 errorMessage）；`api/types.ts` 新增 `WorktreeCleanupRequest/Response`，`api/client.ts` 新增 `cleanupWorkbenchWorktrees`。
 - **测试**：`tests/test_worktree_cleanup.py` 24 项（假 store 调用轨迹/保留原因/继续执行/校验/路由）+ `tests.test_worktree_board` 35 项通过；worktrees 165 项（新增清理 UI 用例）通过。
 - **开发作业**：T2130-1（`disp-5caaf363f70b` → `34cd5b3`，4 文件 +854 -0）、T2130-2（`disp-51db9ef0919a` → `17ae51b`，6 文件 +573 -0）2 个任务并行（后端 + 前端），由 Claude Code Worker 完成，主线程复测后 accept（`mergedToBase=true`）；任务单 `docs/workbench/tasks/v2.13/`。
-- **验证（2.13.0）**：在提交 `9758cb7` 的干净 worktree 独立复验：`python3 -m unittest discover -s tests` **1186 项 OK（638.140s）**（+24 项：`tests/test_worktree_cleanup.py`）；`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1615 项 Vitest**、lint、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
+- **验证（2.13.0）**：首次门禁 round 1 命中 `dev-features.html`「MCP connection test」轮询预算不足（12s）→ 测试页改为 36s（`8f07adb`，仅测试页）；在提交 `9758cb7` 的干净 worktree 独立复验：`python3 -m unittest discover -s tests` **1186 项 OK（638.140s）**（+24 项：`tests/test_worktree_cleanup.py`）；`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1615 项 Vitest**、lint、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
 
 ## [2.12.0] - 2026-12-24
 

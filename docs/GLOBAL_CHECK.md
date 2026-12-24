@@ -537,6 +537,6 @@ bash scripts/deep-check.sh
 - 新增（2.13.0，旧 Worker worktree / 分支批量清理）：`code_cleanup.py` + `POST /extensions/workbench/cleanup`（dryRun / keepDays）+ 工作树看板「清理旧工作树」交互（预览→确认→结果+刷新）；复用既有安全原语自动保留未提交/未合入/活动工作树；`bridge.py` 未改动。
 - Python 全量（2026-12-24）：`python3 -m unittest discover -s tests` **1186 项 OK（638.140s）**。
 - 前端检查（2026-12-24）：`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1615 项 Vitest**、lint、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
-- 三轮发布门禁：待回填。
-- 部署与真实入口走查：待回填。
+- 三轮发布门禁（2026-12-24）：第 1/2 次命中 `dev-features.html` MCP 轮询预算不足并以 `8f07adb`（36s，仅测试页）修复后，在 `8f07adb` 上 `RELEASE GATE: PASS (2.13.0)` **3/3 轮**（约 48 分钟；S1 行数预算 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1186 项 OK 642.915s；S2 隔离 bridge 3/3 页面 2.3s；S5 安装副本 3/3 页面 2.0s；S6 三轮 1186 项 OK 662.005s / 632.902s / 632.426s + 45/45 浏览器自检页 59.3s / 84.8s / 51.6s；S7 无密钥样式字符串；S8 health version=2.13.0 bootId=0e5fa993；S9 通过）。
+- 部署与真实入口走查（2026-12-24）：同步安装副本到 `AgentOffice.app/Contents/Resources/app`（Synced 2.13.0，`ebcdc7a` 合入 `dev`），重启 bridge（pid 81594）/ serve（pid 81597）；`/health` `ok=true version=2.13.0 bootId=9737d846be3efeaa`，根页面 200；`verify_2130.cjs`：预览 171 扫描/166 可清理/5 进行中 → 取消正常 → 确认执行 105.4s → 已释放 65（原本已释放 63）、保留 38、删除分支 0、保留分支 128、错误 0；`code/worktrees` 102→36 目录、8.0G→2.6G；分支未删除（`unpushed_commits`）→ v2.13.1。
 - 2.13.0 尚未完成：仅清理 code-workspaces 登记过的 run；不估算释放字节；UI 无 keepDays 选项；`wt/` 下历史 feature 工作树不在范围。
