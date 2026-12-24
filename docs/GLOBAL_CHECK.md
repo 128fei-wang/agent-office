@@ -620,3 +620,13 @@ bash scripts/deep-check.sh
 - 三轮发布门禁（2026-12-25）：第一次门禁（00:58）在自查回归 T2180-3 后中止；最终 `RELEASE GATE: PASS (2.18.0)` **3/3 轮**一次通过（约 37 分钟；S1 行数预算 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1236 项 OK 482.308s；S2 隔离 bridge 3/3 页面 1.3s；S5 安装副本 3/3 页面 1.1s；S6 三轮 1236 项 OK 472.183s / 480.177s / 477.900s + 45/45 浏览器自检页 31.0s / 30.9s / 30.9s；S8 health version=2.18.0 bootId=568e1b93；S9 通过）。
 - 部署与真实入口走查（2026-12-25）：同步安装副本（Synced 2.18.0，`b702114` 合入 `dev`），重启 bridge（pid 76861）/ serve（pid 76864）；`/health` `ok=true version=2.18.0 bootId=68d1cbf9398ed031`，根页面 200；`demo-clean` 筛选预览「工作区「demo-clean」：扫描 6 个运行…（未结束 0 个…）」空态、切换筛选面板重置 ✓；全部工作区预览「扫描 190 个运行…未结束 5 个…」；API 执行 `branchesDeleted 3, branchesRetained 11, errors 0`；`dryRun {workspaceId}` → `scanned 6, eligible 2, alreadyClean 4`；零控制台错误。
 - 2.18.0 尚未完成：`workspaceId` 精确匹配（无 workspaceId 旧 run 仅在全部范围扫到）；结果文案不显示工作区名；`工作区「X」：扫描 N 个运行：` 双冒号；「未结束」含待审批/待验收无细分。
+
+## 2.19.0（2026-12-25）
+
+最近一次本机结果（2026-12-25，2.19.0）：Python 全量待回填；前端待回填；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在干净 worktree 执行。
+- 新增（2.19.0，未结束细分 + 结果工作区前缀）：`code_cleanup` summary `keptActiveByStatus`；`WorktreeBoard` `未结束 N 个：等待审批 5`、前缀 `工作区「X」 · `、结果带 `工作区「{name}」 · `；`bridge.py` 未改动。
+- Python 全量（2026-12-25）：待回填。
+- 前端检查（2026-12-25）：待回填。
+- 三轮发布门禁：待回填。
+- 部署与真实入口走查：待回填。
+- 2.19.0 尚未完成：待回填。

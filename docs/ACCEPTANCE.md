@@ -60,6 +60,15 @@
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
 
+## 2.19.0 验收证据（2026-12-25）
+
+- **未结束细分**：`code_cleanup.py` `keptActiveByStatus`；`WorktreeBoard.tsx` `cleanupActiveSummary(preview)` → `未结束 N 个：等待审批 5`。
+- **前缀/结果**：`prefix = 工作区「X」 · `；`cleanupResultWorkspaceName` → 结果以 `工作区「{name}」 · 已释放 …` 开头。
+- **工作台作业**：T2190-1（`disp-81af325ab5bb` → `5f97b7e`，2 文件 +57 -0）、T2190-2（`disp-86bd62914b57` → `55c8bb1`，3 文件 +154 -10）由 Claude Code Worker 并行完成并经主线程复测 accept。
+- **独立复验（2026-12-25）**：待回填。
+- **发布门禁与部署**：待回填。
+- **尚未完成（如实列出）**：待回填。
+
 ## 2.18.0 验收证据（2026-12-25）
 
 - **按工作区清理**：`code_cleanup.cleanup_worktrees(..., workspace_id="")`（循环内 `workspaceId` 过滤、summary `workspaceId`）；`worktree_board.cleanup_worktrees` `workspace_id = _text(body.get("workspaceId"), 120)`。
