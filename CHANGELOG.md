@@ -1,5 +1,16 @@
 # Changelog
 
+## [2.18.0] - 2026-12-25
+
+### 清理旧工作树跟随工作区筛选 + 预览「进行中」→「未结束」（v2.18.0）
+
+- **按工作区清理**：`code_cleanup.cleanup_worktrees(..., workspace_id="")` 新增可选参数——只统计 `run["workspaceId"] == workspace_id` 的 run（`scanned`/`eligible`/`plan`/各执行计数都只算该工作区），summary 回显 `workspaceId`；`WorktreeBoard.cleanup_worktrees(body)` 读取 `workspaceId`（`_text(..., 120)`）并传入。`POST /extensions/workbench/cleanup` body 新增可选 `workspaceId`。
+- **前端跟随筛选**：`WorktreeCleanupRequest.workspaceId?` / `WorktreeCleanupResponse.workspaceId?`；`WorktreeBoard` 在选了工作区时清理请求带 `workspaceId`（全部工作区时不带该键、请求体与之前一致）；预览/空态文案最前面显示 `工作区「名称」：`（无筛选不显示）。
+- **文案「未结束」**：预览各分支里 `进行中 N 个` 改为 `未结束 N 个`（非终态 run 含待审批/待验收，本机 5 个全是 `waiting_approval`）。
+- **测试**：`tests/test_worktree_cleanup.py` 等 71 项通过（新增按工作区过滤 / plan 范围 / board 传参 / 路由透传）；`WorktreeBoard.test.tsx` worktrees 182 项通过（筛选带 workspaceId、无筛选不带、工作区名前缀、未结束文案）。
+- **开发作业**：T2180-1（`disp-e35458f9f904` → `3949f7f`，3 文件 +182 -2）、T2180-2（`disp-d6b416024b52` → `45351ee`，3 文件 +192 -15）并行，由 Claude Code Worker 完成，主线程复测后 accept。
+- **验证（2.18.0）**：待回填。
+
 ## [2.17.0] - 2026-12-24
 
 ### 「查看改动」失败提示中文化 + 命令面板「清除最近使用命令」（v2.17.0）

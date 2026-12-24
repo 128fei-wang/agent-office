@@ -60,6 +60,15 @@
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
 
+## 2.18.0 验收证据（2026-12-25）
+
+- **按工作区清理**：`code_cleanup.cleanup_worktrees(..., workspace_id="")`（循环内 `workspaceId` 过滤、summary `workspaceId`）；`worktree_board.cleanup_worktrees` `workspace_id = _text(body.get("workspaceId"), 120)`。
+- **前端**：`api/types.ts` `workspaceId?`；`WorktreeBoard.tsx` 清理请求 `ws ? { dryRun, workspaceId: ws } : { dryRun }`；`cleanupConfirmMessage(preview, workspaceName)` 前缀 `工作区「X」：`；`进行中` → `未结束`。
+- **工作台作业**：T2180-1（`disp-e35458f9f904` → `3949f7f`，3 文件 +182 -2）、T2180-2（`disp-d6b416024b52` → `45351ee`，3 文件 +192 -15）由 Claude Code Worker 并行完成并经主线程复测 accept。
+- **独立复验（2026-12-25）**：待回填。
+- **发布门禁与部署**：待回填。
+- **尚未完成（如实列出）**：待回填。
+
 ## 2.17.0 验收证据（2026-12-24）
 
 - **查看改动失败提示**：`WorktreeDiffDrawer.tsx` `codeRunErrorMessage(err)`；`WorktreeDiffDrawer.test.tsx` 新增 `worktree_missing` → 「工作区已不存在，无法执行 Git 操作」用例。
