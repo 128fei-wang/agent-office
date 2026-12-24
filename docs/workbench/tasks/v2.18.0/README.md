@@ -8,6 +8,7 @@
 |---|---|---|---|---|
 | T2180-1 | [T2180-1_cleanup_workspace_filter.md](T2180-1_cleanup_workspace_filter.md) | Claude | `code_cleanup.py`、`worktree_board.py`、`tests/test_worktree_cleanup.py` | `python3 -m unittest tests.test_worktree_cleanup tests.test_merged_branch_cleanup tests.test_stale_worktree_cleanup` + `bash scripts/check.sh` |
 | T2180-2 | [T2180-2_cleanup_ui_workspace_filter.md](T2180-2_cleanup_ui_workspace_filter.md) | Claude | `web/src/api/types.ts`、`web/src/components/worktrees/WorktreeBoard.tsx`、`WorktreeBoard.test.tsx` | `pnpm --dir web typecheck && lint && format:check` + `pnpm --dir web test --run src/components/worktrees` + `bash scripts/check.sh` |
+| T2180-3 | [T2180-3_reset_cleanup_on_filter_and_lint.md](T2180-3_reset_cleanup_on_filter_and_lint.md) | Claude | `WorktreeBoard.tsx`、`worktreeUtils.ts`、`worktreeUtils.test.ts`、`WorktreeBoard.test.tsx` | `pnpm --dir web typecheck && lint && format:check` + `pnpm --dir web test --run src/components/worktrees` + `bash scripts/check.sh` |
 
 Worker 只改白名单文件、不 commit/push；测试不联网、只用临时目录；不改 `bridge.py`。
 主线程发布：全量 unittest / check-web / release-gate 3 轮 / 合并 dev / tag v2.18.0 / 部署 / 真实入口复测（工作树看板选工作区 demo-clean → 清理预览「工作区「demo-clean」：扫描 6 个运行…」且请求带 `workspaceId`；全部工作区时请求体不变；文案「未结束 5 个」）。
