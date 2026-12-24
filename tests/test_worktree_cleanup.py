@@ -220,6 +220,60 @@ class CleanupWorktreesTest(unittest.TestCase):
             ("cr-cancelled", "cleanup", True),
         ])
 
+    def test_kept_active_by_status_breakdown(self):
+        runs = [
+            run_row("cr-wait-1", "waiting_approval"),
+            run_row("cr-wait-2", "waiting_approval"),
+            run_row("cr-run", "running"),
+            run_row("cr-done", "done"),
+        ]
+        store = FakeStore(runs)
+        summary = code_cleanup.cleanup_worktrees(store, now=NOW)
+
+        self.assertEqual(summary["keptActive"], 3)
+        self.assertEqual(summary["keptActiveByStatus"],
+                         {"waiting_approval": 2, "running": 1})
+        self.assertEqual(summary["eligible"], 1)
+        self.assertEqual(store.release_calls, ["cr-done"])
+
+        dry = code_cleanup.cleanup_worktrees(
+            FakeStore(runs), dry_run=True, now=NOW)
+        self.assertEqual(dry["keptActive"], 3)
+        self.assertEqual(dry["keptActiveByStatus"],
+                         {"waiting_approval": 2, "running": 1})
+
+    def test_kept_active_by_status_empty_when_all_terminal(self):
+        runs = [
+            run_row("cr-done", "done"),
+            run_row("cr-failed", "failed"),
+            run_row("cr-cancelled", "cancelled"),
+        ]
+        store = FakeStore(runs)
+        summary = code_cleanup.cleanup_worktrees(store, now=NOW)
+
+        self.assertEqual(summary["keptActive"], 0)
+        self.assertEqual(summary["keptActiveByStatus"], {})
+        self.assertEqual(summary["eligible"], 3)
+
+    def test_kept_active_by_status_respects_workspace_filter(self):
+        runs = []
+        for run_id, workspace_id, status in (
+                ("cr-a-wait", "ws-a", "waiting_approval"),
+                ("cr-b-run-1", "ws-b", "running"),
+                ("cr-b-run-2", "ws-b", "running")):
+            row = run_row(run_id, status)
+            row["workspaceId"] = workspace_id
+            runs.append(row)
+        store = FakeStore(runs)
+        summary = code_cleanup.cleanup_worktrees(
+            store, now=NOW, workspace_id="ws-a")
+
+        self.assertEqual(summary["scanned"], 1)
+        self.assertEqual(summary["keptActive"], 1)
+        self.assertEqual(summary["keptActiveByStatus"],
+                         {"waiting_approval": 1})
+        self.assertEqual(summary["eligible"], 0)
+
     def test_keep_days_uses_ended_at_or_created_at_and_invalid_is_old(self):
         day = 86400
         runs = [

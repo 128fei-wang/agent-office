@@ -267,6 +267,7 @@ def cleanup_worktrees(store, *, dry_run=False, keep_days=0, now=None,
     scanned = 0
     eligible = 0
     kept_active = 0
+    kept_active_by_status: Dict[str, int] = {}
     kept_recent = 0
     already_clean = 0
     branch_cache: Dict[str, set] = {}
@@ -311,6 +312,7 @@ def cleanup_worktrees(store, *, dry_run=False, keep_days=0, now=None,
         status = str(run.get("status") or "").strip().lower()
         if status not in TERMINAL_RUN_STATUSES:
             kept_active += 1
+            _bump(kept_active_by_status, status or "unknown")
             continue
         if cutoff is not None:
             stamp = _parse_timestamp(run.get("endedAt") or run.get("createdAt"))
@@ -425,6 +427,7 @@ def cleanup_worktrees(store, *, dry_run=False, keep_days=0, now=None,
         "scanned": scanned,
         "eligible": eligible,
         "keptActive": kept_active,
+        "keptActiveByStatus": kept_active_by_status,
         "keptRecent": kept_recent,
         "alreadyClean": already_clean,
         "byStatus": by_status,
