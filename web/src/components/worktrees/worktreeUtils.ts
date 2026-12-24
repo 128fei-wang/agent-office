@@ -422,6 +422,20 @@ export function filterWorktreeCards(
   });
 }
 
+export function formatReclaimableBytes(bytes: number | undefined): string {
+  if (bytes === undefined || !Number.isFinite(bytes) || bytes <= 0) return '';
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  let value = bytes / 1024;
+  let unitIndex = 0;
+  while (value >= 1024 && unitIndex < units.length - 1) {
+    value /= 1024;
+    unitIndex += 1;
+  }
+  const text = value >= 100 ? `${Math.round(value)}` : value.toFixed(1);
+  return `${text} ${units[unitIndex]}`;
+}
+
 export function formatWorktreeTime(iso?: string, now: number = Date.now()): string {
   if (typeof iso !== 'string' || !iso.trim()) return '';
   const timestamp = Date.parse(iso);

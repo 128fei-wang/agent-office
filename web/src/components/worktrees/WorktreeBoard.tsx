@@ -18,6 +18,7 @@ import {
   WORKTREE_STATUS_FILTERS,
   countWorktreeStatuses,
   filterWorktreeCards,
+  formatReclaimableBytes,
   groupCardsByWorkspace,
   loadWorktreeFilterState,
   saveWorktreeFilterState,
@@ -54,20 +55,6 @@ const EMPTY_WORKSPACES: WorktreeWorkspaceOption[] = [];
 function isDocumentHidden(): boolean {
   if (typeof document === 'undefined') return false;
   return Boolean(document.hidden) || document.visibilityState === 'hidden';
-}
-
-export function formatReclaimableBytes(bytes: number | undefined): string {
-  if (bytes === undefined || !Number.isFinite(bytes) || bytes <= 0) return '';
-  if (bytes < 1024) return `${Math.round(bytes)} B`;
-  const units = ['KB', 'MB', 'GB', 'TB'];
-  let value = bytes / 1024;
-  let unitIndex = 0;
-  while (value >= 1024 && unitIndex < units.length - 1) {
-    value /= 1024;
-    unitIndex += 1;
-  }
-  const text = value >= 100 ? `${Math.round(value)}` : value.toFixed(1);
-  return `${text} ${units[unitIndex]}`;
 }
 
 function cleanupConfirmMessage(
@@ -294,6 +281,11 @@ export function WorktreeBoard({
     (event: ChangeEvent<HTMLSelectElement>) => {
       const next = event.target.value;
       filterRef.current = next;
+      cleanupSeqRef.current += 1;
+      setCleanupPhase('idle');
+      setCleanupPreview(null);
+      setCleanupResult(null);
+      setCleanupError('');
       setWorkspaceFilter(next);
       setCards([]);
       setTotal(null);
