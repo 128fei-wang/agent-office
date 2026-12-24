@@ -495,11 +495,18 @@ export function WorktreeBoard({
           ) : null}
           {cleanupPhase === 'confirm' && cleanupPreview ? (
             <div className="ao-worktree-cleanup" data-testid="worktree-cleanup-panel">
-              <p className="ao-worktree-cleanup__text">
-                扫描 {cleanupPreview.scanned} 个运行：可清理 {cleanupPreview.eligible}{' '}
-                个已结束运行的工作树与分支（进行中 {cleanupPreview.keptActive} 个、保留期内{' '}
-                {cleanupPreview.keptRecent} 个会跳过）。含未提交改动或未合入提交的会被自动保留。
-              </p>
+              {cleanupPreview.eligible > 0 ? (
+                <p className="ao-worktree-cleanup__text">
+                  扫描 {cleanupPreview.scanned} 个运行：可清理 {cleanupPreview.eligible}{' '}
+                  个已结束运行的工作树与分支（进行中 {cleanupPreview.keptActive} 个、保留期内{' '}
+                  {cleanupPreview.keptRecent} 个会跳过）。含未提交改动或未合入提交的会被自动保留。
+                </p>
+              ) : (
+                <p className="ao-worktree-cleanup__text">
+                  扫描 {cleanupPreview.scanned} 个运行：没有需要清理的旧工作树或分支（进行中{' '}
+                  {cleanupPreview.keptActive} 个、保留期内 {cleanupPreview.keptRecent} 个会跳过）。
+                </p>
+              )}
               <div className="ao-worktree-cleanup__actions">
                 <button
                   type="button"
@@ -508,19 +515,21 @@ export function WorktreeBoard({
                   disabled={cleanupBusy}
                   onClick={handleCleanupCancel}
                 >
-                  取消
+                  {cleanupPreview.eligible > 0 ? '取消' : '关闭'}
                 </button>
-                <button
-                  type="button"
-                  className="ao-worktree-button is-primary"
-                  data-testid="worktree-cleanup-confirm"
-                  disabled={cleanupBusy}
-                  onClick={() => {
-                    void handleCleanupConfirm();
-                  }}
-                >
-                  确认清理
-                </button>
+                {cleanupPreview.eligible > 0 ? (
+                  <button
+                    type="button"
+                    className="ao-worktree-button is-primary"
+                    data-testid="worktree-cleanup-confirm"
+                    disabled={cleanupBusy}
+                    onClick={() => {
+                      void handleCleanupConfirm();
+                    }}
+                  >
+                    确认清理
+                  </button>
+                ) : null}
               </div>
             </div>
           ) : null}

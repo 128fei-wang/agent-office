@@ -2470,6 +2470,7 @@ export interface WorktreeCleanupResponse {
   eligible: number;
   keptActive: number;
   keptRecent: number;
+  alreadyClean?: number;
   byStatus?: Record<string, number>;
   released: number;
   alreadyReleased: number;
