@@ -64,7 +64,7 @@
 
 - **陈旧登记自愈**：`code_workspace.py` `release_run_worktree` 在 `exists=False and registered=True`（非 folder）时 `git worktree remove <path>`（失败回退 `git worktree prune`）+ 重新 `_inspect_worktree_locked`；`_inspect_worktree_locked` `worktree_missing` 保留条件加 `and registered`。
 - **工作台作业**：T2141-1（`disp-d311a08e98f1` → `d3566be`，2 文件 +237 -1，`code_workspace.py` + 新 `tests/test_stale_worktree_cleanup.py`）由 Claude Code Worker 完成并经主线程复测 accept。
-- **独立复验（2026-12-24）**：待回填。
+- **独立复验（2026-12-24，提交 `581e055` 的干净 worktree）**：`python3 -m unittest discover -s tests` **1222 项 OK（482.099s）**；`pnpm --dir web test --run` **131 个测试文件 / 1623 项 Vitest 通过**；`pnpm --dir web typecheck` / `lint` / `format:check` / `build` 通过；`bash scripts/check-web.sh` 全绿（mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009）。
 - **发布门禁与部署**：待回填。
 - **尚未完成（如实列出）**：待回填。
 
