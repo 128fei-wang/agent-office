@@ -550,3 +550,13 @@ bash scripts/deep-check.sh
 - 三轮发布门禁（2026-12-24）：`RELEASE GATE: PASS (2.13.1)` **3/3 轮**一次通过（约 48 分钟；S1 行数预算 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1192 项 OK 655.434s；S2 隔离 bridge 3/3 页面 2.2s；S5 安装副本 3/3 页面 2.0s；S6 三轮 1192 项 OK 646.331s / 640.312s / 657.632s + 45/45 浏览器自检页 52.0s / 51.9s / 51.9s；S7 无密钥样式字符串；S8 health version=2.13.1 bootId=ba931eca；S9 通过）。
 - 部署与真实入口走查（2026-12-24）：同步安装副本到 `AgentOffice.app/Contents/Resources/app`（Synced 2.13.1，`af773ae` 合入 `dev`），重启 bridge（pid 97856）/ serve（pid 97859）；`/health` `ok=true version=2.13.1 bootId=df47ee3aefe34967`，根页面 200；`verify_2130.cjs` 第二次执行：删除分支 80、保留分支 49、已释放 0（原本已释放 129）、保留 38、错误 0；`ao/cr-*` 分支 156 → 83。
 - 2.13.1 尚未完成：只放宽已合入本地基线的 unpushed 限制；未合入分支仍保留。
+
+## 2.13.2（2026-12-24）
+
+最近一次本机结果（2026-12-24，2.13.2）：Python 全量待回填；前端待回填；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在干净 worktree 执行。
+- 新增（2.13.2，清理预演准确计数 + 空态）：`code_cleanup` 只把仍有 worktree 目录或分支的终态 run 计入 `eligible`，其余计 `alreadyClean` 并跳过；`WorktreeBoard` 预览 `eligible === 0` 显示空态且无「确认清理」；`bridge.py` 未改动。
+- Python 全量（2026-12-24）：待回填。
+- 前端检查（2026-12-24）：待回填。
+- 三轮发布门禁：待回填。
+- 部署与真实入口走查：待回填。
+- 2.13.2 尚未完成：待回填。
