@@ -40,6 +40,7 @@
 | 2026-12-24 | 晚间功能测试（部署 2.13.2）：`g w` 打开工作树看板 | 摘要「50 个工作树 · 5 个待验收」、chip「全部 50 / 已完成 2」，实际 174 个 code run（125 个已完成） | 显示全部工作树；总数为切片前总数，截断时有提示 | 中 | v2.14.0（T2140-2/T2140-3） | 已修复（limit 200 + `total`/`hasMore`：177 个工作树全部显示，chip 已完成 128） | `wt/func/verify_2140.cjs` / `wt/v2140-gate.log` |
 | 2026-12-24 | 晚间功能测试（部署 2.13.2）：工作树看板点「清理旧工作树」预览 → 确认清理 | 预览「可清理 5 个」执行后 released 0 / retained 3 / branchesDeleted 0 / branchesRetained 2；目录已缺失的 `worktree_missing` run 被 retained 后跳过分支清理 | 预览按只读模拟给出可释放/可删除/自动保留；目录缺失 run 的已合入分支可删 | 中 | v2.14.0（T2140-1/T2140-3）+ v2.14.1（T2141-1） | 已修复（2.14.1 真机：预览删除 2 → 执行删除 2 一致，`ao/cr-b4a57d0c77` 已删；再预览空态且无「确认清理」） | `wt/func/verify_2140.cjs` |
 | 2026-12-24 | 晚间功能测试（部署 2.14.1）：工作树看板卡片「查看改动」→ 只读 diff 抽屉（`App.tsx` 行号 2003+） | 行号逐位竖排（"2003" 占 4 行），行高被撑到 75px（4 倍）；`.ao-diff-row__num` 写死 `width: 3.2ch` + 继承 `overflow-wrap: anywhere` | 行号单行显示；按文件最大行号位数定宽，同文件对齐 | 中 | v2.15.0（T2150-1） | 已修复（`--ao-diff-num-width: 4.2ch`；177 行 `maxHeight 19px`） | `wt/func/verify_2150.cjs` / `wt/v2150-gate.log` |
+| 2026-12-24 | 晚间功能测试（部署 2.15.0）：`POST /code/runs` 不带 `baseBranch` 新建 code run（「派 Worker」留空 Base 分支同理） | 默认基准取工作区创建时快照 `workspace.base = feat/mission-delivery`（12/16 旧提交 `8558293`，无 `web/`）→ setup `pnpm --dir web install` 失败 `No such file or directory`；且与合并目标（仓库当前分支 `dev`）不一致 | 默认基准 = 仓库当前分支 HEAD，与 merge target 一致 | 中 | v2.16.0（T2160-1/T2160-2） | 已修复（新 run `cr-61a06e7b4e`：`baseCommit` = dev HEAD `4becaf4`、`setupStatus: succeeded`、worktree 有 `web/`；placeholder 同步） | `wt/func/verify_2160.cjs` / `wt/v2160-gate.log` |
 
 ## 开工前预判观察项（重点验证，未发生不记入上表）
 

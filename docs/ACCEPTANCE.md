@@ -66,8 +66,8 @@
 - **派 Worker 提示**：`WorkerDispatchPanel.tsx` placeholder「留空使用仓库当前分支，如 dev」+ title；`WorkerDispatchPanel.test.tsx` 新用例。
 - **工作台作业**：T2160-1（`disp-dd0baf577bc0` → `0c22d3c`，2 文件 +118 -2）、T2160-2（`disp-a2b5d92856f5` → `399c8e1`，2 文件 +12 -1）由 Claude Code Worker 并行完成并经主线程复测 accept。
 - **独立复验（2026-12-24，提交 `6128cbb` 的干净 worktree）**：`python3 -m unittest discover -s tests` **1228 项 OK（484.759s）**；`pnpm --dir web test --run` **131 个测试文件 / 1632 项 Vitest 通过**；`pnpm --dir web typecheck` / `lint` / `format:check` / `build` 通过；`bash scripts/check-web.sh` 全绿（mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009）。
-- **发布门禁与部署**：待回填。
-- **尚未完成（如实列出）**：待回填。
+- **发布门禁与部署**：`RELEASE GATE: PASS (2.16.0)` **3/3 轮**一次通过（约 35 分钟；S1 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1228 项 OK 475.346s；S2 隔离 bridge 3/3 页面 1.3s；S5 安装副本 3/3 页面 1.2s；S6 三轮 1228 项 OK 478.549s / 474.919s / 480.680s + 45/45 浏览器自检页 30.9s / 30.7s / 30.5s；S8 health version=2.16.0 bootId=53410930；S9 通过）；`--no-ff` 合入 `dev`（`4becaf4`），`scripts/sync-local.sh` 同步 2.16.0 到安装副本，重启 bridge（pid 58429）/ serve（pid 58432），`/health` `version=2.16.0 bootId=292411da162b5cc8`、根页面 200；真实走查：`POST /code/runs` 不带 `baseBranch` → `cr-61a06e7b4e` `baseCommit 4becaf46…`（= dev HEAD `4becaf4`）、`setupStatus: succeeded`、worktree 有 `web/`（修复前 `8558293` / failed）；`verify_2160.cjs` 派 Worker placeholder「留空使用仓库当前分支，如 dev」；清理探针预览「可释放 1 个工作树（约 172 MB）、删除 2 个分支；另有 9 个…」→ 执行 2.3s →「已释放 1 个工作树（原本已释放 10），保留 0 个；删除分支 2 个，保留分支 9 个；错误 0 个」→ 空态；零控制台错误。
+- **尚未完成（如实列出）**：`workspace.base` 字段仍保留旧快照值（不再用于默认基准，未做数据迁移）；派 Worker 输入框只给提示文字、不显示当前默认分支名；`agentCmd: true` 无改动的 run 仍按既有规则失败（empty diff）；`body.get("base")` 等其它路径未改动。
 
 ## 2.15.0 验收证据（2026-12-24）
 

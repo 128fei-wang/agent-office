@@ -1,0 +1,50 @@
+{
+  "version": "2.16.0",
+  "sessionId": "ags-6aca9e97759b",
+  "source": "Agent Office workbench /agent-sessions/<id>/workers",
+  "note": "v2.16.0 新建 code run 默认基准改为仓库当前分支 HEAD（不再用过期 workspace.base 快照）+ 派 Worker Base 分支 placeholder 同步。T2160-1/T2160-2 并行，由 Claude Code Worker 完成并经主线程复测 accept（mergedToBase=true）。",
+  "workers": [
+    {
+      "title": "T2160-2 · 派 Worker Base 分支 placeholder 改为仓库当前分支",
+      "dispatchId": "disp-a2b5d92856f5",
+      "runId": "run-73897784286b",
+      "taskId": "otask-56b34bf7aa57",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-21486feb56",
+      "baseBranch": "feature/v2.16.0-default-base-head",
+      "diffStat": "2 files changed, +12 -1",
+      "changedFiles": [
+        "web/src/components/mainsession/WorkerDispatchPanel.test.tsx",
+        "web/src/components/mainsession/WorkerDispatchPanel.tsx"
+      ],
+      "error": "",
+      "createdAt": "2026-12-24T14:52:47Z",
+      "endedAt": "2026-12-24T14:53:13Z",
+      "elapsedMs": 26000
+    },
+    {
+      "title": "T2160-1 · 新建 code run 默认基准改为仓库当前分支 HEAD",
+      "dispatchId": "disp-dd0baf577bc0",
+      "runId": "run-5bc0f40c8867",
+      "taskId": "otask-431ad0131c4b",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-9db08d777e",
+      "baseBranch": "feature/v2.16.0-default-base-head",
+      "diffStat": "2 files changed, +118 -2",
+      "changedFiles": [
+        "code_workspace.py",
+        "tests/test_default_base_head.py"
+      ],
+      "error": "",
+      "createdAt": "2026-12-24T14:52:46Z",
+      "endedAt": "2026-12-24T14:53:35Z",
+      "elapsedMs": 49000
+    }
+  ]
+}

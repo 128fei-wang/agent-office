@@ -1,0 +1,14 @@
+# v2.16.0 工作台作业证据（2026-12-24）
+
+- 工作台：本机 Agent Office 2.15.0 基线 → 真机功能测试发现「新建 code run 默认基准取工作区创建时快照 `workspace.base`（12/15 的 `feat/mission-delivery`，停在 12/16 旧提交 `8558293`，无 `web/` 目录）→ setup `pnpm --dir web install` 失败；与 merge target（当前分支 dev）不一致」→ 默认基准改为仓库当前分支 HEAD → 同步部署 2.16.0；开发主会话 `ags-6aca9e97759b`；任务单 `docs/workbench/tasks/v2.16.0/`；分支 `feature/v2.16.0-default-base-head`（从 `dev` v2.15.0 `d3bc33a` 切出），主线程复测后 2 个任务 `accept`（`mergedToBase=true`），发布时 `--no-ff` 合入 `dev`（`4becaf4`）。
+- 任务（Claude Code Worker，2 个任务并行）：
+  - T2160-1 后端 `code_workspace.py`：`start_run` 新建 worktree 分支 `if base_branch: ... elif body.get("base"): ... else: _resolve_base(repo, "HEAD")`（不再 `body.get("base") or workspace.get("base")`）；新 `tests/test_default_base_head.py`（真实临时 git 仓库：默认取当前分支而非旧快照 / 显式 `baseBranch` 仍生效 / `body.base` 仍生效）（2 文件 +118 -2）：`disp-dd0baf577bc0` → `0c22d3c`。
+  - T2160-2 前端 `WorkerDispatchPanel.tsx`：Base 分支 placeholder →「留空使用仓库当前分支，如 dev」+ title「留空时以仓库当前分支（HEAD）为基准创建 worktree」；测试 1 项（2 文件 +12 -1）：`disp-a2b5d92856f5` → `399c8e1`。
+- 独立复验（提交 `6128cbb` 干净 worktree）：`python3 -m unittest discover -s tests` 1228 项 OK（484.759s）；`bash scripts/check-web.sh` 全绿（131 测试文件 / 1632 项 Vitest、mock E2E + 20 套真实 bridge E2E）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
+- 发布门禁：`ROUNDS=3 CHROME_BIN=... bash scripts/release-gate.sh` → `RELEASE GATE: PASS (2.16.0)` **3/3 轮**一次通过（23:07–23:42 约 35 分钟；S1 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1228 项 OK 475.346s；S2 隔离 bridge 3/3 页面 1.3s；S5 安装副本 3/3 页面 1.2s；S6 三轮 1228 项 OK 478.549s / 474.919s / 480.680s + 45/45 浏览器自检页 30.9s / 30.7s / 30.5s；S7 无密钥样式字符串；S8 health version=2.16.0 bootId=53410930；S9 通过）。
+- 部署（2026-12-24）：`--no-ff` 合入 `dev`（`4becaf4`）；`scripts/sync-local.sh` 同步 2.16.0 到安装副本；重启 bridge（pid 58429）/ serve（pid 58432）；`/health` `version=2.16.0 bootId=292411da162b5cc8`，根页面 200。
+- 真实入口走查（部署后）：
+  - `POST /code/runs`（`ws-e056068fea`，不带 `baseBranch`）→ 探针 run `cr-61a06e7b4e`：`baseBranch ""`、`baseCommit 4becaf4606b3bdb79d7a2ddbbb7766b8814ca420`（= 仓库当前分支 `dev` HEAD `4becaf4`）、`setupStatus: succeeded`、worktree 内 `web/` 存在（修复前 `cr-7e5512f4ea`：`baseCommit 8558293`、`setupStatus: failed`、`No such file or directory`）。run 最终 `failed` 属 `agentCmd: true` 无改动的既有规则。
+  - `wt/func/verify_2160.cjs`：`version_2_16_0=true`；派 Worker 面板 `worker-dispatch-base-branch` placeholder「留空使用仓库当前分支，如 dev」、title「留空时以仓库当前分支（HEAD）为基准创建 worktree」；零控制台错误。
+  - 随后清理该探针 run：`dryRun` plan `{releaseWorktrees 1, deleteBranches 2, retainBranches 9, reclaimableBytes 180009732}` → UI 预览「扫描 185 个运行：可释放 1 个工作树（约 172 MB）、删除 2 个分支；另有 9 个含未提交/未合入改动会自动保留（进行中 5 个、保留期内 0 个会跳过）。」→ 执行 2.3s →「已释放 1 个工作树（原本已释放 10），保留 0 个；删除分支 2 个，保留分支 9 个；错误 0 个。」→ 再次预览空态（无「确认清理」，按钮「关闭」）；零控制台错误。
+- 发布证据：`docs/ACCEPTANCE.md` §2.16.0、`docs/GLOBAL_CHECK.md` §2.16.0；机器可读摘要 `workers.json`（脱敏）。
