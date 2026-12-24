@@ -65,7 +65,7 @@
 - **查看改动失败提示**：`WorktreeDiffDrawer.tsx` `codeRunErrorMessage(err)`；`WorktreeDiffDrawer.test.tsx` 新增 `worktree_missing` → 「工作区已不存在，无法执行 Git 操作」用例。
 - **命令面板清除最近使用**：`recentCommands.clearRecentCommandIds()`；`App.tsx` `baseCommandActions` 新增 `clear-recent-commands`（「清除最近使用命令」）；`recentCommands.test.ts` / `CommandPalette.test.tsx` 覆盖。
 - **工作台作业**：T2170-1（`disp-a09224d45b1b` → `514c760`，2 文件 +29 -2）、T2170-2（`disp-e8444aed3914` → `0d1120c`，4 文件 +94 -1）由 Claude Code Worker 并行完成并经主线程复测 accept。
-- **独立复验（2026-12-24）**：待回填。
+- **独立复验（2026-12-24，提交 `c5e71d9` 的干净 worktree）**：`python3 -m unittest discover -s tests` **1228 项 OK（482.045s）**；`pnpm --dir web test --run` **131 个测试文件 / 1637 项 Vitest 通过**；`pnpm --dir web typecheck` / `lint` / `format:check` / `build` 通过；`bash scripts/check-web.sh` 全绿（mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009）。
 - **发布门禁与部署**：待回填。
 - **尚未完成（如实列出）**：待回填。
 

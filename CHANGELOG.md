@@ -8,7 +8,7 @@
 - **命令面板清除最近使用**：`recentCommands.clearRecentCommandIds()`（移除 `localStorage['agent-office.palette.recent.v1']`）；`App.tsx` `baseCommandActions` 新增「清除最近使用命令」（keywords clear/recent/history/palette/清除/清空/最近使用）——执行后关闭再开面板不再出现「最近使用」分组。
 - **测试**：`WorktreeDiffDrawer.test.tsx` 新增 worktree_missing 中文映射用例（worktrees 179 项）；`recentCommands.test.ts` + `CommandPalette.test.tsx` 新增清除用例（commandpalette 78 项）。
 - **开发作业**：T2170-1（`disp-a09224d45b1b` → `514c760`，2 文件 +29 -2）、T2170-2（`disp-e8444aed3914` → `0d1120c`，4 文件 +94 -1）并行，由 Claude Code Worker 完成，主线程复测后 accept。
-- **验证（2.17.0）**：待回填。
+- **验证（2.17.0）**：在提交 `c5e71d9` 的干净 worktree 独立复验：`python3 -m unittest discover -s tests` **1228 项 OK（482.045s）**；`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1637 项 Vitest**、lint、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。发布走查：`docs/ACCEPTANCE.md` §2.17.0、`docs/GLOBAL_CHECK.md` §2.17.0。
 
 ## [2.16.0] - 2026-12-24
 
