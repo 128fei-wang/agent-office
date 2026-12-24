@@ -33,6 +33,7 @@
 | 2026-12-24 | v2.6.0 门禁第 2 次 round 1：`test_bridge.test_orchestration_permission_dispatch_validation_and_steer_inheritance` | 60s 轮询截止时 run 仍 `running`（门禁浏览器套件并行加压） | 轮询截止放宽到 120s | 中（测试） | v2.6.0（`9a5c486`） | 已修复（第 3 次门禁 3/3 PASS） | `wt/v260-gate2.log` |
 | 2026-12-24 | v2.9.0 部署走查：⌘K 搜索「生态中心 / 协作时间线 / 工作流 / AI 同事 / 主机」 | 每个词出现 2 条（`view-*`/`open-remote-hosts` 导航命令与 `baseCommandActions` 旧条目重复） | 各只剩 1 条（导航命令单一来源） | 中 | v2.10.0（T2100-1） | 已修复（`dup_removed=[]`，各只剩 1 条导航命令） | `wt/func/verify_2100.cjs` |
 | 2026-12-24 | v2.11.0 门禁第 1 次 round 2：`test_pr_watch.PrWatchAutopollTest.test_autopoll_triggers_without_manual_check_and_stops_cleanly` | `'duplicate' != 'notified'`——1s 自动轮询间隔下第二轮 `duplicate` 轮询在状态读取前覆盖 `lastActionInfo.reason` | 首次到期轮询后留足间隔（60s） | 中（测试） | v2.11.0（`ff4f977`） | 已修复（第 2 次门禁 3/3 PASS） | `wt/v2110-gate.log` |
+| 2026-12-24 | 全量走查 `deep_probe2.cjs`：⌘K 搜旧运行 `T200-5`（本机 80 条运行） | 0 条结果（`buildCommandItems` 先按 50−actionItems 截断运行再过滤，容量外旧运行搜不到） | 非空查询覆盖全部运行 | 中 | v2.12.0（T2120-1） | 已修复（`verify_2120.cjs`：`T200-5` 命中 1 条 `run:run-c6152c973f26`） | `wt/func/final-sweep.log` |
 
 ## 开工前预判观察项（重点验证，未发生不记入上表）
 

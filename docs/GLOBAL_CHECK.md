@@ -527,6 +527,6 @@ bash scripts/deep-check.sh
 - 新增（2.12.0，搜索全部运行）：命令面板非空查询使用全量运行搜索集（`runLimit: runs.length`，不被 50 条默认容量截断），空查询与最近使用路径不变；无后端改动。
 - Python 全量（2026-12-24）：`python3 -m unittest discover -s tests` **1162 项 OK（467.820s）**。
 - 前端检查（2026-12-24）：`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1608 项 Vitest**、lint、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
-- 三轮发布门禁：待回填。
-- 部署与真实入口走查：待回填。
+- 三轮发布门禁（2026-12-24）：`RELEASE GATE: PASS (2.12.0)` **3/3 轮**一次通过（约 33 分钟；S1 行数预算 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1162 项 OK 457.304s；S2 隔离 bridge 3/3 页面 1.4s；S5 安装副本 3/3 页面 1.1s；S6 三轮 1162 项 OK 460.292s / 462.237s / 461.568s + 45/45 浏览器自检页 30.3s / 29.8s / 30.3s；S7 无密钥样式字符串；S8 health version=2.12.0 bootId=1b7c8535；S9 通过）。
+- 部署与真实入口走查（2026-12-24）：同步安装副本到 `AgentOffice.app/Contents/Resources/app`（Synced 2.12.0，`449697a` 合入 `dev`），重启 bridge（pid 15372）/ serve（pid 15375）；`/health` `ok=true version=2.12.0 bootId=9719198e87b9049a`，根页面 200；`verify_2120.cjs`：⌘K 搜旧运行 `T200-5` 命中 1 条（修复前 0）、空查询导航/操作仍在；零控制台错误。
 - 2.12.0 尚未完成：空查询仍限 50 条展示；运行搜索不索引 transcript 正文。

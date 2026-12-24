@@ -1,0 +1,9 @@
+# v2.12.0 工作台作业证据（2026-12-24）
+
+- 工作台：本机 Agent Office 2.11.0 基线 → 命令面板可搜到全部运行（全量运行搜索集，突破 50 条默认容量截断）→ 同步部署 2.12.0；开发主会话 `ags-6aca9e97759b`；任务单 `docs/workbench/tasks/v2.12/`；分支 `feature/v2.12-palette-full-search`（从 `dev` v2.11.0 `3a4ca4a` 切出），主线程复测后 `accept`（`mergedToBase=true`），发布时 `--no-ff` 合入 `dev`（`449697a`）。
+- 任务（Claude Code Worker）：T2120-1 `buildCommandItems` 可选 `BuildCommandItemsOptions { runLimit?: number }`（不传行为不变；传 `runLimit` 不 slice 50）、`CommandPalette.tsx` `searchItems = buildCommandItems(runs, actions, selectedRunId, { runLimit: runs.length })` 用于非空查询（`filteredItems` 与 `handleQueryChange` 两处），空查询仍走 `allItems` + `applyRecentCommands`（4 文件 +163 -9）：`disp-fa76c34a55b4` → `cr-45a4958d48` → `8b059a7`。
+- 独立复验（提交 `c063d81` 干净 worktree）：`python3 -m unittest discover -s tests` 1162 项 OK（467.820s）；`bash scripts/check-web.sh` 全绿（131 测试文件 / 1608 项 Vitest、mock E2E + 20 套真实 bridge E2E；首次与 unittest 并行时 `real-bridge-writes` 等桥接响应 20s 超时并残留 5174 端口临时进程，清理后单独重跑通过）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
+- 发布门禁：`ROUNDS=3 CHROME_BIN=... bash scripts/release-gate.sh` → `RELEASE GATE: PASS (2.12.0)` **3/3 轮**一次通过（08:11–08:44 约 33 分钟；S1 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1162 项 OK 457.304s；S2 隔离 bridge 3/3 页面 1.4s；S5 安装副本 3/3 页面 1.1s；S6 三轮 1162 项 OK 460.292s / 462.237s / 461.568s + 45/45 浏览器自检页 30.3s / 29.8s / 30.3s；S7 无密钥样式字符串；S8 health version=2.12.0 bootId=1b7c8535；S9 通过）。
+- 部署（2026-12-24）：`--no-ff` 合入 `dev`（`449697a`）；`scripts/sync-local.sh` 同步 2.12.0 到安装副本；重启 bridge（pid 15372）/ serve（pid 15375）；`/health` `version=2.12.0 bootId=9719198e87b9049a`，根页面 200。
+- 真实入口走查（`wt/func/verify_2120.cjs`，零控制台错误）：页面 2.12.0；空查询分组 `["运行","导航","会话","操作"]`（导航/操作仍在）；⌘K 搜 `T200-5` → 1 条 `run:run-c6152c973f26`（修复前 0 条）；搜「新建」→ 3 条（含 `new-run`）。
+- 发布证据：`docs/ACCEPTANCE.md` §2.12.0、`docs/GLOBAL_CHECK.md` §2.12.0；机器可读摘要 `workers.json`（脱敏）。

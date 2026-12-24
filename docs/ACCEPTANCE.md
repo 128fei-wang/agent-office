@@ -65,7 +65,7 @@
 - **命令面板搜索全部运行**：`commandItems.ts` `BuildCommandItemsOptions { runLimit?: number }`；`buildCommandItems` 有 `runLimit` 时运行上限 = `Math.max(0, Math.floor(runLimit))` 且不 slice(50)，无则原行为；`CommandPalette.tsx` `searchItems`（`runLimit: runs.length`）+ 非空查询走 `filterCommandItems(searchItems, query)`（`filteredItems` 与 `handleQueryChange` 两处一致）。
 - **工作台作业**：T2120-1（`disp-fa76c34a55b4` → `8b059a7`，4 文件 +163 -9）由 Claude Code Worker 完成并经主线程复测 accept。
 - **独立复验（2026-12-24，提交 `c063d81` 的干净 worktree）**：`python3 -m unittest discover -s tests` **1162 项 OK（467.820s）**；`pnpm --dir web test --run` **131 个测试文件 / 1608 项 Vitest 通过**；`pnpm --dir web typecheck` / `lint` / `format:check` / `build` 通过；`bash scripts/check-web.sh` 全绿（mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。（首次并行跑 check-web 时 E2E 响应 20s 超时并残留 5174 端口进程，清理后单独重跑通过。）
-- **发布门禁与部署**：待回填。
+- **发布门禁与部署**：`RELEASE GATE: PASS (2.12.0)` **3/3 轮**一次通过（约 33 分钟；S1 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1162 项 OK 457.304s；S2 隔离 bridge 3/3 页面 1.4s；S5 安装副本 3/3 页面 1.1s；S6 三轮 1162 项 OK 460.292s / 462.237s / 461.568s + 45/45 浏览器自检页 30.3s / 29.8s / 30.3s；S7 无密钥；S8 health version=2.12.0 bootId=1b7c8535；S9 通过）；`--no-ff` 合入 `dev`（`449697a`），`scripts/sync-local.sh` 同步 2.12.0 到安装副本，重启 bridge（pid 15372）/ serve（pid 15375），`/health` `version=2.12.0 bootId=9719198e87b9049a`、根页面 200；真实走查 `verify_2120.cjs`（零控制台错误）：空查询分组 `["运行","导航","会话","操作"]`；⌘K 搜 `T200-5` 命中 1 条运行（修复前 0 条）；搜「新建」3 条含 `new-run`。
 - **尚未完成（如实列出）**：搜索集不改变空查询的 50 条展示上限（仅非空查询全量）；运行搜索仍未索引 transcript/消息正文；无后端改动。
 
 ## 2.11.0 验收证据（2026-12-24）

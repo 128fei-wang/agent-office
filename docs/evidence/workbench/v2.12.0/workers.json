@@ -1,0 +1,31 @@
+{
+  "version": "2.12.0",
+  "sessionId": "ags-6aca9e97759b",
+  "source": "Agent Office workbench /agent-sessions/<id>/workers",
+  "note": "v2.12.0 命令面板可搜到全部运行（全量搜索集 runLimit: runs.length，空查询与最近使用路径不变）。1 个前端任务，由 Claude Code Worker 完成并经主线程复测 accept（mergedToBase=true）。",
+  "workers": [
+    {
+      "title": "T2120-1 · 命令面板搜索全部运行",
+      "dispatchId": "disp-fa76c34a55b4",
+      "runId": "run-a24050890741",
+      "taskId": "otask-e67319d7dd75",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-45a4958d48",
+      "baseBranch": "feature/v2.12-palette-full-search",
+      "diffStat": "4 files changed, +163 -9",
+      "changedFiles": [
+        "web/src/components/commandpalette/CommandPalette.test.tsx",
+        "web/src/components/commandpalette/CommandPalette.tsx",
+        "web/src/components/commandpalette/commandItems.test.ts",
+        "web/src/components/commandpalette/commandItems.ts"
+      ],
+      "error": "",
+      "createdAt": "2026-12-23T23:50:29Z",
+      "endedAt": "2026-12-23T23:51:12Z",
+      "elapsedMs": 43000
+    }
+  ]
+}
