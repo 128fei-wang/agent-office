@@ -282,6 +282,7 @@ class CleanupWorktreesTest(unittest.TestCase):
         self.assertEqual(summary["errors"], 0)
         self.assertEqual(summary["errorSamples"], [])
         self.assertNotIn("plan", summary)
+        self.assertNotIn("reclaimableBytes", summary)
         self.assertEqual(store.calls, [("list_runs", "", True)])
         self.assertEqual(store.runs, before)
 
@@ -717,6 +718,32 @@ class SimulateRunTest(unittest.TestCase):
         self.assertEqual(store.lock_held_during_inspect, [True])
 
 
+class DirectorySizeTest(unittest.TestCase):
+    def test_sums_regular_files_without_following_symlinks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "tree"
+            nested = root / "nested" / "deeper"
+            nested.mkdir(parents=True)
+            (root / "a.bin").write_bytes(b"a" * 10)
+            (root / "nested" / "b.bin").write_bytes(b"b" * 25)
+            (nested / "c.bin").write_bytes(b"c" * 5)
+            outside = Path(tmp) / "outside.bin"
+            outside.write_bytes(b"o" * 100)
+            try:
+                os.symlink(outside, root / "link.bin")
+            except (OSError, NotImplementedError):
+                self.skipTest("symlinks unavailable")
+            self.assertEqual(
+                code_cleanup._directory_size(str(root)), 40)
+
+    def test_empty_non_string_and_missing_paths_return_zero(self):
+        self.assertEqual(code_cleanup._directory_size(None), 0)
+        self.assertEqual(code_cleanup._directory_size(""), 0)
+        self.assertEqual(code_cleanup._directory_size(123), 0)
+        self.assertEqual(
+            code_cleanup._directory_size("/nonexistent/xyz"), 0)
+
+
 class DryRunPlanTest(unittest.TestCase):
     def _store(self):
         already = run_row("cr-already", "done")
@@ -795,9 +822,41 @@ class DryRunPlanTest(unittest.TestCase):
             "retainBranches": 2,
             "retainBranchReasons": {"unmerged_commits": 2},
             "absentBranches": 1,
+            "reclaimableBytes": 0,
         })
         self.assertEqual(store.mutating_calls, [])
         self.assertEqual(store.live_runs, before)
+
+    def test_dry_run_reclaimable_bytes_counts_only_released_worktrees(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            release_dir = Path(tmp) / "release"
+            retained_dir = Path(tmp) / "retained"
+            (release_dir / "sub").mkdir(parents=True)
+            retained_dir.mkdir()
+            (release_dir / "a.bin").write_bytes(b"a" * 12)
+            (release_dir / "sub" / "b.bin").write_bytes(b"b" * 30)
+            (retained_dir / "c.bin").write_bytes(b"c" * 77)
+            release_run = run_row("cr-release-real", "done")
+            release_run["worktree"] = str(release_dir)
+            retained_run = run_row("cr-retain-real", "done")
+            retained_run["worktree"] = str(retained_dir)
+            store = FakeInspectStore(
+                [release_run, retained_run],
+                inspections={
+                    "cr-release-real": inspection(),
+                    "cr-retain-real": inspection(
+                        reasons=["uncommitted_changes"],
+                        branch={"exists": True, "merged": False,
+                                "retainReasons": ["unmerged_commits"]}),
+                })
+            summary = code_cleanup.cleanup_worktrees(
+                store, dry_run=True, now=NOW)
+
+        plan = summary["plan"]
+        self.assertEqual(plan["releaseWorktrees"], 1)
+        self.assertEqual(plan["retainWorktrees"], 1)
+        self.assertEqual(plan["deleteBranches"], 1)
+        self.assertEqual(plan["reclaimableBytes"], 42)
 
     def test_dry_run_all_unknown_omits_plan(self):
         run = run_row("cr-unknown", "done")
@@ -808,12 +867,14 @@ class DryRunPlanTest(unittest.TestCase):
             store, dry_run=True, now=NOW)
         self.assertEqual(summary["eligible"], 1)
         self.assertNotIn("plan", summary)
+        self.assertNotIn("reclaimableBytes", summary)
 
     def test_real_run_never_includes_plan(self):
         store = FakeStore([run_row("cr-1", "done")])
         summary = code_cleanup.cleanup_worktrees(store, now=NOW)
         self.assertFalse(summary["dryRun"])
         self.assertNotIn("plan", summary)
+        self.assertNotIn("reclaimableBytes", summary)
 
 
 class RealShapeFakeStore(FakeStore):
@@ -1229,6 +1290,7 @@ class RealStoreCleanupIntegrationTest(unittest.TestCase):
         self.assertEqual(dry["plan"]["deleteBranches"], 1)
         self.assertEqual(dry["plan"]["retainBranches"], 0)
         self.assertEqual(dry["plan"]["absentBranches"], 0)
+        self.assertEqual(dry["plan"]["reclaimableBytes"], 0)
         # Dry run is read-only: run state and branch stay untouched.
         stored = self.store.get_run(run["id"])
         self.assertFalse(stored.get("worktreeReleasedAt"))
@@ -1237,6 +1299,7 @@ class RealStoreCleanupIntegrationTest(unittest.TestCase):
         summary = code_cleanup.cleanup_worktrees(
             self.store, now=time.time())
         self.assertNotIn("plan", summary)
+        self.assertNotIn("reclaimableBytes", summary)
         self.assertEqual(summary["eligible"], 1)
         self.assertEqual(summary["alreadyReleased"], 1)
         self.assertEqual(summary["released"], 0)
