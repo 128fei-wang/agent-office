@@ -2457,6 +2457,32 @@ export interface WorkbenchWorktreesResponse {
   generatedAt?: string;
 }
 
+export interface WorktreeCleanupRequest {
+  dryRun?: boolean;
+  keepDays?: number;
+}
+
+export interface WorktreeCleanupResponse {
+  ok: boolean;
+  dryRun: boolean;
+  keepDays: number;
+  scanned: number;
+  eligible: number;
+  keptActive: number;
+  keptRecent: number;
+  byStatus?: Record<string, number>;
+  released: number;
+  alreadyReleased: number;
+  retained: number;
+  retainReasons?: Record<string, number>;
+  branchesDeleted: number;
+  branchesRetained: number;
+  branchesAbsent: number;
+  branchRetainReasons?: Record<string, number>;
+  errors: number;
+  errorSamples?: string[];
+}
+
 export interface WorkbenchRaceAgentInput {
   agentKind: string;
   model?: string;

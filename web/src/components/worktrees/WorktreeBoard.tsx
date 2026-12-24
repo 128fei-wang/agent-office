@@ -8,6 +8,8 @@ import {
   type ChangeEvent,
   type KeyboardEvent as ReactKeyboardEvent
 } from 'react';
+import type { WorktreeCleanupRequest, WorktreeCleanupResponse } from '../../api/types';
+import { errorMessage } from '../../utils/format';
 import { Modal } from '../modal/Modal';
 import { isEditableTarget } from '../shell/shortcuts';
 import { WorktreeCard } from './WorktreeCard';
@@ -37,9 +39,12 @@ export interface WorktreeBoardProps {
   onOpenDiff?: (card: WorktreeCardData) => void;
   onOpenDelivery?: (codeRunId: string) => void;
   onOpenRace?: () => void;
+  cleanupWorktrees?: (body: WorktreeCleanupRequest) => Promise<WorktreeCleanupResponse>;
   pollMs?: number;
   refreshKey?: number;
 }
+
+type CleanupPhase = 'idle' | 'previewing' | 'confirm' | 'running' | 'done' | 'error';
 
 const EMPTY_WORKSPACES: WorktreeWorkspaceOption[] = [];
 
@@ -72,6 +77,7 @@ export function WorktreeBoard({
   onOpenDiff,
   onOpenDelivery,
   onOpenRace,
+  cleanupWorktrees,
   pollMs = 3000,
   refreshKey
 }: WorktreeBoardProps): JSX.Element {
@@ -87,10 +93,16 @@ export function WorktreeBoard({
   const [loading, setLoading] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState('');
+  const [cleanupPhase, setCleanupPhase] = useState<CleanupPhase>('idle');
+  const [cleanupPreview, setCleanupPreview] = useState<WorktreeCleanupResponse | null>(null);
+  const [cleanupResult, setCleanupResult] = useState<WorktreeCleanupResponse | null>(null);
+  const [cleanupError, setCleanupError] = useState('');
 
   const boardRef = useRef<HTMLDivElement | null>(null);
   const mountedRef = useRef(true);
   const loadCardsRef = useRef(loadCards);
+  const cleanupWorktreesRef = useRef(cleanupWorktrees);
+  const cleanupSeqRef = useRef(0);
   const filterRef = useRef(workspaceFilter);
   const openRef = useRef(open);
   const inFlightRef = useRef(false);
@@ -99,6 +111,7 @@ export function WorktreeBoard({
   const refreshKeyRef = useRef(refreshKey);
 
   loadCardsRef.current = loadCards;
+  cleanupWorktreesRef.current = cleanupWorktrees;
   openRef.current = open;
 
   useEffect(() => {
@@ -110,6 +123,7 @@ export function WorktreeBoard({
     return () => {
       mountedRef.current = false;
       seqRef.current += 1;
+      cleanupSeqRef.current += 1;
       inFlightRef.current = false;
     };
   }, []);
@@ -145,9 +159,14 @@ export function WorktreeBoard({
   useEffect(() => {
     if (!open) {
       seqRef.current += 1;
+      cleanupSeqRef.current += 1;
       inFlightRef.current = false;
       initialDoneRef.current = false;
       setLoading(false);
+      setCleanupPhase('idle');
+      setCleanupPreview(null);
+      setCleanupResult(null);
+      setCleanupError('');
       return;
     }
     initialDoneRef.current = false;
@@ -220,6 +239,61 @@ export function WorktreeBoard({
   const handleRetry = useCallback(() => {
     void runLoad(filterRef.current, true);
   }, [runLoad]);
+
+  const handleCleanupOpen = useCallback(async () => {
+    const cleanup = cleanupWorktreesRef.current;
+    if (!cleanup) return;
+    const seq = ++cleanupSeqRef.current;
+    setCleanupPhase('previewing');
+    setCleanupPreview(null);
+    setCleanupResult(null);
+    setCleanupError('');
+    try {
+      const preview = await cleanup({ dryRun: true });
+      if (!mountedRef.current || seq !== cleanupSeqRef.current) return;
+      setCleanupPreview(preview);
+      setCleanupPhase('confirm');
+    } catch (err) {
+      if (!mountedRef.current || seq !== cleanupSeqRef.current) return;
+      setCleanupError(errorMessage(err));
+      setCleanupPhase('error');
+    }
+  }, []);
+
+  const handleCleanupCancel = useCallback(() => {
+    cleanupSeqRef.current += 1;
+    setCleanupPhase('idle');
+    setCleanupPreview(null);
+    setCleanupError('');
+  }, []);
+
+  const handleCleanupConfirm = useCallback(async () => {
+    const cleanup = cleanupWorktreesRef.current;
+    if (!cleanup) return;
+    const seq = ++cleanupSeqRef.current;
+    setCleanupPhase('running');
+    setCleanupError('');
+    try {
+      const result = await cleanup({ dryRun: false });
+      if (!mountedRef.current || seq !== cleanupSeqRef.current) return;
+      setCleanupResult(result);
+      setCleanupPreview(null);
+      setCleanupPhase('done');
+      void runLoad(filterRef.current, true);
+    } catch (err) {
+      if (!mountedRef.current || seq !== cleanupSeqRef.current) return;
+      setCleanupError(errorMessage(err));
+      setCleanupPhase('error');
+    }
+  }, [runLoad]);
+
+  const handleCleanupDismiss = useCallback(() => {
+    cleanupSeqRef.current += 1;
+    setCleanupPhase('idle');
+    setCleanupPreview(null);
+    setCleanupResult(null);
+    setCleanupError('');
+  }, []);
 
   const handleSearchChange = useCallback((event: ChangeEvent<HTMLInputElement>) => {
     setSearchQuery(event.target.value);
@@ -313,6 +387,7 @@ export function WorktreeBoard({
   const summary = `${cards.length} 个工作树${reviewCount > 0 ? ` · ${reviewCount} 个待验收` : ''}`;
   const showInitialLoading = !loaded && !error;
   const showEmpty = !showInitialLoading && !error && cards.length === 0;
+  const cleanupBusy = cleanupPhase === 'previewing' || cleanupPhase === 'running';
 
   return (
     <Modal
@@ -376,6 +451,21 @@ export function WorktreeBoard({
             >
               刷新
             </button>
+            {cleanupWorktrees ? (
+              <button
+                type="button"
+                className="ao-worktree-button is-quiet"
+                data-testid="worktree-cleanup-open"
+                title="清理已结束的旧工作树与分支（未提交/未合入的会自动保留）"
+                disabled={cleanupBusy}
+                aria-busy={cleanupBusy || undefined}
+                onClick={() => {
+                  void handleCleanupOpen();
+                }}
+              >
+                清理旧工作树
+              </button>
+            ) : null}
             <button
               type="button"
               className="ao-worktree-button is-quiet"
@@ -390,6 +480,92 @@ export function WorktreeBoard({
         </header>
 
         <div className="ao-worktree-body">
+          {cleanupPhase === 'previewing' || cleanupPhase === 'running' ? (
+            <div
+              className="ao-worktree-cleanup is-busy"
+              data-testid="worktree-cleanup-busy"
+              role="status"
+              aria-busy="true"
+            >
+              <span className="ao-worktree-spinner" aria-hidden="true" />
+              <span className="ao-worktree-cleanup__text">
+                {cleanupPhase === 'previewing' ? '正在扫描可清理的旧工作树…' : '正在清理旧工作树…'}
+              </span>
+            </div>
+          ) : null}
+          {cleanupPhase === 'confirm' && cleanupPreview ? (
+            <div className="ao-worktree-cleanup" data-testid="worktree-cleanup-panel">
+              <p className="ao-worktree-cleanup__text">
+                扫描 {cleanupPreview.scanned} 个运行：可清理 {cleanupPreview.eligible}{' '}
+                个已结束运行的工作树与分支（进行中 {cleanupPreview.keptActive} 个、保留期内{' '}
+                {cleanupPreview.keptRecent} 个会跳过）。含未提交改动或未合入提交的会被自动保留。
+              </p>
+              <div className="ao-worktree-cleanup__actions">
+                <button
+                  type="button"
+                  className="ao-worktree-button"
+                  data-testid="worktree-cleanup-cancel"
+                  disabled={cleanupBusy}
+                  onClick={handleCleanupCancel}
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="ao-worktree-button is-primary"
+                  data-testid="worktree-cleanup-confirm"
+                  disabled={cleanupBusy}
+                  onClick={() => {
+                    void handleCleanupConfirm();
+                  }}
+                >
+                  确认清理
+                </button>
+              </div>
+            </div>
+          ) : null}
+          {cleanupPhase === 'done' && cleanupResult ? (
+            <div
+              className="ao-worktree-cleanup is-result"
+              data-testid="worktree-cleanup-result"
+              role="status"
+            >
+              <p className="ao-worktree-cleanup__text">
+                已释放 {cleanupResult.released} 个工作树（原本已释放 {cleanupResult.alreadyReleased}
+                ），保留 {cleanupResult.retained} 个；删除分支 {cleanupResult.branchesDeleted}{' '}
+                个，保留分支 {cleanupResult.branchesRetained} 个；错误 {cleanupResult.errors} 个。
+              </p>
+              <div className="ao-worktree-cleanup__actions">
+                <button
+                  type="button"
+                  className="ao-worktree-button"
+                  data-testid="worktree-cleanup-dismiss"
+                  onClick={handleCleanupDismiss}
+                >
+                  知道了
+                </button>
+              </div>
+            </div>
+          ) : null}
+          {cleanupPhase === 'error' ? (
+            <div
+              className="ao-worktree-cleanup is-error"
+              data-testid="worktree-cleanup-error"
+              role="alert"
+            >
+              <span className="ao-worktree-cleanup__text">{cleanupError}</span>
+              <div className="ao-worktree-cleanup__actions">
+                <button
+                  type="button"
+                  className="ao-worktree-button"
+                  data-testid="worktree-cleanup-dismiss"
+                  onClick={handleCleanupDismiss}
+                >
+                  知道了
+                </button>
+              </div>
+            </div>
+          ) : null}
           <div className="ao-worktree-filter-bar" data-testid="worktree-filter-bar">
             <div className="ao-worktree-status-chips" data-testid="worktree-status-chips">
               {WORKTREE_STATUS_FILTERS.map((filter) => {
