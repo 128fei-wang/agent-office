@@ -65,7 +65,7 @@
 - **未结束细分**：`code_cleanup.py` `keptActiveByStatus`；`WorktreeBoard.tsx` `cleanupActiveSummary(preview)` → `未结束 N 个：等待审批 5`。
 - **前缀/结果**：`prefix = 工作区「X」 · `；`cleanupResultWorkspaceName` → 结果以 `工作区「{name}」 · 已释放 …` 开头。
 - **工作台作业**：T2190-1（`disp-81af325ab5bb` → `5f97b7e`，2 文件 +57 -0）、T2190-2（`disp-86bd62914b57` → `55c8bb1`，3 文件 +154 -10）由 Claude Code Worker 并行完成并经主线程复测 accept。
-- **独立复验（2026-12-25）**：待回填。
+- **独立复验（2026-12-25，提交 `5394e52` 的干净 worktree）**：`python3 -m unittest discover -s tests` **1239 项 OK（485.238s）**；`pnpm --dir web test --run` **131 个测试文件 / 1647 项 Vitest 通过**；`pnpm --dir web typecheck` / `lint`（0 error / 1 既有 warning）/ `format:check` / `build` 通过；`bash scripts/check-web.sh` 全绿（mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009）。
 - **发布门禁与部署**：待回填。
 - **尚未完成（如实列出）**：待回填。
 

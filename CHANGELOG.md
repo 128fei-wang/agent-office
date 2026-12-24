@@ -8,7 +8,7 @@
 - **工作区前缀**：预览/空态前缀改为 `工作区「X」 · `（原 `：`）；执行结果（`worktree-cleanup-result`）在 `workspaceId` 非空时也带 `工作区「{name}」 · ` 前缀（按 `workspaces` 解析名称，缺省回退 id）。
 - **测试**：`tests/test_worktree_cleanup.py` 等 74 项通过（新增 `keptActiveByStatus` 计数 / 全终态空 / workspace 过滤用例）；`WorktreeBoard.test.tsx` worktrees 189 项通过（未结束细分、结果前缀、` · ` 分隔、id 回退）。
 - **开发作业**：T2190-1（`disp-81af325ab5bb` → `5f97b7e`，2 文件 +57 -0）、T2190-2（`disp-86bd62914b57` → `55c8bb1`，3 文件 +154 -10）并行，由 Claude Code Worker 完成，主线程复测后 accept。
-- **验证（2.19.0）**：待回填。
+- **验证（2.19.0）**：在提交 `5394e52` 的干净 worktree 独立复验：`python3 -m unittest discover -s tests` **1239 项 OK（485.238s）**；`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1647 项 Vitest**、lint 0 error / 1 既有 warning、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。发布走查：`docs/ACCEPTANCE.md` §2.19.0、`docs/GLOBAL_CHECK.md` §2.19.0。
 
 ## [2.18.0] - 2026-12-25
 

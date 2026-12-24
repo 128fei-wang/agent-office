@@ -623,10 +623,10 @@ bash scripts/deep-check.sh
 
 ## 2.19.0（2026-12-25）
 
-最近一次本机结果（2026-12-25，2.19.0）：Python 全量待回填；前端待回填；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在干净 worktree 执行。
+最近一次本机结果（2026-12-25，2.19.0）：Python 全量 1239 项 OK；前端 131 文件 / 1647 项 Vitest + 20 套真实 bridge E2E 通过；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在提交 `5394e52` 的干净 worktree 执行。
 - 新增（2.19.0，未结束细分 + 结果工作区前缀）：`code_cleanup` summary `keptActiveByStatus`；`WorktreeBoard` `未结束 N 个：等待审批 5`、前缀 `工作区「X」 · `、结果带 `工作区「{name}」 · `；`bridge.py` 未改动。
-- Python 全量（2026-12-25）：待回填。
-- 前端检查（2026-12-25）：待回填。
+- Python 全量（2026-12-25）：`python3 -m unittest discover -s tests` **1239 项 OK（485.238s）**。
+- 前端检查（2026-12-25）：`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1647 项 Vitest**、lint 0 error / 1 既有 warning、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
 - 三轮发布门禁：待回填。
 - 部署与真实入口走查：待回填。
 - 2.19.0 尚未完成：待回填。
