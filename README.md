@@ -14,7 +14,7 @@
 ![pnpm](https://img.shields.io/badge/package_manager-pnpm-f69220.svg)
 ![Python](https://img.shields.io/badge/python-3.9%2B-blue.svg)
 ![PRs welcome](https://img.shields.io/badge/PRs-welcome-ff69b4.svg)
-![Version](https://img.shields.io/badge/version-1.76.0-55d6c2.svg)
+![Version](https://img.shields.io/badge/version-2.13.1-55d6c2.svg)
 
 > **看见 AI 团队，把事做完。**<br>
 > 谁在干 · 干到哪 · 交付了什么，一眼看清。
@@ -34,6 +34,17 @@ Agent Office 是本地优先的多 Agent 编排工作台。协调者负责任务
 默认入口 `/` 是位于 `web/` 的 **React 18 + TypeScript + Vite 6 + pnpm + Zustand** 工作台。`pnpm build` 产出 `web/dist/`，`serve.py` 在 `/` 提供它，并注入浏览器会话、bridge 地址和版本信息。后端是 **Python 3.9 标准库**实现，包含 `bridge.py`、`orchestration.py`、`session_host.py`、`runner.py`、`code_workspace.py`、`health_check.py`、`checkpoints.py`、`run_stream.py`、`multi_repo.py`、`workflows.py`、`github_issues.py` 等模块。
 
 传统零构建演示页面仍保留，包括像素办公室、Trace Lab、Mission Control、Workbench 和星环大屏。它们仍可作为旧入口、书签、兼容页面和本地模拟使用；主产品则必须按下面的步骤安装依赖并构建 React 工作台，“零构建”不再符合当前默认入口的实际情况。
+
+## 近期更新（v1.93 → v2.13.1）
+
+- **键盘优先**：`g` 然后 `m / w / b / t / f / e` 切换六个视图，`g n` 打开「需要你处理」收件箱，`g x` 打开「添加外部 Agent」，`?` 打开快捷键帮助（导航 / 列表 / 面板 / 全局 / 输入五组）；Needs You 收件箱与工作树看板支持 `j / k`（↑ / ↓）移动焦点、`Home / End` 首尾、`Enter` 打开；记住上次视图。
+- **命令面板升级（⌘/Ctrl+K）**：视图 / 会话 / 运行 / 操作命令分组、导航命令显示 `g w` 等快捷键与「当前」提示、最近使用置顶、中文状态搜索（「已完成」「失败」「运行中」）、可搜索全部运行（不受 50 条默认容量截断）。
+- **外部 Agent 协作 v2**：一键「开启公网入口」（优先 cloudflared quick tunnel，自动下载，429 时限流自动回退 localhost.run，界面显示来源徽标），生成公网接入指令与邀请码；内置 **A2A 兼容端点**（`/.well-known/agent-card.json` 与 `POST /a2a?key=…` 的 `message/send` / `tasks/get` JSON-RPC），Card 基址跟随 https 隧道；外部 Agent 结果进入统一的「需要你处理」。
+- **Needs You 统一收件箱与 AI 同事**：审批 / Gate / 失败 Worker / 等待 / 工作流 / 外部结果 / 返工升级集中处理，类型筛选 chips + 记忆、`j/k` 键盘导航；AI 同事（模板 Bot + SOUL/MEMORY + 自动化绑定 + 运行记录）。
+- **离线与可发现性**：断线时状态栏显示「离线 · 正在重连…」与中文「无法连接本机服务…」提示（不再出现英文 `Failed to fetch`），恢复后自动回到「已连接」；标签页标题显示「待处理 N · Agent Office」/「运行中」。
+- **筛选记忆与搜索**：工作树看板状态 / 搜索 / 排序（最近更新 / 状态优先 / 名称）、Needs You 类型、AI 同事搜索 + 状态、协作时间线类型 + 搜索 + Agent 聚焦均在刷新后保留；工作树搜索支持中文状态标签与模型名。
+- **资源清理**：工作树看板「清理旧工作树」一键批量清理已结束运行的旧 Worker worktree 与分支（先 dry-run 预览 → 确认执行 → 结果 + 刷新；未提交改动 / 未合入提交 / 被占用的工作树自动保留；已合入本地基线的分支无需推送即可删除）。
+- **测试与门禁**：每版执行 `python3 -m unittest discover -s tests`（1100+ 项）、`bash scripts/check-web.sh`（131 个 Vitest 文件 / 1600+ 项 + 20 套真实 bridge E2E）与 3 轮 `release-gate.sh`（S1–S9）。
 
 > **状态：** 早期开源原型，不是生产级可观测平台，也不是硬化沙箱。交付验证检查文件存在性、哈希、占位内容和语法/结构，不执行生成的应用代码；项目测试需要显式触发，并在 macOS seatbelt / Linux bubblewrap 进程级沙箱内执行。证据回执是本机 HMAC，不等同外部 Agent 身份签名。已知缺口见 [Roadmap](docs/ROADMAP.md) 和文末[已知边界](#已知边界)。
 
@@ -109,6 +120,9 @@ pnpm dev
 - **GitHub Issues → Run**：Header 更多菜单「GitHub Issues…」列出/搜索仓库 Issue、查看详情并幂等创建关联的 board Run；token 仅从 `0600` 配置或环境变量读取并脱敏。详见 [docs/GITHUB_ISSUES.md](docs/GITHUB_ISSUES.md)。
 - **Composer 与路由**：支持目标、优先级、排队/立即/打断、回复上下文、Provider/模型/Effort 覆盖，以及 `@all`、`@idle`、`@agent:<name>`、`@worktree:<branch|path>` 等显式路由和逐目标回执。
 - **Quick Open**：按 `⌘/Ctrl+K` 打开命令面板，搜索并切换 Run，或直接打开 Needs You、审查、邮箱、远程主机、健康面板、刷新、Workbench 和经典版。
+- **命令面板增强**：导航命令显示 `g` 序列快捷键与「当前」提示、最近使用置顶、中文状态搜索、可搜全部运行。
+- **键盘导航与帮助**：`g` 序列切视图、`?` 快捷键帮助（含列表 `j/k/Home/End` 与面板 `g n / g x`）、记住上次视图。
+- **旧 Worker 清理**：工作树看板「清理旧工作树」批量释放已结束运行的旧 worktree 与已合入分支（dry-run 预览 → 确认 → 结果）。
 - **Needs You 收件箱**：集中处理未解决 Gate（回答、拒绝及必要的二次确认）、失败的 Worker（重试）和等待中的本地活动 Worker（二次确认后停止）。停止只有在 `stopProof.confirmed` 且 Worker 进入 `stopped` 后才算成功，请求过程中有忙碌态和防重复提交。
 - **Goal 完成标准**：可在 Inspector 的目标页设置完成标准、验证命令和最大自动继续次数；支持验证命令返回 0，或无验证命令时由协调者最终回复的独立 `GOAL_MET` 行判定。未满足时按上限自动继续，支持暂停、继续和清除，并在 bridge 重启后恢复状态。
 - **检查点与安全恢复**：Inspector 的检查点页可创建、恢复和删除检查点。快照保存在私有 Git 引用中；恢复前若工作树有差异，会先自动创建 safety 检查点，活动 Run 返回 `run_busy`，共享 worktree 返回 `worktree_shared`。
@@ -182,6 +196,8 @@ React 标题栏“更多操作”和 Quick Open 提供“多仓 Task Folder…�
 
 外部 Agent 采用一次性连接码：生成 8 位连接码和 `setup.md` 地址，把说明发给能执行命令的 Agent，再由它打开 `setup.md` 并调用 `POST /pair/<code>/claim` 领取身份。连接码默认 30 分钟过期、一次性使用，应像邀请一样私下发送。外部 Agent 可接收 Assignment、上报进度和完成；这类完成是自报完成，不经过本地 Worker 审阅，未验证项会保留为审计缺口。完整协议见 [docs/PAIRING.md](docs/PAIRING.md)。
 
+**公网入口与 A2A**：在「添加外部 Agent」面板可一键开启公网入口（cloudflared quick tunnel 自动下载；遇到 Cloudflare 429 限流会自动回退到 localhost.run，并显示隧道来源徽标）。开启后邀请指令、公网 Agent Card 与 A2A 端点（`/.well-known/agent-card.json`、`POST /a2a?key=…`）自动使用公网 https 基址，远端朋友或其它支持 A2A 的 Agent 可直接接入；关闭即断开公网入口。
+
 ### 模型 Provider
 
 bridge 支持 NVIDIA NIM、豆包 / Volcengine Ark、DeepSeek、WorkBuddy、Gemini、Claude / Anthropic、OpenAI、Kimi / Moonshot、通义千问 / DashScope、Ollama 等 Provider。NVIDIA NIM 是内置首次使用预设，配置后优先选择；WorkBuddy 需要本地 OpenAI 兼容网关。Provider API 是单次模型调用适配器，不是会自行领取任务的 coding agent。
@@ -232,7 +248,7 @@ ROUNDS=3 CHROME_BIN=/path/to/chromium bash scripts/release-gate.sh
 python3 scripts/verify-data.py --state-dir ~/.agent-office --json
 ```
 
-- `scripts/check-web.sh` 执行 typecheck、Vitest、lint、format:check、build、mock E2E，以及 **11 个真实 bridge 浏览器 E2E 脚本**：基础、写入、控制面、黄金流程、路由/群发、审阅闭环、新功能（Quick Open / Needs You / Goals / Checkpoints / SSE / 系统健康）、多仓 Task Folder、协作时间线、生态中心和主会话。连同 mock 共 12 套浏览器 E2E。缺少 Node/pnpm 或浏览器时它会明确 SKIP；要作为发布证据必须实际跑过、不能把 SKIP 当通过。1.76.0 的发布记录为 49 个前端测试文件、547 项 Vitest；1.77.0 为 50 个测试文件、588 项；1.79.0 为 61 个测试文件、674 项；1.80.0 为 63 个测试文件、699 项；1.81.0 为 69 个测试文件、728 项；1.82.0 为 76 个测试文件、777 项；1.83.0 为 78 个测试文件、802 项；1.84.0 为 82 个测试文件、848 项；1.85.0 为 83 个测试文件、870 项。
+- `scripts/check-web.sh` 执行 typecheck、Vitest、lint、format:check、build、mock E2E，以及 **20 套真实 bridge 浏览器 E2E 脚本**：基础、写入、控制面、黄金流程、路由/群发、审阅闭环、新功能（Quick Open / Needs You / Goals / Checkpoints / SSE / 系统健康）、多仓 Task Folder、协作时间线、生态中心和主会话。连同 mock 共 12 套浏览器 E2E。缺少 Node/pnpm 或浏览器时它会明确 SKIP；要作为发布证据必须实际跑过、不能把 SKIP 当通过。1.76.0 的发布记录为 49 个前端测试文件、547 项 Vitest；1.77.0 为 50 个测试文件、588 项；1.79.0 为 61 个测试文件、674 项；1.80.0 为 63 个测试文件、699 项；1.81.0 为 69 个测试文件、728 项；1.82.0 为 76 个测试文件、777 项；1.83.0 为 78 个测试文件、802 项；1.84.0 为 82 个测试文件、848 项；1.85.0 为 83 个测试文件、870 项。
 - `python3 -m unittest discover -s tests` 运行 Python 单元与集成测试，包含真实 bridge 进程、临时 Git 仓库、session_host、resume、workers 恢复、检查点、Goals、数据健康和 SSE 测试；测试默认使用隔离 state。
 - `bash scripts/check.sh` 检查仓库必需文件、Python 语法和现有 JS 语法；它不是完整浏览器回归。
 - `bash scripts/global-check.sh` 是一条命令的全局检查入口：仓库必需文件与语法、全部 Python 测试和旧版浏览器自检页（含星环等）；有 Chromium 时执行浏览器部分，也可用 `--no-browser` 跳过。详细说明与历史记录见 [docs/GLOBAL_CHECK.md](docs/GLOBAL_CHECK.md)。
