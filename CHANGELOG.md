@@ -1,5 +1,15 @@
 # Changelog
 
+## [2.15.0] - 2026-12-24
+
+### Diff 行号槽换行修复 + 清理预演显示可释放体积（v2.15.0）
+
+- **Diff 行号槽换行修复**：`review.css` `.ao-diff-row__num` 改为 `width: var(--ao-diff-num-width, 3.2ch)` + `white-space: nowrap`；`DiffViewer.tsx` 按每个文件最大行号位数在 `.ao-diff__scroll` 上设置 `--ao-diff-num-width: ${max(3, digits) + 0.2}ch`（3 位以内仍 3.2ch、4 位 4.2ch、5 位 5.2ch，同一文件行号列宽一致）——修复工作树「查看改动」/ 审阅验收 / 主会话改动面板里 1000 行以上文件行号逐位竖排、行高被撑到 4 倍的问题。
+- **清理预演估算释放空间**：`code_cleanup._directory_size(path)`（`os.walk` 不跟随符号链接、只累计普通文件 `st_size`、异常吞掉）；dryRun 对 `worktree == "release"` 的 run 累加 → `plan.reclaimableBytes`；`WorktreeCleanupPlan.reclaimableBytes?: number`；`WorktreeBoard` 预览 actionable 文案显示「可释放 N 个工作树（约 1.5 MB）、删除 M 个分支」（`formatReclaimableBytes`：B/KB/MB/GB/TB，>=100 取整否则 1 位小数；0/缺失时不显示）。
+- **测试**：`tests/test_worktree_cleanup.py` 等 63 项通过（新增 `_directory_size` / reclaimableBytes 用例）；`review` + `worktrees` 284 项 Vitest 通过（DiffViewer 大行号 4.2ch / 多文件分别计算 / CSS 静态断言；`formatReclaimableBytes` 单测 + 预览字节文案用例）。
+- **开发作业**：T2150-1（`disp-98c692b37123` → `ac0b686`，3 文件 +162 -95）、T2150-2（`disp-67d3beeb625b` → `7892436`，2 文件 +92 -0）、T2150-3（`disp-43d36f9027e6` → `0aff4e8`，3 文件 +147 -2）3 个任务并行，由 Claude Code Worker 完成，主线程复测后 accept。
+- **验证（2.15.0）**：待回填。
+
 ## [2.14.1] - 2026-12-24
 
 ### 陈旧 worktree 登记自愈（prunable）——预览与执行一致、已合入分支可删（v2.14.1）

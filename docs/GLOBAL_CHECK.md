@@ -580,3 +580,13 @@ bash scripts/deep-check.sh
 - 三轮发布门禁（2026-12-24）：`RELEASE GATE: PASS (2.14.1)` **3/3 轮**一次通过（约 40 分钟；S1 行数预算 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1222 项 OK 474.871s；S2 隔离 bridge 3/3 页面 1.3s；S5 安装副本 3/3 页面 1.1s；S6 三轮 1222 项 OK 472.362s / 474.994s / 474.990s + 45/45 浏览器自检页 31.4s / 31.0s / 31.0s；S8 health version=2.14.1 bootId=100052fa；S9 通过）。
 - 部署与真实入口走查（2026-12-24）：同步安装副本（Synced 2.14.1，`35ff0e2` 合入 `dev`），重启 bridge（pid 55575）/ serve（pid 55578）；`/health` `ok=true version=2.14.1 bootId=9bb6f34f21b0856d`，根页面 200；看板「178 个工作树 · 5 个待验收」、卡片 178 张；清理预览「可释放 0 个工作树、删除 2 个分支；另有 6 个会自动保留」→ 执行 1.8s →「删除分支 2 个，保留分支 6 个；错误 0 个」（与 plan 一致，`ao/cr-b4a57d0c77` 已删）→ 再次预览空态「没有可释放的工作树或可删除的分支…」、无「确认清理」、按钮「关闭」；零控制台错误。
 - 2.14.1 尚未完成：6 个未合入 `ao/cr-*` 分支按设计保留；`cr-5d31ec89ab`（waiting_approval）跳过；`git worktree remove` 失败回退 `git worktree prune` 会顺带清掉该 repo 其它 stale 登记（仅目录缺失项）；不估算释放字节。
+
+## 2.15.0（2026-12-24）
+
+最近一次本机结果（2026-12-24，2.15.0）：Python 全量待回填；前端待回填；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在干净 worktree 执行。
+- 新增（2.15.0，Diff 行号槽 + 清理释放体积）：`DiffViewer` 每文件行号列宽 `--ao-diff-num-width` + `.ao-diff-row__num` nowrap（修复 4 位以上行号竖排）；`code_cleanup._directory_size` → dryRun `plan.reclaimableBytes`；`WorktreeBoard` 预览显示「可释放 N 个工作树（约 X）」；`bridge.py` 未改动。
+- Python 全量（2026-12-24）：待回填。
+- 前端检查（2026-12-24）：待回填。
+- 三轮发布门禁：待回填。
+- 部署与真实入口走查：待回填。
+- 2.15.0 尚未完成：待回填。

@@ -60,6 +60,15 @@
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
 
+## 2.15.0 验收证据（2026-12-24）
+
+- **Diff 行号槽**：`DiffViewer.tsx` 每文件 `--ao-diff-num-width`（`digits + 0.2ch`）+ `review.css` `.ao-diff-row__num` `width: var(...)` / `white-space: nowrap`。
+- **清理释放体积**：`code_cleanup._directory_size` + dryRun `plan.reclaimableBytes`；`WorktreeCleanupPlan.reclaimableBytes?`；`WorktreeBoard.formatReclaimableBytes` + 预览文案「可释放 N 个工作树（约 X）」。
+- **工作台作业**：T2150-1（`disp-98c692b37123` → `ac0b686`，3 文件 +162 -95）、T2150-2（`disp-67d3beeb625b` → `7892436`，2 文件 +92 -0）、T2150-3（`disp-43d36f9027e6` → `0aff4e8`，3 文件 +147 -2）由 Claude Code Worker 并行完成并经主线程复测 accept。
+- **独立复验（2026-12-24）**：待回填。
+- **发布门禁与部署**：待回填。
+- **尚未完成（如实列出）**：待回填。
+
 ## 2.14.1 验收证据（2026-12-24）
 
 - **陈旧登记自愈**：`code_workspace.py` `release_run_worktree` 在 `exists=False and registered=True`（非 folder）时 `git worktree remove <path>`（失败回退 `git worktree prune`）+ 重新 `_inspect_worktree_locked`；`_inspect_worktree_locked` `worktree_missing` 保留条件加 `and registered`。
