@@ -590,3 +590,13 @@ bash scripts/deep-check.sh
 - 三轮发布门禁（2026-12-24）：`RELEASE GATE: PASS (2.15.0)` **3/3 轮**一次通过（约 40 分钟；S1 行数预算 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1225 项 OK 476.051s；S2 隔离 bridge 3/3 页面 1.2s；S5 安装副本 3/3 页面 1.1s；S6 三轮 1225 项 OK 477.645s / 477.303s / 475.795s + 45/45 浏览器自检页 31.0s / 30.8s / 31.1s；S8 health version=2.15.0 bootId=7163d065；S9 通过）。
 - 部署与真实入口走查（2026-12-24）：同步安装副本（Synced 2.15.0，`1b49334` 合入 `dev`），重启 bridge（pid 59265）/ serve（pid 59268）；`/health` `ok=true version=2.15.0 bootId=68d4bababb90df9c`，根页面 200；diff 抽屉行号 4 位单行（`maxHeight 19px`、`--ao-diff-num-width: 4.2ch`）；清理预览「可释放 0 个工作树、删除 1 个分支」→ 执行 1.3s →「删除分支 1 个，保留分支 8 个」→ 空态；探针 run 预览「可释放 1 个工作树（约 28.1 MB）、删除 1 个分支」→ 执行 1.8s →「已释放 1 个工作树（原本已释放 8）…删除分支 1 个，保留分支 8 个」→ 空态；零控制台错误。
 - 2.15.0 尚未完成：`reclaimableBytes` 仅计 `release` 目录；`_directory_size` 无遍历上限；worker worktree 自动释放使体积提示少见；「进行中」含待验收；默认 base 取工作区快照导致新建 run 失败（→ v2.16.0）。
+
+## 2.16.0（2026-12-24）
+
+最近一次本机结果（2026-12-24，2.16.0）：Python 全量待回填；前端待回填；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在干净 worktree 执行。
+- 新增（2.16.0，默认基准 HEAD）：`start_run` 无显式 base 时以仓库当前 HEAD 建 worktree（不再用 `workspace.base` 旧快照）；`WorkerDispatchPanel` placeholder 更新；`bridge.py` 未改动。
+- Python 全量（2026-12-24）：`python3 -m unittest discover -s tests` **1228 项 OK（484.759s）**。
+- 前端检查（2026-12-24）：`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1632 项 Vitest**、lint、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
+- 三轮发布门禁：待回填。
+- 部署与真实入口走查：待回填。
+- 2.16.0 尚未完成：待回填。

@@ -1758,9 +1758,10 @@ class CodeWorkspaceStore:
                 if base_branch:
                     base_commit, base_branch = self._resolve_base_branch(
                         repo, base_branch)
+                elif body.get("base"):
+                    base_commit = self._resolve_base(repo, body.get("base"))
                 else:
-                    base_commit = self._resolve_base(
-                        repo, body.get("base") or workspace.get("base"))
+                    base_commit = self._resolve_base(repo, "HEAD")
                 worktree = self.root / "worktrees" / run_key
                 worktree.parent.mkdir(parents=True, exist_ok=True)
                 created = self._git(
