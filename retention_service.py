@@ -74,6 +74,8 @@ def policy_from_env() -> Dict[str, Any]:
         "logMaxBytes": "AO_RETENTION_LOG_MAX_BYTES",
         "logBackups": "AO_RETENTION_LOG_BACKUPS",
         "maxLogFiles": "AO_RETENTION_MAX_LOG_FILES",
+        "logKeepFiles": "AO_RETENTION_LOG_KEEP_FILES",
+        "logArchiveDays": "AO_RETENTION_LOG_ARCHIVE_DAYS",
     }
     for key, env_name in mapping.items():
         value = _env_int(env_name, None)
@@ -112,6 +114,13 @@ def _summary_report(report: Dict[str, Any]) -> Dict[str, Any]:
     for item in logs:
         if isinstance(item, dict):
             rotated += int(item.get("rotated") or 0)
+    logs_archived = int(report.get("logsArchived") or 0)
+    logs_would_archive = int(report.get("logsWouldArchive") or 0)
+    archived_bytes = int(report.get("logsArchivedBytes") or 0)
+    would_archive_bytes = int(report.get("logsWouldArchiveBytes") or 0)
+    log_archive_bytes = int(
+        report.get("logArchiveBytes") or archived_bytes or
+        would_archive_bytes or 0)
     return {
         "ok": bool(report.get("ok", not report.get("errors"))),
         "dryRun": bool(report.get("dryRun")),
@@ -125,6 +134,12 @@ def _summary_report(report: Dict[str, Any]) -> Dict[str, Any]:
         "archivedMessages": int(state.get("archivedMessages") or 0),
         "keptRuns": int(state.get("keptRuns") or 0),
         "logsRotated": rotated,
+        "logsArchived": logs_archived,
+        "logsWouldArchive": logs_would_archive,
+        "logsArchivedBytes": archived_bytes,
+        "logsWouldArchiveBytes": would_archive_bytes,
+        "logArchiveBytes": log_archive_bytes,
+        "logArchivePath": str(report.get("logArchivePath") or ""),
         "errors": [str(item)[:300] for item in (report.get("errors") or [])][:20],
     }
 
@@ -208,6 +223,9 @@ def status_payload() -> Dict[str, Any]:
             state_bytes = 0
         logs = _dir_stats(log_dir, ".log")
         archive = _dir_stats(state_dir / "archive", ".json")
+        last_report = (
+            _STATE["lastReport"] if isinstance(_STATE["lastReport"], dict)
+            else {})
         return {
             "configured": True,
             "enabled": bool(_CONFIG.get("enabled")),
@@ -220,6 +238,8 @@ def status_payload() -> Dict[str, Any]:
             "logFileCount": logs["count"],
             "archiveBytes": archive["bytes"],
             "archiveFileCount": archive["count"],
+            "logArchiveBytes": int(last_report.get("logArchiveBytes") or 0),
+            "logArchivePath": str(last_report.get("logArchivePath") or ""),
             "lastRunAt": _STATE["lastRunAt"],
             "lastReport": _STATE["lastReport"],
             "lastError": _STATE["lastError"],

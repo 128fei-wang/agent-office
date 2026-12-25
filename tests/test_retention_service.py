@@ -1,4 +1,5 @@
 """Tests for the scheduled, lock-aware retention service."""
+import datetime
 import json
 import os
 import stat
@@ -9,6 +10,10 @@ from pathlib import Path
 from unittest import mock
 
 import retention_service
+
+NOW_TEXT = "2026-12-18T12:00:00Z"
+NOW_EPOCH = datetime.datetime(
+    2026, 12, 18, 12, 0, tzinfo=datetime.timezone.utc).timestamp()
 
 
 def _run(run_id, status, created):
@@ -81,9 +86,13 @@ class RetentionServiceTest(unittest.TestCase):
         self.assertTrue(payload["configured"])
         self.assertTrue(payload["enabled"])
         self.assertEqual(payload["policy"]["keepRuns"], 1)
+        self.assertEqual(payload["policy"]["logKeepFiles"], 120)
+        self.assertEqual(payload["policy"]["logArchiveDays"], 14)
         self.assertEqual(payload["stateBytes"], self.state_file.stat().st_size)
         self.assertGreaterEqual(payload["logBytes"], 4096)
         self.assertEqual(payload["archiveFileCount"], 0)
+        self.assertEqual(payload["logArchiveBytes"], 0)
+        self.assertEqual(payload["logArchivePath"], "")
         self.assertFalse(payload["threadAlive"])
 
     def test_dry_run_and_confirmation_do_not_write(self):
@@ -175,6 +184,116 @@ class RetentionServiceTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertTrue(payload["report"]["changed"])
         self.assertEqual(payload["report"]["archivedRuns"], 1)
+
+    def test_policy_from_env_reads_log_archive_settings(self):
+        env = {
+            "AO_RETENTION_LOG_KEEP_FILES": "7",
+            "AO_RETENTION_LOG_ARCHIVE_DAYS": "3",
+        }
+        with mock.patch.dict(os.environ, env, clear=False):
+            policy = retention_service.policy_from_env()
+        self.assertEqual(policy["logKeepFiles"], 7)
+        self.assertEqual(policy["logArchiveDays"], 3)
+        zero_env = {
+            "AO_RETENTION_LOG_KEEP_FILES": "0",
+            "AO_RETENTION_LOG_ARCHIVE_DAYS": "0",
+        }
+        with mock.patch.dict(os.environ, zero_env, clear=False):
+            policy = retention_service.policy_from_env()
+        self.assertEqual(policy["logKeepFiles"], 0)
+        self.assertEqual(policy["logArchiveDays"], 0)
+
+    def test_summary_report_includes_log_archive_fields(self):
+        empty = retention_service._summary_report({})
+        self.assertEqual(empty["logsArchived"], 0)
+        self.assertEqual(empty["logsWouldArchive"], 0)
+        self.assertEqual(empty["logArchiveBytes"], 0)
+        self.assertEqual(empty["logArchivePath"], "")
+        summary = retention_service._summary_report({
+            "dryRun": False,
+            "state": {"changed": True, "archivedRuns": 2},
+            "logs": [{"rotated": 1}],
+            "logsArchived": 3,
+            "logsWouldArchive": 0,
+            "logsArchivedBytes": 123,
+            "logsWouldArchiveBytes": 0,
+            "logArchivePath": "/tmp/archive/logs-x.tar.gz",
+        })
+        self.assertEqual(summary["logsArchived"], 3)
+        self.assertEqual(summary["logsWouldArchive"], 0)
+        self.assertEqual(summary["logArchiveBytes"], 123)
+        self.assertEqual(
+            summary["logArchivePath"], "/tmp/archive/logs-x.tar.gz")
+        dry = retention_service._summary_report({
+            "dryRun": True,
+            "logsWouldArchive": 2,
+            "logsWouldArchiveBytes": 456,
+        })
+        self.assertEqual(dry["logsWouldArchive"], 2)
+        self.assertEqual(dry["logArchiveBytes"], 456)
+        self.assertEqual(dry["logArchivePath"], "")
+
+    def test_run_once_archives_old_logs_and_status_has_new_fields(self):
+        env = {
+            "AO_RETENTION_ENABLED": "1",
+            "AO_RETENTION_KEEP_RUNS": "1",
+            "AO_RETENTION_INITIAL_DELAY_SEC": "9999",
+            "AO_RETENTION_INTERVAL_SEC": "21600",
+            "AO_RETENTION_LOG_MAX_BYTES": "1048576",
+            "AO_RETENTION_LOG_BACKUPS": "2",
+            "AO_RETENTION_LOG_KEEP_FILES": "1",
+            "AO_RETENTION_LOG_ARCHIVE_DAYS": "0",
+        }
+        with mock.patch.dict(os.environ, env, clear=False):
+            retention_service.configure(
+                self.state,
+                orchestration_getter=lambda: self.orchestration)
+        old1 = self.logs / "old1.log"
+        old1.write_bytes(b"1" * 10)
+        old2 = self.logs / "old2.log"
+        old2.write_bytes(b"2" * 20)
+        os.utime(str(self.log_file), (NOW_EPOCH - 50, NOW_EPOCH - 50))
+        os.utime(str(old1), (NOW_EPOCH - 100, NOW_EPOCH - 100))
+        os.utime(str(old2), (NOW_EPOCH - 200, NOW_EPOCH - 200))
+        status = retention_service.status_payload()
+        self.assertEqual(status["policy"]["logKeepFiles"], 1)
+        self.assertEqual(status["policy"]["logArchiveDays"], 0)
+        self.assertEqual(status["logArchiveBytes"], 0)
+        self.assertEqual(status["logArchivePath"], "")
+
+        dry = retention_service.run_once(dry_run=True, now=NOW_TEXT)
+        self.assertTrue(dry["dryRun"])
+        self.assertEqual(dry["logsArchived"], 0)
+        self.assertEqual(dry["logsWouldArchive"], 2)
+        self.assertEqual(dry["logsWouldArchiveBytes"], 30)
+        self.assertEqual(dry["logArchiveBytes"], 30)
+        self.assertEqual(dry["logArchivePath"], "")
+        self.assertFalse((self.state / "archive").exists())
+        self.assertTrue(old1.exists())
+        self.assertTrue(old2.exists())
+        self.assertTrue(self.log_file.exists())
+
+        summary = retention_service.run_once(
+            dry_run=False, confirm=True, now=NOW_TEXT)
+        self.assertTrue(summary["ok"], summary["errors"])
+        self.assertEqual(summary["logsArchived"], 2)
+        self.assertEqual(summary["logsWouldArchive"], 0)
+        self.assertEqual(summary["logArchiveBytes"], 30)
+        archive_path = Path(summary["logArchivePath"])
+        self.assertEqual(
+            archive_path,
+            self.state / "archive" / "logs-20261218T120000Z.tar.gz")
+        self.assertTrue(archive_path.is_file())
+        self.assertFalse(old1.exists())
+        self.assertFalse(old2.exists())
+        self.assertTrue(self.log_file.exists())
+        status = retention_service.status_payload()
+        self.assertEqual(status["logArchivePath"], str(archive_path))
+        self.assertEqual(status["logArchiveBytes"], 30)
+        self.assertEqual(status["lastReport"]["logsArchived"], 2)
+        self.assertEqual(
+            status["lastReport"]["logArchivePath"], str(archive_path))
+        self.assertEqual(status["policy"]["logKeepFiles"], 1)
 
 
 if __name__ == "__main__":

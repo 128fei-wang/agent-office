@@ -4,8 +4,9 @@
 The module is intentionally independent from bridge.py so callers can run it
 at startup, from a timer, or from an operator command.  It never deletes
 orchestration rows: archived state is written atomically to a private archive
-file before the live file is replaced, and logs are rotated with bounded
-backups.
+file before the live file is replaced, logs are rotated with bounded backups,
+and old logs are packed into a verified private ``.tar.gz`` before the
+originals are removed.
 """
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ import fnmatch
 import json
 import os
 import stat
+import tarfile
 import tempfile
 from collections import deque
 from dataclasses import dataclass
@@ -34,6 +36,8 @@ DEFAULT_KEEP_QUEUE = 5000
 DEFAULT_LOG_MAX_BYTES = 5 * 1024 * 1024
 DEFAULT_LOG_BACKUPS = 3
 DEFAULT_LOG_PATTERNS = ("*.log",)
+DEFAULT_LOG_KEEP_FILES = 120
+DEFAULT_LOG_ARCHIVE_DAYS = 14
 MAX_LOG_FILES = 500
 
 DEFAULT_POLICY = {
@@ -46,6 +50,8 @@ DEFAULT_POLICY = {
     "logBackups": DEFAULT_LOG_BACKUPS,
     "logPatterns": DEFAULT_LOG_PATTERNS,
     "maxLogFiles": MAX_LOG_FILES,
+    "logKeepFiles": DEFAULT_LOG_KEEP_FILES,
+    "logArchiveDays": DEFAULT_LOG_ARCHIVE_DAYS,
 }
 
 TERMINAL_RUN_STATUSES = frozenset({
@@ -93,6 +99,12 @@ _POLICY_ALIASES = {
         "logPatterns", "log_patterns", "patterns"),
     "maxLogFiles": (
         "maxLogFiles", "max_log_files", "maxFiles", "max_files"),
+    "logKeepFiles": (
+        "logKeepFiles", "log_keep_files", "logArchiveKeep",
+        "log_archive_keep", "logArchiveKeepFiles", "log_archive_keep_files"),
+    "logArchiveDays": (
+        "logArchiveDays", "log_archive_days", "logMaxAgeDays",
+        "log_max_age_days"),
 }
 
 _TOP_LEVEL_KINDS = (
@@ -228,7 +240,8 @@ def _normalize_policy(policy: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
 
     for key in (
             "keepRuns", "keepTasks", "keepDispatches", "keepMessages",
-            "keepQueue", "logMaxBytes", "logBackups", "maxLogFiles"):
+            "keepQueue", "logMaxBytes", "logBackups", "maxLogFiles",
+            "logKeepFiles", "logArchiveDays"):
         normalized[key] = _coerce_limit(normalized[key], key)
     for key in ("keepGates", "keepHandoffs"):
         normalized[key] = _coerce_limit(
@@ -1880,6 +1893,422 @@ def prune_log_dir(
     )
 
 
+def _next_log_archive_path(
+        archive_dir: Path, moment: datetime.datetime) -> Path:
+    stamp = _archive_stamp(moment)
+    candidate = archive_dir / ("logs-%s.tar.gz" % stamp)
+    suffix = 1
+    while _lexists(candidate):
+        candidate = archive_dir / (
+            "logs-%s-%d.tar.gz" % (stamp, suffix))
+        suffix += 1
+    return candidate
+
+
+def _empty_log_archive_report(
+        log_dir: Path,
+        archive_dir: Path,
+        keep_files: int,
+        archive_days: int,
+        patterns: Sequence[str],
+        *,
+        dry_run: bool,
+        reason: str = "",
+) -> Dict[str, Any]:
+    return {
+        "ok": True,
+        "logDir": str(log_dir),
+        "archiveDir": str(archive_dir),
+        "dryRun": bool(dry_run),
+        "reason": reason,
+        "patterns": list(patterns),
+        "keepFiles": int(keep_files),
+        "archiveDays": int(archive_days),
+        "matched": 0,
+        "kept": 0,
+        "archived": 0,
+        "archivedBytes": 0,
+        "wouldArchive": 0,
+        "wouldArchiveBytes": 0,
+        "archivePath": "",
+        "plannedArchivePath": "",
+        "archiveBytes": 0,
+        "skippedSymlinks": 0,
+        "skippedNonRegular": 0,
+        "files": [],
+        "errors": [],
+        "errorDetails": [],
+    }
+
+
+def _archive_file_entry(
+        item: Mapping[str, Any],
+        action: str,
+        *,
+        removed: bool = False,
+        error: str = "",
+) -> Dict[str, Any]:
+    entry: Dict[str, Any] = {
+        "name": str(item["name"]),
+        "bytes": int(item["bytes"]),
+        "action": action,
+        "removed": bool(removed),
+    }
+    if error:
+        entry["error"] = error
+    return entry
+
+
+def _sync_file(path: Path) -> None:
+    try:
+        fd = os.open(str(path), os.O_RDWR)
+    except OSError:
+        fd = os.open(str(path), os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _write_log_archive(
+        path: Path, items: Sequence[Mapping[str, Any]]) -> None:
+    with tarfile.open(str(path), "w:gz") as archive:
+        for item in items:
+            archive.add(
+                str(item["path"]),
+                arcname=str(item["name"]),
+                recursive=False,
+            )
+
+
+def _verify_log_archive(
+        path: Path, expected_sizes: Mapping[str, int]) -> None:
+    try:
+        with tarfile.open(str(path), "r:gz") as archive:
+            members = archive.getmembers()
+    except (OSError, EOFError, tarfile.TarError) as exc:
+        raise RetentionError(
+            "unable to reopen log archive (%s)" % (
+                _safe_exception_summary(exc)),
+            code="log_archive_verify_failed",
+        )
+    expected_names = set(expected_sizes)
+    if len(members) != len(expected_names):
+        raise RetentionError(
+            "log archive member count mismatch (%d != %d)" % (
+                len(members), len(expected_names)),
+            code="log_archive_verify_failed",
+        )
+    if set(member.name for member in members) != expected_names:
+        raise RetentionError(
+            "log archive member names mismatch",
+            code="log_archive_verify_failed",
+        )
+    for member in members:
+        expected = expected_sizes.get(member.name)
+        if expected is None:
+            raise RetentionError(
+                "log archive contains unexpected member %s" % member.name,
+                code="log_archive_verify_failed",
+            )
+        if not member.isreg():
+            raise RetentionError(
+                "log archive member %s is not a regular file" % member.name,
+                code="log_archive_verify_failed",
+            )
+        if int(member.size) != int(expected):
+            raise RetentionError(
+                "log archive member %s size mismatch (%d != %d)" % (
+                    member.name, int(member.size), int(expected)),
+                code="log_archive_verify_failed",
+            )
+
+
+def archive_old_logs(
+        log_dir: Any,
+        archive_dir: Any,
+        *,
+        keep_files: Any = DEFAULT_LOG_KEEP_FILES,
+        archive_days: Any = DEFAULT_LOG_ARCHIVE_DAYS,
+        patterns: Any = DEFAULT_LOG_PATTERNS,
+        now: Any = None,
+        dry_run: bool = False,
+) -> Dict[str, Any]:
+    """Archive old regular logs into a verified ``.tar.gz`` then unlink them.
+
+    The newest ``keep_files`` matching logs are kept; older-than
+    ``archive_days`` logs are archived even when inside the newest window.
+    ``keep_files == 0`` disables the count rule and ``archive_days == 0``
+    disables the age rule, so ``0/0`` archives nothing.  The archive is
+    written to a private ``*.tmp`` file, reopened and verified (member count,
+    names and sizes), atomically renamed, and only then are the originals
+    unlinked.  Any write/verify failure leaves every original file intact.
+    """
+    normalized_keep = _coerce_limit(keep_files, "keep_files")
+    normalized_days = _coerce_limit(archive_days, "archive_days")
+    assert normalized_keep is not None
+    assert normalized_days is not None
+    normalized_patterns = _normalize_patterns(patterns)
+    moment = _coerce_now(now)
+    directory = Path(os.fsdecode(log_dir)).expanduser()
+    archive_directory = Path(os.fsdecode(archive_dir)).expanduser()
+
+    def base_report(reason: str) -> Dict[str, Any]:
+        return _empty_log_archive_report(
+            directory, archive_directory, normalized_keep, normalized_days,
+            normalized_patterns, dry_run=dry_run, reason=reason)
+
+    try:
+        info = directory.lstat()
+    except FileNotFoundError:
+        return base_report("missing")
+    except OSError as exc:
+        report = base_report("inspect_failed")
+        message = "unable to inspect log directory %s (%s)" % (
+            directory.name, _safe_exception_summary(exc))
+        report["ok"] = False
+        report["errors"].append(message)
+        report["errorDetails"].append({
+            "stage": "log_archive",
+            "code": "log_inspect_failed",
+            "message": message,
+        })
+        return report
+
+    if stat.S_ISLNK(info.st_mode):
+        return base_report("symlink")
+    if not stat.S_ISDIR(info.st_mode):
+        return base_report("not_directory")
+
+    try:
+        names = sorted(entry.name for entry in directory.iterdir())
+    except OSError as exc:
+        report = base_report("list_failed")
+        message = "unable to list log directory %s (%s)" % (
+            directory.name, _safe_exception_summary(exc))
+        report["ok"] = False
+        report["errors"].append(message)
+        report["errorDetails"].append({
+            "stage": "log_archive",
+            "code": "log_list_failed",
+            "message": message,
+        })
+        return report
+
+    report = base_report("ok")
+    candidates: List[Tuple[float, str, Path, int]] = []
+    for name in names:
+        if not any(fnmatch.fnmatchcase(name, pattern)
+                   for pattern in normalized_patterns):
+            continue
+        path = directory / name
+        try:
+            child_info = path.lstat()
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            message = "unable to inspect log %s (%s)" % (
+                name, _safe_exception_summary(exc))
+            report["errors"].append(message)
+            report["errorDetails"].append({
+                "stage": "log_archive",
+                "code": "log_inspect_failed",
+                "message": message,
+                "file": name,
+            })
+            continue
+        if stat.S_ISLNK(child_info.st_mode):
+            report["skippedSymlinks"] += 1
+            continue
+        if not stat.S_ISREG(child_info.st_mode):
+            report["skippedNonRegular"] += 1
+            continue
+        candidates.append((
+            float(child_info.st_mtime), name, path, int(child_info.st_size)))
+
+    candidates.sort(key=lambda item: (-item[0], item[1]))
+    report["matched"] = len(candidates)
+
+    cutoff: Optional[float] = None
+    if normalized_days > 0:
+        cutoff = moment.timestamp() - float(normalized_days) * 86400.0
+    archive_names: Set[str] = set()
+    if normalized_keep > 0 or cutoff is not None:
+        for index, (mtime, name, _path, _size) in enumerate(candidates):
+            too_many = (
+                normalized_keep > 0 and index >= normalized_keep)
+            too_old = cutoff is not None and mtime < cutoff
+            if too_many or too_old:
+                archive_names.add(name)
+
+    archive_items: List[Dict[str, Any]] = [
+        {"name": name, "path": path, "bytes": size}
+        for _mtime, name, path, size in candidates
+        if name in archive_names
+    ]
+    kept_items: List[Dict[str, Any]] = [
+        {"name": name, "path": path, "bytes": size}
+        for _mtime, name, path, size in candidates
+        if name not in archive_names
+    ]
+    report["kept"] = len(kept_items)
+    archives_bytes = sum(int(item["bytes"]) for item in archive_items)
+
+    if not archive_items:
+        report["files"] = [
+            _archive_file_entry(item, "kept") for item in kept_items
+        ]
+        report["ok"] = not report["errors"]
+        return report
+
+    try:
+        _ensure_private_dir(archive_directory, create=False)
+    except Exception as exc:
+        message = "unable to use archive directory %s (%s)" % (
+            archive_directory.name, _safe_exception_summary(exc))
+        report["ok"] = False
+        report["errors"].append(message)
+        report["errorDetails"].append({
+            "stage": "log_archive",
+            "code": getattr(exc, "code", "log_archive_failed"),
+            "message": message,
+        })
+        report["kept"] = len(candidates)
+        report["files"] = (
+            [_archive_file_entry(item, "kept") for item in archive_items] +
+            [_archive_file_entry(item, "kept") for item in kept_items]
+        )
+        return report
+
+    if dry_run:
+        planned = _next_log_archive_path(archive_directory, moment)
+        report["plannedArchivePath"] = str(planned)
+        report["wouldArchive"] = len(archive_items)
+        report["wouldArchiveBytes"] = int(archives_bytes)
+        report["files"] = (
+            [_archive_file_entry(item, "would_archive")
+             for item in archive_items] +
+            [_archive_file_entry(item, "kept") for item in kept_items]
+        )
+        report["ok"] = not report["errors"]
+        return report
+
+    expected_sizes = {
+        str(item["name"]): int(item["bytes"]) for item in archive_items
+    }
+    tmp_path: Optional[Path] = None
+    final_path: Optional[Path] = None
+    phase = "write"
+    try:
+        _ensure_private_dir(archive_directory, create=True)
+        planned = _next_log_archive_path(archive_directory, moment)
+        report["plannedArchivePath"] = str(planned)
+        fd, tmp_name = tempfile.mkstemp(
+            dir=str(archive_directory),
+            prefix="." + planned.name + ".",
+            suffix=".tmp",
+        )
+        os.close(fd)
+        tmp_path = Path(tmp_name)
+        os.chmod(str(tmp_path), 0o600)
+        _write_log_archive(tmp_path, archive_items)
+        os.chmod(str(tmp_path), 0o600)
+        _sync_file(tmp_path)
+        phase = "verify"
+        _verify_log_archive(tmp_path, expected_sizes)
+        phase = "publish"
+        _atomic_replace(str(tmp_path), str(planned))
+        tmp_path = None
+        try:
+            os.chmod(str(planned), 0o600)
+        except OSError:
+            pass
+        _fsync_directory(archive_directory)
+        final_path = planned
+    except Exception as exc:
+        if tmp_path is not None and _lexists(tmp_path):
+            try:
+                os.unlink(str(tmp_path))
+            except OSError:
+                pass
+        verify_failed = phase == "verify"
+        code = (
+            "log_archive_verify_failed" if verify_failed
+            else "log_archive_failed"
+        )
+        message = "log archive %s failed: %s" % (
+            "verification" if verify_failed else "write",
+            _safe_exception_summary(exc))
+        report["ok"] = False
+        report["errors"].append(message)
+        report["errorDetails"].append({
+            "stage": "log_archive",
+            "code": code,
+            "message": message,
+        })
+        report["kept"] = len(candidates)
+        report["archived"] = 0
+        report["archivedBytes"] = 0
+        report["wouldArchive"] = 0
+        report["wouldArchiveBytes"] = 0
+        report["archivePath"] = ""
+        report["archiveBytes"] = 0
+        report["files"] = (
+            [_archive_file_entry(item, "kept") for item in archive_items] +
+            [_archive_file_entry(item, "kept") for item in kept_items]
+        )
+        return report
+
+    assert final_path is not None
+    try:
+        archive_size = int(final_path.stat().st_size)
+    except OSError:
+        archive_size = 0
+    report["archivePath"] = str(final_path)
+    report["archiveBytes"] = archive_size
+    report["archived"] = len(archive_items)
+    report["archivedBytes"] = int(archives_bytes)
+    report["wouldArchive"] = 0
+    report["wouldArchiveBytes"] = 0
+
+    removed_names: Set[str] = set()
+    unlink_errors: Dict[str, str] = {}
+    for item in archive_items:
+        name = str(item["name"])
+        try:
+            os.unlink(str(item["path"]))
+        except FileNotFoundError:
+            removed_names.add(name)
+        except OSError as exc:
+            message = "unable to remove archived log %s (%s)" % (
+                name, _safe_exception_summary(exc))
+            unlink_errors[name] = message
+            report["errors"].append(message)
+            report["errorDetails"].append({
+                "stage": "log_archive",
+                "code": "log_archive_unlink_failed",
+                "message": message,
+                "file": name,
+            })
+        else:
+            removed_names.add(name)
+    _fsync_directory(directory)
+    report["files"] = (
+        [
+            _archive_file_entry(
+                item,
+                "archived",
+                removed=str(item["name"]) in removed_names,
+                error=unlink_errors.get(str(item["name"]), ""),
+            )
+            for item in archive_items
+        ] +
+        [_archive_file_entry(item, "kept") for item in kept_items]
+    )
+    report["ok"] = not report["errors"]
+    return report
+
+
 def _normalize_log_dirs(log_dir: Any) -> List[Path]:
     if log_dir is None:
         return []
@@ -1926,7 +2355,7 @@ def apply_retention(
         now: Any = None,
         dry_run: bool = False,
 ) -> Dict[str, Any]:
-    """Run state archive/pruning and bounded log rotation with isolation.
+    """Run state archive/pruning, bounded log rotation and old-log archiving.
 
     A failure in one log file (or even in state archival) is captured in
     ``errors`` so the remaining tasks continue.  ``dry_run`` writes nothing.
@@ -1935,6 +2364,8 @@ def apply_retention(
     moment = _coerce_now(now)
     errors: List[str] = []
     error_details: List[Dict[str, Any]] = []
+    archive_root = (
+        Path(os.fsdecode(state_dir)).expanduser() / ARCHIVE_DIR_NAME)
 
     try:
         state_report = archive_orchestration_state(
@@ -1985,6 +2416,42 @@ def apply_retention(
                 "code": getattr(exc, "code", "log_retention_failed"),
                 "message": message,
             })
+        try:
+            archive_report = archive_old_logs(
+                directory,
+                archive_root,
+                keep_files=normalized["logKeepFiles"],
+                archive_days=normalized["logArchiveDays"],
+                patterns=normalized["logPatterns"],
+                now=moment,
+                dry_run=dry_run,
+            )
+        except Exception as exc:
+            message = "log archive failed for %s: %s" % (
+                directory.name, _safe_exception_summary(exc))
+            archive_report = _empty_log_archive_report(
+                directory,
+                archive_root,
+                normalized["logKeepFiles"],
+                normalized["logArchiveDays"],
+                normalized["logPatterns"],
+                dry_run=dry_run,
+                reason="error",
+            )
+            archive_report["ok"] = False
+            archive_report["errors"].append(message)
+            archive_report["errorDetails"].append({
+                "stage": "log_archive",
+                "code": getattr(exc, "code", "log_archive_failed"),
+                "message": message,
+            })
+        log_report["archive"] = archive_report
+        for message in archive_report.get("errors") or []:
+            log_report["errors"].append(str(message))
+        for detail in archive_report.get("errorDetails") or []:
+            if isinstance(detail, dict):
+                log_report["errorDetails"].append(dict(detail))
+        log_report["ok"] = not log_report.get("errors")
         log_reports.append(log_report)
         for message in log_report.get("errors") or []:
             errors.append(str(message))
@@ -2017,13 +2484,39 @@ def apply_retention(
         int(item.get("wouldRotate") or 0) for item in log_reports)
     report["logFilesMatched"] = sum(
         int(item.get("matched") or 0) for item in log_reports)
+    archive_reports = [
+        item.get("archive") for item in log_reports
+        if isinstance(item.get("archive"), dict)
+    ]
+    archive_paths = [
+        str(item.get("archivePath") or "") for item in archive_reports
+        if str(item.get("archivePath") or "")
+    ]
+    report["logsArchived"] = sum(
+        int(item.get("archived") or 0) for item in archive_reports)
+    report["logsWouldArchive"] = sum(
+        int(item.get("wouldArchive") or 0) for item in archive_reports)
+    report["logsArchivedBytes"] = sum(
+        int(item.get("archivedBytes") or 0) for item in archive_reports)
+    report["logsWouldArchiveBytes"] = sum(
+        int(item.get("wouldArchiveBytes") or 0) for item in archive_reports)
+    report["logArchivePath"] = archive_paths[0] if archive_paths else ""
+    if dry_run:
+        archived_for_before = int(report["logsWouldArchiveBytes"] or 0)
+        archive_bytes_after = 0
+    else:
+        archived_for_before = int(report["logsArchivedBytes"] or 0)
+        archive_bytes_after = sum(
+            int(item.get("archiveBytes") or 0) for item in archive_reports)
     report["totalBytesBefore"] = (
         int(state_report.get("bytesBefore") or 0) +
-        sum(int(item.get("bytesBefore") or 0) for item in log_reports)
+        sum(int(item.get("bytesBefore") or 0) for item in log_reports) +
+        archived_for_before
     )
     report["totalBytesAfter"] = (
         int(state_report.get("bytesAfter") or 0) +
-        sum(int(item.get("bytesAfter") or 0) for item in log_reports)
+        sum(int(item.get("bytesAfter") or 0) for item in log_reports) +
+        archive_bytes_after
     )
     report["ok"] = not errors
     return report
