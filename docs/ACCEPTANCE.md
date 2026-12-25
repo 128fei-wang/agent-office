@@ -60,6 +60,15 @@
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
 
+## 2.21.0 验收证据（2026-12-25）
+
+- **旧日志归档**：`retention.py` `archive_old_logs`（keep_files / archive_days / patterns / now / dry_run）+ 策略键 `logKeepFiles=120` / `logArchiveDays=14` + 别名/校验；`_write_log_archive` + `_verify_log_archive`（成员数/名称/size 校验后才 unlink）；失败清理 tmp、不删原文件；`apply_retention` 汇总 `logsArchived` / `logsWouldArchive` / `logsArchivedBytes` / `logsWouldArchiveBytes` / `logArchivePath` / `logArchiveBytes`。
+- **服务**：`retention_service.policy_from_env` 新增 `AO_RETENTION_LOG_KEEP_FILES` / `AO_RETENTION_LOG_ARCHIVE_DAYS`；`_summary_report` / `status_payload` 暴露新字段；`docs/RETENTION.md` 更新。
+- **工作台作业**：T2210-1（`disp-27f361337308` → `a06e001`，5 文件 +1214 -11）由 Claude Code Worker 完成并经主线程复测 accept；主线程自查修正 `logArchiveBytes` 语义（`0c098b1`）。
+- **独立复验（2026-12-25，提交 `305aa9e` 的干净 worktree）**：`python3 -m unittest discover -s tests` **1258 项 OK（651.167s）**；`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1661 项 Vitest**、lint 0 error / 0 warning、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009）。
+- **发布门禁与部署**：待回填。
+- **尚未完成（如实列出）**：归档 tar.gz 校验只核对成员数/名称/size（不做内容哈希）；归档文件只增不自动清理（`archive/` 会随周期增长，需后续策略治理）；归档按文件 mtime + 最新 120 个文件判定（不感知 run 活跃状态，活跃 run 的旧日志超过 14 天也会被归档，可从 tar.gz 恢复）；`logKeepFiles` / `logArchiveDays` 默认值仅可通过 env 覆盖；其它同 v2.20.0。
+
 ## 2.20.0 验收证据（2026-12-25）
 
 - **命令面板排序**：`commandItems.ts` `commandSortScore`（action 精确 0 / 前缀 1 / 包含 2 / 全 token 命中 label 3 / 仅 keyword 4 / run 5）+ 稳定排序后截断；回归用例覆盖 60 个运行 + 匹配命令、精确/前缀/多 token/keyword、空 query 顺序不变。

@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Unit tests for bounded state and log retention."""
+import datetime
 import errno
 import json
 import os
 import shutil
 import stat
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -1323,6 +1325,545 @@ class LogRetentionTest(RetentionTestBase):
         self.assertLess(report["bytesAfter"], report["bytesBefore"])
         self.assertEqual(self.snapshot_tree(self.state), state_before)
         self.assertEqual(self.snapshot_tree(self.logs), logs_before)
+
+
+class LogArchiveTest(RetentionTestBase):
+    @property
+    def now_epoch(self):
+        return datetime.datetime(
+            2026, 12, 18, 12, 0,
+            tzinfo=datetime.timezone.utc).timestamp()
+
+    def write_log(self, name, content, epoch):
+        path = self.logs / name
+        path.write_bytes(content)
+        os.chmod(str(path), 0o600)
+        os.utime(str(path), (epoch, epoch))
+        return path
+
+    def test_archive_keeps_newest_and_verifies_contents(self):
+        now = self.now_epoch
+        old = self.write_log("old.log", b"O" * 30, now - 300)
+        mid = self.write_log("mid.log", b"M" * 40, now - 200)
+        new = self.write_log("new.log", b"N" * 50, now - 100)
+        archive_dir = self.tmp / "archive"
+        report = retention.archive_old_logs(
+            self.logs, archive_dir, keep_files=1, archive_days=0,
+            now=self.now)
+        self.assertTrue(report["ok"], report["errors"])
+        self.assertEqual(report["matched"], 3)
+        self.assertEqual(report["kept"], 1)
+        self.assertEqual(report["archived"], 2)
+        self.assertEqual(report["archivedBytes"], 70)
+        self.assertEqual(report["wouldArchive"], 0)
+        self.assertEqual(report["wouldArchiveBytes"], 0)
+        self.assertFalse(old.exists())
+        self.assertFalse(mid.exists())
+        self.assertEqual(new.read_bytes(), b"N" * 50)
+        archive_path = Path(report["archivePath"])
+        self.assertEqual(
+            archive_path, archive_dir / "logs-20261218T120000Z.tar.gz")
+        self.assertEqual(report["plannedArchivePath"], str(archive_path))
+        self.assertTrue(archive_path.is_file())
+        self.assertEqual(_mode(archive_path), 0o600)
+        self.assertEqual(_mode(archive_dir), 0o700)
+        self.assertEqual(report["archiveBytes"], archive_path.stat().st_size)
+        with tarfile.open(str(archive_path), "r:gz") as archive:
+            members = {
+                member.name: archive.extractfile(member).read()
+                for member in archive.getmembers()
+            }
+        self.assertEqual(
+            members, {"old.log": b"O" * 30, "mid.log": b"M" * 40})
+        entries = {item["name"]: item for item in report["files"]}
+        self.assertEqual(entries["old.log"]["action"], "archived")
+        self.assertTrue(entries["old.log"]["removed"])
+        self.assertEqual(entries["old.log"]["bytes"], 30)
+        self.assertEqual(entries["mid.log"]["action"], "archived")
+        self.assertTrue(entries["mid.log"]["removed"])
+        self.assertEqual(entries["new.log"]["action"], "kept")
+        self.assertFalse(entries["new.log"]["removed"])
+
+        again = self.write_log("again.log", b"A" * 20, now - 400)
+        second = retention.archive_old_logs(
+            self.logs, archive_dir, keep_files=1, archive_days=0,
+            now=self.now)
+        self.assertTrue(second["ok"], second["errors"])
+        self.assertEqual(
+            Path(second["archivePath"]),
+            archive_dir / "logs-20261218T120000Z-1.tar.gz")
+        self.assertFalse(again.exists())
+
+    def test_archive_tie_breaks_by_name_ascending(self):
+        now = self.now_epoch
+        first = self.write_log("a.log", b"A" * 10, now - 100)
+        second = self.write_log("b.log", b"B" * 20, now - 100)
+        report = retention.archive_old_logs(
+            self.logs, self.tmp / "archive", keep_files=1, archive_days=0,
+            now=self.now)
+        self.assertTrue(report["ok"], report["errors"])
+        archived = [
+            item["name"] for item in report["files"]
+            if item["action"] == "archived"
+        ]
+        self.assertEqual(archived, ["b.log"])
+        self.assertTrue(first.exists())
+        self.assertFalse(second.exists())
+
+    def test_policy_defaults_aliases_and_validation(self):
+        self.assertEqual(retention.DEFAULT_LOG_KEEP_FILES, 120)
+        self.assertEqual(retention.DEFAULT_LOG_ARCHIVE_DAYS, 14)
+        self.assertEqual(retention.DEFAULT_POLICY["logKeepFiles"], 120)
+        self.assertEqual(retention.DEFAULT_POLICY["logArchiveDays"], 14)
+        normalized = retention._normalize_policy({
+            "log_keep_files": 30, "log_archive_days": 7,
+        })
+        self.assertEqual(normalized["logKeepFiles"], 30)
+        self.assertEqual(normalized["logArchiveDays"], 7)
+        policy_json = retention._policy_json(normalized)
+        self.assertEqual(policy_json["logKeepFiles"], 30)
+        self.assertEqual(policy_json["logArchiveDays"], 7)
+        aliased = retention._normalize_policy({
+            "logArchiveKeep": 5, "logMaxAgeDays": 2,
+        })
+        self.assertEqual(aliased["logKeepFiles"], 5)
+        self.assertEqual(aliased["logArchiveDays"], 2)
+        zero = retention._normalize_policy({
+            "logKeepFiles": 0, "logArchiveDays": 0,
+        })
+        self.assertEqual(zero["logKeepFiles"], 0)
+        self.assertEqual(zero["logArchiveDays"], 0)
+        for bad in (
+                {"logKeepFiles": -1}, {"logArchiveDays": -1},
+                {"logKeepFiles": True}, {"logArchiveDays": "14"}):
+            with self.assertRaises(retention.RetentionError):
+                retention._normalize_policy(bad)
+
+    def test_archive_days_archives_old_even_inside_keep_window(self):
+        now = self.now_epoch
+        cutoff = now - 14 * 86400
+        old = self.write_log("old.log", b"O" * 15, cutoff - 1)
+        edge = self.write_log("edge.log", b"E" * 10, cutoff)
+        recent = self.write_log("recent.log", b"R" * 20, now - 60)
+        fresh = self.write_log("fresh.log", b"F" * 25, now - 10)
+        report = retention.archive_old_logs(
+            self.logs, self.tmp / "archive", keep_files=10,
+            archive_days=14, now=self.now)
+        self.assertTrue(report["ok"], report["errors"])
+        self.assertEqual(report["matched"], 4)
+        self.assertEqual(report["kept"], 3)
+        self.assertEqual(report["archived"], 1)
+        self.assertEqual(report["archivedBytes"], 15)
+        self.assertFalse(old.exists())
+        for path in (edge, recent, fresh):
+            self.assertTrue(path.exists())
+        archived = [
+            item["name"] for item in report["files"]
+            if item["action"] == "archived"
+        ]
+        self.assertEqual(archived, ["old.log"])
+
+    def test_archive_dry_run_reports_without_writing(self):
+        now = self.now_epoch
+        self.write_log("old.log", b"O" * 30, now - 300)
+        self.write_log("mid.log", b"M" * 40, now - 200)
+        self.write_log("new.log", b"N" * 50, now - 100)
+        archive_dir = self.tmp / "archive"
+        logs_before = self.snapshot_tree(self.logs)
+        report = retention.archive_old_logs(
+            self.logs, archive_dir, keep_files=1, archive_days=0,
+            now=self.now, dry_run=True)
+        self.assertTrue(report["ok"], report["errors"])
+        self.assertTrue(report["dryRun"])
+        self.assertEqual(report["wouldArchive"], 2)
+        self.assertEqual(report["wouldArchiveBytes"], 70)
+        self.assertEqual(report["archived"], 0)
+        self.assertEqual(report["archivedBytes"], 0)
+        self.assertEqual(report["archivePath"], "")
+        self.assertEqual(
+            report["plannedArchivePath"],
+            str(archive_dir / "logs-20261218T120000Z.tar.gz"))
+        self.assertFalse(archive_dir.exists())
+        self.assertEqual(self.snapshot_tree(self.logs), logs_before)
+        actions = [item["action"] for item in report["files"]]
+        self.assertEqual(actions.count("would_archive"), 2)
+        self.assertEqual(actions.count("kept"), 1)
+        self.assertTrue(all(not item["removed"] for item in report["files"]))
+        empty = retention.archive_old_logs(
+            self.logs, archive_dir, keep_files=10, archive_days=0,
+            now=self.now, dry_run=True)
+        self.assertEqual(empty["wouldArchive"], 0)
+        self.assertEqual(empty["plannedArchivePath"], "")
+        self.assertEqual(empty["archivePath"], "")
+
+    def test_archive_skips_symlinks_directories_and_non_matching(self):
+        now = self.now_epoch
+        old = self.write_log("old.log", b"O" * 30, now - 300)
+        new = self.write_log("new.log", b"N" * 20, now - 100)
+        outside = self.tmp / "outside.log"
+        outside.write_bytes(b"X" * 30)
+        os.utime(str(outside), (now - 500, now - 500))
+        link = self.logs / "link.log"
+        link.symlink_to(outside)
+        folder = self.logs / "folder.log"
+        folder.mkdir()
+        notes = self.logs / "notes.txt"
+        notes.write_bytes(b"notes")
+        rotated = self.logs / "new.log.1"
+        rotated.write_bytes(b"R" * 30)
+        os.utime(str(rotated), (now - 600, now - 600))
+        report = retention.archive_old_logs(
+            self.logs, self.tmp / "archive", keep_files=1, archive_days=0,
+            now=self.now)
+        self.assertTrue(report["ok"], report["errors"])
+        self.assertEqual(report["matched"], 2)
+        self.assertEqual(report["archived"], 1)
+        self.assertEqual(report["kept"], 1)
+        self.assertEqual(report["skippedSymlinks"], 1)
+        self.assertEqual(report["skippedNonRegular"], 1)
+        self.assertFalse(old.exists())
+        self.assertTrue(new.exists())
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(outside.read_bytes(), b"X" * 30)
+        self.assertTrue(folder.is_dir())
+        self.assertEqual(notes.read_bytes(), b"notes")
+        self.assertEqual(rotated.read_bytes(), b"R" * 30)
+
+    def test_archive_zero_keep_and_zero_days_is_noop(self):
+        now = self.now_epoch
+        first = self.write_log("a.log", b"A" * 10, now - 1000000)
+        second = self.write_log("b.log", b"B" * 20, now - 100)
+        archive_dir = self.tmp / "archive"
+        report = retention.archive_old_logs(
+            self.logs, archive_dir, keep_files=0, archive_days=0,
+            now=self.now)
+        self.assertTrue(report["ok"], report["errors"])
+        self.assertEqual(report["matched"], 2)
+        self.assertEqual(report["kept"], 2)
+        self.assertEqual(report["archived"], 0)
+        self.assertEqual(report["wouldArchive"], 0)
+        self.assertEqual(report["archivePath"], "")
+        self.assertFalse(archive_dir.exists())
+        self.assertTrue(first.exists())
+        self.assertTrue(second.exists())
+        self.assertTrue(all(
+            item["action"] == "kept" for item in report["files"]))
+
+    def test_archive_zero_keep_files_disables_count_rule(self):
+        now = self.now_epoch
+        old = self.write_log("old.log", b"O" * 10, now - 15 * 86400)
+        fresh = self.write_log("fresh.log", b"F" * 10, now - 10)
+        report = retention.archive_old_logs(
+            self.logs, self.tmp / "archive", keep_files=0, archive_days=14,
+            now=self.now)
+        self.assertTrue(report["ok"], report["errors"])
+        self.assertEqual(report["archived"], 1)
+        self.assertFalse(old.exists())
+        self.assertTrue(fresh.exists())
+
+    def test_archive_write_failure_keeps_all_originals_and_cleans_tmp(self):
+        now = self.now_epoch
+        old = self.write_log("old.log", b"O" * 30, now - 300)
+        new = self.write_log("new.log", b"N" * 20, now - 100)
+        archive_dir = self.tmp / "archive"
+        with mock.patch.object(
+                retention, "_write_log_archive",
+                side_effect=OSError("disk full")):
+            report = retention.archive_old_logs(
+                self.logs, archive_dir, keep_files=1, archive_days=0,
+                now=self.now)
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["archived"], 0)
+        self.assertEqual(report["archivedBytes"], 0)
+        self.assertEqual(report["archivePath"], "")
+        self.assertTrue(report["errors"])
+        self.assertEqual(report["errorDetails"][0]["stage"], "log_archive")
+        self.assertEqual(
+            report["errorDetails"][0]["code"], "log_archive_failed")
+        self.assertTrue(old.exists())
+        self.assertTrue(new.exists())
+        self.assertEqual(old.read_bytes(), b"O" * 30)
+        leftovers = list(archive_dir.iterdir()) if archive_dir.exists() else []
+        self.assertEqual(leftovers, [])
+        self.assertTrue(all(
+            item["action"] == "kept" for item in report["files"]))
+
+    def test_archive_verify_failure_keeps_all_originals(self):
+        now = self.now_epoch
+        old = self.write_log("old.log", b"O" * 30, now - 300)
+        new = self.write_log("new.log", b"N" * 20, now - 100)
+        archive_dir = self.tmp / "archive"
+        real_getmembers = retention.tarfile.TarFile.getmembers
+
+        def mismatched_members(self):
+            members = real_getmembers(self)
+            for member in members:
+                member.size = int(member.size) + 7
+            return members
+
+        with mock.patch.object(
+                retention.tarfile.TarFile, "getmembers", mismatched_members):
+            report = retention.archive_old_logs(
+                self.logs, archive_dir, keep_files=1, archive_days=0,
+                now=self.now)
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["archived"], 0)
+        self.assertEqual(report["archivePath"], "")
+        self.assertTrue(report["errors"])
+        self.assertTrue(any(
+            detail.get("stage") == "log_archive" and
+            detail.get("code") == "log_archive_verify_failed"
+            for detail in report["errorDetails"]))
+        self.assertTrue(old.exists())
+        self.assertTrue(new.exists())
+        self.assertEqual(old.read_bytes(), b"O" * 30)
+        self.assertEqual(new.read_bytes(), b"N" * 20)
+        self.assertEqual(list(archive_dir.iterdir()), [])
+        self.assertTrue(all(
+            item["action"] == "kept" for item in report["files"]))
+
+    def test_archive_single_unlink_failure_continues_and_reports(self):
+        now = self.now_epoch
+        first = self.write_log("first.log", b"1" * 30, now - 300)
+        second = self.write_log("second.log", b"2" * 40, now - 200)
+        new = self.write_log("new.log", b"N" * 50, now - 100)
+        archive_dir = self.tmp / "archive"
+        real_unlink = os.unlink
+
+        def flaky_unlink(path, *args, **kwargs):
+            if Path(path).name == "first.log":
+                raise PermissionError("denied")
+            return real_unlink(path, *args, **kwargs)
+
+        with mock.patch("os.unlink", side_effect=flaky_unlink):
+            report = retention.archive_old_logs(
+                self.logs, archive_dir, keep_files=1, archive_days=0,
+                now=self.now)
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["archived"], 2)
+        self.assertEqual(report["archivedBytes"], 70)
+        archive_path = Path(report["archivePath"])
+        self.assertTrue(archive_path.is_file())
+        self.assertTrue(first.exists())
+        self.assertFalse(second.exists())
+        self.assertTrue(new.exists())
+        entries = {item["name"]: item for item in report["files"]}
+        self.assertEqual(entries["first.log"]["action"], "archived")
+        self.assertFalse(entries["first.log"]["removed"])
+        self.assertEqual(entries["second.log"]["action"], "archived")
+        self.assertTrue(entries["second.log"]["removed"])
+        self.assertEqual(entries["new.log"]["action"], "kept")
+        self.assertTrue(any("first.log" in str(e) for e in report["errors"]))
+        self.assertTrue(any(
+            detail.get("code") == "log_archive_unlink_failed"
+            for detail in report["errorDetails"]))
+
+    def test_apply_retention_archives_old_logs_with_state_and_rotation(self):
+        self.write_state(self.simple_state())
+        now = self.now_epoch
+        big = self.write_log("big.log", b"B" * 200, now - 10)
+        old1 = self.write_log("old1.log", b"1" * 50, now - 300)
+        old2 = self.write_log("old2.log", b"2" * 60, now - 200)
+        new = self.write_log("new.log", b"N" * 70, now - 100)
+        report = retention.apply_retention(
+            self.state,
+            self.logs,
+            policy={
+                "keepRuns": 1,
+                "keepTasks": 50,
+                "keepDispatches": 50,
+                "keepMessages": 50,
+                "keepQueue": 50,
+                "logMaxBytes": 100,
+                "logBackups": 2,
+                "logKeepFiles": 1,
+                "logArchiveDays": 0,
+            },
+            now=self.now,
+        )
+        self.assertTrue(report["ok"], report["errors"])
+        self.assertEqual(report["archivedRuns"], 1)
+        self.assertEqual(report["logsRotated"], 1)
+        self.assertFalse(big.exists())
+        self.assertTrue((self.logs / "big.log.1").is_file())
+        self.assertFalse(old1.exists())
+        self.assertFalse(old2.exists())
+        self.assertTrue(new.exists())
+        self.assertEqual(report["logsArchived"], 2)
+        self.assertEqual(report["logsWouldArchive"], 0)
+        self.assertEqual(report["logsArchivedBytes"], 110)
+        self.assertEqual(report["logsWouldArchiveBytes"], 0)
+        archive_path = Path(report["logArchivePath"])
+        self.assertTrue(archive_path.is_file())
+        self.assertEqual(report["logArchiveBytes"], archive_path.stat().st_size)
+        self.assertEqual(archive_path.parent, self.state / "archive")
+        self.assertTrue(archive_path.name.startswith("logs-"))
+        self.assertTrue(archive_path.name.endswith(".tar.gz"))
+        self.assertEqual(_mode(archive_path), 0o600)
+        with tarfile.open(str(archive_path), "r:gz") as archive:
+            members = {
+                member.name: archive.extractfile(member).read()
+                for member in archive.getmembers()
+            }
+        self.assertEqual(
+            members, {"old1.log": b"1" * 50, "old2.log": b"2" * 60})
+        per_log = report["logs"][0]["archive"]
+        self.assertEqual(per_log["archived"], 2)
+        self.assertEqual(per_log["archivePath"], str(archive_path))
+        self.assertEqual(per_log["keepFiles"], 1)
+        self.assertEqual(per_log["archiveDays"], 0)
+        self.assertEqual(
+            report["totalBytesBefore"],
+            int(report["state"]["bytesBefore"]) + 380 + 110)
+        self.assertEqual(
+            report["totalBytesAfter"],
+            int(report["state"]["bytesAfter"]) + 180 +
+            archive_path.stat().st_size)
+        self.assertLess(report["totalBytesAfter"], report["totalBytesBefore"])
+        self.assertTrue(Path(report["archivePath"]).is_file())
+
+    def test_apply_retention_dry_run_reports_log_archive_without_writing(self):
+        self.write_state(self.simple_state())
+        now = self.now_epoch
+        self.write_log("old1.log", b"1" * 50, now - 300)
+        self.write_log("old2.log", b"2" * 60, now - 200)
+        self.write_log("new.log", b"N" * 70, now - 100)
+        state_before = self.snapshot_tree(self.state)
+        logs_before = self.snapshot_tree(self.logs)
+        report = retention.apply_retention(
+            self.state,
+            self.logs,
+            policy={
+                "keepRuns": 1,
+                "keepTasks": 50,
+                "keepDispatches": 50,
+                "keepMessages": 50,
+                "keepQueue": 50,
+                "logMaxBytes": 1000,
+                "logBackups": 2,
+                "logKeepFiles": 1,
+                "logArchiveDays": 0,
+            },
+            now=self.now,
+            dry_run=True,
+        )
+        self.assertTrue(report["ok"], report["errors"])
+        self.assertTrue(report["dryRun"])
+        self.assertEqual(report["logsArchived"], 0)
+        self.assertEqual(report["logsWouldArchive"], 2)
+        self.assertEqual(report["logsArchivedBytes"], 0)
+        self.assertEqual(report["logsWouldArchiveBytes"], 110)
+        self.assertEqual(report["logArchivePath"], "")
+        self.assertEqual(report["logArchiveBytes"], 0)
+        planned = Path(report["logs"][0]["archive"]["plannedArchivePath"])
+        self.assertEqual(
+            planned,
+            self.state / "archive" / "logs-20261218T120000Z.tar.gz")
+        self.assertFalse(planned.exists())
+        self.assertFalse((self.state / "archive").exists())
+        self.assertEqual(
+            report["totalBytesBefore"],
+            int(report["state"]["bytesBefore"]) + 180 + 110)
+        self.assertEqual(
+            report["totalBytesAfter"],
+            int(report["state"]["bytesAfter"]) + 180)
+        self.assertEqual(self.snapshot_tree(self.state), state_before)
+        self.assertEqual(self.snapshot_tree(self.logs), logs_before)
+
+    def test_apply_retention_isolates_log_archive_failures(self):
+        self.write_state(self.simple_state())
+        now = self.now_epoch
+        big = self.write_log("big.log", b"B" * 200, now - 10)
+        old = self.write_log("old.log", b"O" * 30, now - 300)
+        new = self.write_log("new.log", b"N" * 20, now - 100)
+        with mock.patch.object(
+                retention, "archive_old_logs",
+                side_effect=retention.RetentionError(
+                    "simulated archive boom", code="simulated_archive")):
+            report = retention.apply_retention(
+                self.state,
+                self.logs,
+                policy={
+                    "keepRuns": 1,
+                    "keepTasks": 50,
+                    "keepDispatches": 50,
+                    "keepMessages": 50,
+                    "keepQueue": 50,
+                    "logMaxBytes": 100,
+                    "logBackups": 2,
+                    "logKeepFiles": 1,
+                    "logArchiveDays": 0,
+                },
+                now=self.now,
+            )
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["archivedRuns"], 1)
+        self.assertTrue((self.logs / "big.log.1").is_file())
+        self.assertFalse(big.exists())
+        self.assertTrue(old.exists())
+        self.assertTrue(new.exists())
+        self.assertEqual(report["logsArchived"], 0)
+        self.assertEqual(report["logArchivePath"], "")
+        self.assertTrue(any(
+            "simulated archive boom" in str(e) for e in report["errors"]))
+        self.assertTrue(any(
+            detail.get("stage") == "log_archive" and
+            detail.get("code") == "simulated_archive"
+            for detail in report["errorDetails"]))
+        per_log = report["logs"][0]
+        self.assertFalse(per_log["archive"]["ok"])
+        self.assertFalse(per_log["ok"])
+        self.assertTrue(per_log["errors"])
+
+    def test_apply_retention_propagates_archive_report_errors(self):
+        self.write_state(self.simple_state())
+        failed = {
+            "ok": False,
+            "logDir": str(self.logs),
+            "archiveDir": str(self.state / "archive"),
+            "dryRun": False,
+            "keepFiles": 1,
+            "archiveDays": 0,
+            "matched": 2,
+            "kept": 2,
+            "archived": 0,
+            "archivedBytes": 0,
+            "wouldArchive": 0,
+            "wouldArchiveBytes": 0,
+            "archivePath": "",
+            "plannedArchivePath": "",
+            "archiveBytes": 0,
+            "files": [],
+            "errors": ["archive verify failed"],
+            "errorDetails": [{
+                "stage": "log_archive",
+                "code": "log_archive_verify_failed",
+                "message": "archive verify failed",
+            }],
+        }
+        with mock.patch.object(
+                retention, "archive_old_logs", return_value=failed):
+            report = retention.apply_retention(
+                self.state,
+                self.logs,
+                policy={
+                    "keepRuns": 1,
+                    "keepTasks": 50,
+                    "keepDispatches": 50,
+                    "keepMessages": 50,
+                    "keepQueue": 50,
+                    "logKeepFiles": 1,
+                    "logArchiveDays": 0,
+                },
+                now=self.now,
+            )
+        self.assertFalse(report["ok"])
+        self.assertIn("archive verify failed", report["errors"])
+        self.assertTrue(any(
+            detail.get("code") == "log_archive_verify_failed"
+            for detail in report["errorDetails"]))
+        self.assertEqual(report["logsArchived"], 0)
+        self.assertFalse(report["logs"][0]["ok"])
 
 
 if __name__ == "__main__":

@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.21.0] - 2026-12-25
+
+### 瘦身：retention 旧 agent 日志归档（按数量 + 按天数，先归档校验再移除）（v2.21.0）
+
+- **旧日志归档**：`retention.py` 新增 `archive_old_logs(log_dir, archive_dir, keep_files=120, archive_days=14, patterns=("*.log",), now=None, dry_run=False)`：按 `mtime` 降序（同 mtime 文件名升序）排序，前 `logKeepFiles`（默认 120）保留，其余归档；`logArchiveDays`（默认 14）天的文件即使在前 N 个也归档；`0/0` 关闭；跳过符号链接/目录/非匹配文件。
+- **先归档后删除（失败安全）**：归档写 `<state_dir>/archive/logs-<UTC stamp>.tar.gz`（`*.tmp` + `os.replace` 原子落盘、0600、`arcname` 仅文件名）；写入后重新打开校验成员数/成员名/每成员 size；校验通过才 `os.unlink` 原文件；写入或校验失败不动任何原文件并清理 tmp，返回 `ok=False` + `errorDetails`；单文件删除失败记录错误并继续。
+- **接线**：`apply_retention` 在每个日志目录轮转之后执行归档，报告挂 `logs[i].archive`；顶层新增 `logsArchived` / `logsWouldArchive` / `logsArchivedBytes` / `logsWouldArchiveBytes` / `logArchivePath` / `logArchiveBytes`（实际 tar.gz 大小）；`totalBytesBefore/After` 计入归档前后；状态归档或轮转失败不互相阻断。
+- **服务与配置**：`retention_service` 新增 `AO_RETENTION_LOG_KEEP_FILES` / `AO_RETENTION_LOG_ARCHIVE_DAYS` 环境变量；`/data/retention` 与 `lastReport` 增加 `logsArchived` / `logsWouldArchive` / `logArchiveBytes` / `logArchivePath`；`docs/RETENTION.md` 补「旧日志归档」与恢复方法。
+- **测试**：`tests/test_retention.py` + `tests/test_retention_service.py` 35 项通过（保留最新 N 并按名 tie-break、天数阈值、dry_run、符号链接/目录/非匹配跳过、0/0 无操作、写入失败/校验失败不删原文件、单文件 unlink 失败继续、apply_retention 组合/隔离、env 策略/status/summary）。
+- **开发作业**：T2210-1（`disp-27f361337308` → `a06e001`，5 文件 +1214 -11）由 Claude Code Worker 完成并经主线程复测 accept；主线程自查修正 `logArchiveBytes` 为实际归档文件大小（`0c098b1`）。
+- **验证（2.21.0）**：在提交 `305aa9e` 的干净 worktree 独立复验：`python3 -m unittest discover -s tests` **1258 项 OK（651.167s）**；`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1661 项 Vitest**、lint 0 error / 0 warning、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009）。
+
 ## [2.20.0] - 2026-12-25
 
 ### 功能打磨：命令面板命令优先 + 清理保留原因细分 + 目录遍历上限 + 主会话 lint warning（v2.20.0）
