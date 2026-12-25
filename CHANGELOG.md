@@ -1,5 +1,15 @@
 # Changelog
 
+## [2.21.1] - 2026-12-25
+
+### 瘦身 follow-up：旧日志归档纳入轮转备份 `*.log.N`（v2.21.1）
+
+- **轮转备份归档**：`retention.archive_old_logs` 候选匹配扩展为「匹配 `logPatterns`（默认 `*.log`）的文件 + 其数字轮转备份 `<base>.<正整数>`」（如 `cr-x-agent.log.1` / `.log.2`）；`.log.0` / `.log.tmp` / `.log.bak` / `.log.1.gz` 不匹配；`_log_archive_name_matches` 抽为内部辅助；其余（mtime + 最新 `logKeepFiles` / `logArchiveDays`、先 tar.gz 校验再删除、失败不清原文件、dry_run）语义不变；`prune_log_dir` / `rotate_log_file` 轮转规则不变（不轮转 `.log.1`）。
+- **文档**：`docs/RETENTION.md` 更新候选规则与恢复说明（tar 成员名保持原文件名如 `cr-x-agent.log.1`）。
+- **测试**：`tests/test_retention.py` 新增轮转备份纳入 / 天数阈值 / 非数字后缀与符号链接跳过用例；`tests/test_retention.py` + `tests/test_retention_service.py` 38 项通过。
+- **开发作业**：T2211-1（`disp-8c12d2829a02` → `5677478`，3 文件 +183 -21）由 Claude Code Worker 完成，主线程复测后 accept。
+- **验证（2.21.1）**：待回填。
+
 ## [2.21.0] - 2026-12-25
 
 ### 瘦身：retention 旧 agent 日志归档（按数量 + 按天数，先归档校验再移除）（v2.21.0）

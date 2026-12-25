@@ -60,6 +60,15 @@
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
 
+## 2.21.1 验收证据（2026-12-25）
+
+- **轮转备份归档**：`retention._log_archive_name_matches`（pattern 直接匹配 或 `<base>.<正整数>` 且 base 匹配）；`archive_old_logs` 候选改用它；`.log.0` / `.log.tmp` / `.log.bak` / `.log.1.gz` 不匹配；`prune_log_dir` / `rotate_log_file` 不变。
+- **文档/测试**：`docs/RETENTION.md` 更新；`tests/test_retention.py` 新增 3 组用例；38 项通过。
+- **工作台作业**：T2211-1（`disp-8c12d2829a02` → `5677478`，3 文件 +183 -21）由 Claude Code Worker 完成并经主线程复测 accept。
+- **独立复验（2026-12-25）**：待回填。
+- **发布门禁与部署**：待回填。
+- **尚未完成（如实列出）**：待回填。
+
 ## 2.21.0 验收证据（2026-12-25）
 
 - **旧日志归档**：`retention.py` `archive_old_logs`（keep_files / archive_days / patterns / now / dry_run）+ 策略键 `logKeepFiles=120` / `logArchiveDays=14` + 别名/校验；`_write_log_archive` + `_verify_log_archive`（成员数/名称/size 校验后才 unlink）；失败清理 tmp、不删原文件；`apply_retention` 汇总 `logsArchived` / `logsWouldArchive` / `logsArchivedBytes` / `logsWouldArchiveBytes` / `logArchivePath` / `logArchiveBytes`。
