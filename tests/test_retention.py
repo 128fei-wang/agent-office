@@ -1463,6 +1463,131 @@ class LogArchiveTest(RetentionTestBase):
         ]
         self.assertEqual(archived, ["old.log"])
 
+    def test_archive_includes_numeric_rotation_backups(self):
+        now = self.now_epoch
+        keep = self.write_log("keep.log", b"K" * 10, now - 50)
+        keep_backup = self.write_log("keep.log.1", b"k" * 12, now - 100)
+        old = self.write_log("old.log", b"O" * 14, now - 200)
+        old_one = self.write_log("old.log.1", b"1" * 16, now - 300)
+        old_two = self.write_log("old.log.2", b"2" * 18, now - 400)
+        archive_dir = self.tmp / "archive"
+        report = retention.archive_old_logs(
+            self.logs, archive_dir, keep_files=2, archive_days=0,
+            now=self.now)
+        self.assertTrue(report["ok"], report["errors"])
+        self.assertEqual(report["matched"], 5)
+        self.assertEqual(report["kept"], 2)
+        self.assertEqual(report["archived"], 3)
+        self.assertEqual(report["archivedBytes"], 14 + 16 + 18)
+        self.assertTrue(keep.exists())
+        self.assertEqual(keep.read_bytes(), b"K" * 10)
+        self.assertTrue(keep_backup.exists())
+        self.assertEqual(keep_backup.read_bytes(), b"k" * 12)
+        self.assertFalse(old.exists())
+        self.assertFalse(old_one.exists())
+        self.assertFalse(old_two.exists())
+        archive_path = Path(report["archivePath"])
+        self.assertTrue(archive_path.is_file())
+        with tarfile.open(str(archive_path), "r:gz") as archive:
+            members = {
+                member.name: archive.extractfile(member).read()
+                for member in archive.getmembers()
+            }
+        self.assertEqual(members, {
+            "old.log": b"O" * 14,
+            "old.log.1": b"1" * 16,
+            "old.log.2": b"2" * 18,
+        })
+        entries = {item["name"]: item for item in report["files"]}
+        self.assertEqual(entries["old.log.1"]["action"], "archived")
+        self.assertTrue(entries["old.log.1"]["removed"])
+        self.assertEqual(entries["old.log.1"]["bytes"], 16)
+        self.assertEqual(entries["old.log.2"]["action"], "archived")
+        self.assertTrue(entries["old.log.2"]["removed"])
+        self.assertEqual(entries["old.log.2"]["bytes"], 18)
+        self.assertEqual(entries["keep.log.1"]["action"], "kept")
+        self.assertFalse(entries["keep.log.1"]["removed"])
+
+    def test_archive_days_archives_old_rotation_backup_inside_keep_window(self):
+        now = self.now_epoch
+        cutoff = now - 14 * 86400
+        base = self.write_log("base.log", b"B" * 11, now - 10)
+        old_backup = self.write_log("old.log.1", b"O" * 17, cutoff - 1)
+        older = self.write_log("older.log", b"Z" * 9, cutoff - 100)
+        archive_dir = self.tmp / "archive"
+        report = retention.archive_old_logs(
+            self.logs, archive_dir, keep_files=2, archive_days=14,
+            now=self.now)
+        self.assertTrue(report["ok"], report["errors"])
+        self.assertEqual(report["matched"], 3)
+        self.assertEqual(report["kept"], 1)
+        self.assertEqual(report["archived"], 2)
+        self.assertEqual(report["archivedBytes"], 17 + 9)
+        self.assertTrue(base.exists())
+        self.assertFalse(old_backup.exists())
+        self.assertFalse(older.exists())
+        with tarfile.open(str(report["archivePath"]), "r:gz") as archive:
+            members = {
+                member.name: archive.extractfile(member).read()
+                for member in archive.getmembers()
+            }
+        self.assertEqual(members, {
+            "old.log.1": b"O" * 17,
+            "older.log": b"Z" * 9,
+        })
+        archived = [
+            item["name"] for item in report["files"]
+            if item["action"] == "archived"
+        ]
+        self.assertEqual(archived, ["old.log.1", "older.log"])
+
+    def test_archive_skips_non_numeric_suffixes_and_rotation_symlinks(self):
+        now = self.now_epoch
+        cases = (
+            ("a.log.tmp", b"tmp"),
+            ("a.log.bak", b"bak"),
+            ("a.log.0", b"zero"),
+            ("a.log.1.gz", b"gzip"),
+        )
+        paths = [
+            self.write_log(name, payload, now - 1000)
+            for name, payload in cases
+        ]
+        outside = self.tmp / "outside.log.1"
+        outside.write_bytes(b"X" * 21)
+        os.utime(str(outside), (now - 1100, now - 1100))
+        link = self.logs / "link.log.1"
+        link.symlink_to(outside)
+        archive_dir = self.tmp / "archive"
+        report = retention.archive_old_logs(
+            self.logs, archive_dir, keep_files=1, archive_days=0,
+            now=self.now)
+        self.assertTrue(report["ok"], report["errors"])
+        self.assertEqual(report["matched"], 0)
+        self.assertEqual(report["kept"], 0)
+        self.assertEqual(report["archived"], 0)
+        self.assertEqual(report["skippedSymlinks"], 1)
+        self.assertFalse(archive_dir.exists())
+        for path, (name, payload) in zip(paths, cases):
+            self.assertTrue(path.exists(), name)
+            self.assertEqual(path.read_bytes(), payload)
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(outside.read_bytes(), b"X" * 21)
+        for name in (
+                "a.log.tmp", "a.log.bak", "a.log.0", "a.log.1.gz",
+                "a.log.", "a.log.-1", "notes.txt.1", "a.log.\u00b2"):
+            self.assertFalse(
+                retention._log_archive_name_matches(name, ("*.log",)), name)
+        for name in (
+                "a.log", "a.log.1", "a.log.2", "a.log.10", "a.b.log.3",
+                "a.log.01"):
+            self.assertTrue(
+                retention._log_archive_name_matches(name, ("*.log",)), name)
+        self.assertTrue(retention._log_archive_name_matches(
+            "notes.txt.2", ("*.txt",)))
+        self.assertFalse(retention._log_archive_name_matches(
+            "notes.txt.2", ("*.log",)))
+
     def test_archive_dry_run_reports_without_writing(self):
         now = self.now_epoch
         self.write_log("old.log", b"O" * 30, now - 300)
@@ -1509,9 +1634,11 @@ class LogArchiveTest(RetentionTestBase):
         folder.mkdir()
         notes = self.logs / "notes.txt"
         notes.write_bytes(b"notes")
-        rotated = self.logs / "new.log.1"
-        rotated.write_bytes(b"R" * 30)
-        os.utime(str(rotated), (now - 600, now - 600))
+        # ``new.log.1`` is a numeric rotation backup and therefore a valid
+        # archive candidate; use a genuinely non-matching suffix here.
+        non_matching = self.logs / "new.log.tmp"
+        non_matching.write_bytes(b"R" * 30)
+        os.utime(str(non_matching), (now - 600, now - 600))
         report = retention.archive_old_logs(
             self.logs, self.tmp / "archive", keep_files=1, archive_days=0,
             now=self.now)
@@ -1527,7 +1654,7 @@ class LogArchiveTest(RetentionTestBase):
         self.assertEqual(outside.read_bytes(), b"X" * 30)
         self.assertTrue(folder.is_dir())
         self.assertEqual(notes.read_bytes(), b"notes")
-        self.assertEqual(rotated.read_bytes(), b"R" * 30)
+        self.assertEqual(non_matching.read_bytes(), b"R" * 30)
 
     def test_archive_zero_keep_and_zero_days_is_noop(self):
         now = self.now_epoch
@@ -1676,7 +1803,9 @@ class LogArchiveTest(RetentionTestBase):
                 "keepQueue": 50,
                 "logMaxBytes": 100,
                 "logBackups": 2,
-                "logKeepFiles": 1,
+                # The rotated ``big.log.1`` is a numeric rotation backup and
+                # now occupies one slot of the keep window.
+                "logKeepFiles": 2,
                 "logArchiveDays": 0,
             },
             now=self.now,
@@ -1710,8 +1839,13 @@ class LogArchiveTest(RetentionTestBase):
         per_log = report["logs"][0]["archive"]
         self.assertEqual(per_log["archived"], 2)
         self.assertEqual(per_log["archivePath"], str(archive_path))
-        self.assertEqual(per_log["keepFiles"], 1)
+        self.assertEqual(per_log["keepFiles"], 2)
         self.assertEqual(per_log["archiveDays"], 0)
+        per_log_entries = {
+            item["name"]: item for item in per_log["files"]
+        }
+        self.assertEqual(per_log_entries["big.log.1"]["action"], "kept")
+        self.assertEqual(per_log_entries["new.log"]["action"], "kept")
         self.assertEqual(
             report["totalBytesBefore"],
             int(report["state"]["bytesBefore"]) + 380 + 110)

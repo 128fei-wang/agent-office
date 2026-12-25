@@ -1893,6 +1893,27 @@ def prune_log_dir(
     )
 
 
+def _log_archive_name_matches(
+        name: str, patterns: Sequence[str]) -> bool:
+    """Return True for a matching log or its numeric rotation backup.
+
+    A candidate matches any pattern directly (default ``*.log``) or is
+    ``<base>.<positive integer>`` where ``<base>`` matches a pattern, so
+    ``agent.log.1`` / ``agent.log.2`` are included while ``.log.0``,
+    ``.log.tmp``, ``.log.bak`` and ``.log.1.gz`` are not.
+    """
+    if any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns):
+        return True
+    base, separator, suffix = name.rpartition(".")
+    if not separator or not base:
+        return False
+    if not (suffix.isascii() and suffix.isdigit()):
+        return False
+    if int(suffix) < 1:
+        return False
+    return any(fnmatch.fnmatchcase(base, pattern) for pattern in patterns)
+
+
 def _next_log_archive_path(
         archive_dir: Path, moment: datetime.datetime) -> Path:
     stamp = _archive_stamp(moment)
@@ -2036,13 +2057,19 @@ def archive_old_logs(
 ) -> Dict[str, Any]:
     """Archive old regular logs into a verified ``.tar.gz`` then unlink them.
 
-    The newest ``keep_files`` matching logs are kept; older-than
-    ``archive_days`` logs are archived even when inside the newest window.
-    ``keep_files == 0`` disables the count rule and ``archive_days == 0``
-    disables the age rule, so ``0/0`` archives nothing.  The archive is
-    written to a private ``*.tmp`` file, reopened and verified (member count,
-    names and sizes), atomically renamed, and only then are the originals
-    unlinked.  Any write/verify failure leaves every original file intact.
+    Candidates are regular files whose name matches any pattern (default
+    ``*.log``) or is a numeric rotation backup of a matching name, i.e.
+    ``<base>.<positive integer>`` such as ``cr-x-agent.log.1`` /
+    ``.log.2``; ``.log.0``, ``.log.tmp``, ``.log.bak`` and ``.log.1.gz`` do
+    not match.  The newest ``keep_files`` candidates are kept; older-than
+    ``archive_days`` candidates are archived even when inside the newest
+    window.  ``keep_files == 0`` disables the count rule and
+    ``archive_days == 0`` disables the age rule, so ``0/0`` archives
+    nothing.  Archive members keep their original file names (for example
+    ``cr-x-agent.log.1``).  The archive is written to a private ``*.tmp``
+    file, reopened and verified (member count, names and sizes), atomically
+    renamed, and only then are the originals unlinked.  Any write/verify
+    failure leaves every original file intact.
     """
     normalized_keep = _coerce_limit(keep_files, "keep_files")
     normalized_days = _coerce_limit(archive_days, "archive_days")
@@ -2098,8 +2125,7 @@ def archive_old_logs(
     report = base_report("ok")
     candidates: List[Tuple[float, str, Path, int]] = []
     for name in names:
-        if not any(fnmatch.fnmatchcase(name, pattern)
-                   for pattern in normalized_patterns):
+        if not _log_archive_name_matches(name, normalized_patterns):
             continue
         path = directory / name
         try:
