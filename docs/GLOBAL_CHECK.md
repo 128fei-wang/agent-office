@@ -647,9 +647,9 @@ bash scripts/deep-check.sh
 - 新增（2.21.0，瘦身日志归档）：`retention.archive_old_logs`（按数量 120 + 按天数 14，先 tar.gz 校验后删除；0/0 可关）；`apply_retention` 汇总与 `retention_service` env/status 字段；`docs/RETENTION.md`；`bridge.py` 未改动。
 - Python 全量（2026-12-25）：`python3 -m unittest discover -s tests` **1258 项 OK（651.167s）**。
 - 前端检查（2026-12-25）：`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1661 项 Vitest**、lint 0 error / 0 warning、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
-- 三轮发布门禁（2026-12-25）：待回填。
-- 部署与真实入口走查（2026-12-25）：待回填。
-- 2.21.0 尚未完成：待回填。
+- 三轮发布门禁（2026-12-25）：`RELEASE GATE: PASS (2.21.0)` **3/3 轮**一次通过（约 46.3 分钟；S1 行数预算 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1258 项 OK 638.754s；S2 隔离 bridge 3/3 页面 1.9s；S5 安装副本 3/3 页面 1.8s；S6 三轮 1258 项 OK 636.208s / 637.499s / 610.049s + 45/45 浏览器自检页 50.1s / 53.2s / 137.1s；S8 health version=2.21.0 bootId=2e203900；S9 通过）。
+- 部署与真实入口走查（2026-12-25）：同步安装副本（Synced 2.21.0，`407eae6` 合入 `dev`），重启 bridge（pid 14338）/ serve（pid 14341）；`/health` `ok=true version=2.21.0 bootId=fcf5af807bc2f24f`，根页面 200；`/data/retention` 策略 `logKeepFiles=120 / logArchiveDays=14`；dryRun `logsWouldArchive=321 / 135226197 B` → confirm `logsArchived=321`、`logArchiveBytes=25266210` → `archive/logs-20261225T052843Z.tar.gz`（24.1 MB，gzip -t 通过、成员 321）；`code/logs` 507.3 MB/478 文件 → 378.4 MB/157 文件；v2.21.0 tag 指向 `407eae6`。
+- 2.21.0 尚未完成：归档按文件 mtime + 最新 120 个文件判定（不感知 run 活跃状态）；归档校验不做内容哈希；`archive/` 只增不自动清理；轮转备份 `.log.1` 未纳入（v2.21.1 补齐）；其它同 v2.20.0。
 
 ## 2.21.1（2026-12-25）
 
@@ -657,6 +657,6 @@ bash scripts/deep-check.sh
 - 新增（2.21.1，瘦身日志归档 follow-up）：`archive_old_logs` 候选纳入数字轮转备份 `*.log.N`；`docs/RETENTION.md`；`bridge.py` 未改动。
 - Python 全量（2026-12-25）：`python3 -m unittest discover -s tests` **1261 项 OK（651.257s）**。
 - 前端检查（2026-12-25）：`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1661 项 Vitest**、lint 0 error / 0 warning、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
-- 三轮发布门禁（2026-12-25）：待回填。
-- 部署与真实入口走查（2026-12-25）：待回填。
-- 2.21.1 尚未完成：待回填。
+- 三轮发布门禁（2026-12-25）：`RELEASE GATE: PASS (2.21.1)` **3/3 轮**（同提交 `89f4c24` 第 3 次重跑；前两次为环境负载型 flake：第 1 次第 3 轮 `test_bridge` 时序用例超时、第 2 次第 2 轮 `dev-features.html` MCP connection test 超时；第三次约 47.7 分钟；S1 行数预算 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1261 项 OK 660.721s；S2 隔离 bridge 3/3 页面 2.4s；S5 安装副本 3/3 页面 2.1s；S6 三轮 1261 项 OK 658.370s / 678.336s / 675.168s + 45/45 浏览器自检页 54.6s / 57.5s / 58.1s；S8 health version=2.21.1 bootId=82def172；S9 通过）。
+- 部署与真实入口走查（2026-12-25）：同步安装副本（Synced 2.21.1，`a64a72d` 合入 `dev`），重启 bridge（pid 48499）/ serve（pid 48502）；`/health` `ok=true version=2.21.1 bootId=e6fac373ce4606ff`，根页面 200；dryRun `logsWouldArchive=37 / 333544317 B` → confirm `logsArchived=37`、`logArchiveBytes=58459289` → `archive/logs-20261225T081427Z.tar.gz`（55.8 MB，gzip -t 通过、成员 37）；`code/logs` 累计 507.3 MB/478 文件 → 63.2 MB/120 文件（+ 归档 ~80.1 MB，净省 ~364 MB）；`verify_2200.cjs` 通过；`final_sweep.sh` 全绿（重连后 bridge bootId=b5876252b952edda）。
+- 2.21.1 尚未完成：轮转备份只在文件名严格为 `<pattern 基名>.<正整数>` 时归档（`.log.1.gz`、`.log.bak` 等不处理）；`archive/` 只增不自动清理；其它同 v2.21.0。

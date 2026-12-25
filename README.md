@@ -14,7 +14,7 @@
 ![pnpm](https://img.shields.io/badge/package_manager-pnpm-f69220.svg)
 ![Python](https://img.shields.io/badge/python-3.9%2B-blue.svg)
 ![PRs welcome](https://img.shields.io/badge/PRs-welcome-ff69b4.svg)
-![Version](https://img.shields.io/badge/version-2.20.0-55d6c2.svg)
+![Version](https://img.shields.io/badge/version-2.21.1-55d6c2.svg)
 
 > **看见 AI 团队，把事做完。**<br>
 > 谁在干 · 干到哪 · 交付了什么，一眼看清。
@@ -35,8 +35,9 @@ Agent Office 是本地优先的多 Agent 编排工作台。协调者负责任务
 
 传统零构建演示页面仍保留，包括像素办公室、Trace Lab、Mission Control、Workbench 和星环大屏。它们仍可作为旧入口、书签、兼容页面和本地模拟使用；主产品则必须按下面的步骤安装依赖并构建 React 工作台，“零构建”不再符合当前默认入口的实际情况。
 
-## 近期更新（v1.93 → v2.20.0）
+## 近期更新（v1.93 → v2.21.1）
 
+- **瘦身：旧 agent 日志归档（v2.21.0–v2.21.1）**：retention 新增旧日志归档——默认保留最新 120 个文件 / 14 天内日志，其余先打包为 `~/.agent-office/archive/logs-<时间>.tar.gz` 并校验成员数/名称/size 后才移除原文件（失败不动原文件；`logKeepFiles` / `logArchiveDays` 可配，`0/0` 关闭）；候选含数字轮转备份 `*.log.1` / `.log.2` 等；本机执行后 `code/logs` 507 MB → 63 MB（净省约 364 MB，旧日志可从归档恢复）。
 - **功能打磨（v2.20.0）**：命令面板查询同时命中命令与运行时，精确/前缀匹配的命令排在运行之前且不会被 50 条上限截断（输入 `T` 仍能看到「多仓 Task Folder」）；清理预览按后端返回的保留原因展示细分（「12 个会自动保留：含未合入提交 12」，未知归「其他原因」）；清理体积统计增加 50000 文件遍历上限；主会话修复既有 `exhaustive-deps` 警告，`pnpm lint` 达到 0 error / 0 warning。
 - **工作树看板与清理 v2（v2.14–v2.19）**：工作树看板加载全部工作树（limit 200，截断时显示「N / total 个工作树」）；「清理旧工作树」预览按只读模拟如实显示「可释放 X 个工作树（约 Y MB）、删除 Z 个分支；另有 N 个会自动保留」，无可操作项时显示空态且不出现「确认清理」；陈旧 prunable worktree 登记自愈；清理跟随当前工作区筛选（预览前缀「工作区「名称」：」，切换筛选自动重置）；「进行中」改为「未结束」并细分（如「未结束 5 个：等待审批 5」）；执行结果带工作区前缀。
 - **Diff / 提示 / 默认基准（v2.15–v2.17）**：Diff 视图行号列按文件最大行号位数自适应且不换行（4 位以上行号不再竖排）；「查看改动」失败提示中文化（`worktree_missing` → 工作区已不存在，无法执行 Git 操作）；新建 code run 的默认基准改为仓库当前分支 HEAD（不再用过期的工作区快照，修复 setup 失败）；命令面板新增「清除最近使用命令」。

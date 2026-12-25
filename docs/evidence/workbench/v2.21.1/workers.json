@@ -1,0 +1,30 @@
+{
+  "version": "2.21.1",
+  "sessionId": "ags-6aca9e97759b",
+  "source": "Agent Office workbench /agent-sessions/<id>/workers",
+  "note": "v2.21.1 瘦身 follow-up：archive_old_logs 候选纳入数字轮转备份 *.log.N（.log.1 / .log.2 …）；.log.0 / .log.tmp / .log.bak / .log.1.gz 不匹配；轮转规则不变。T2211-1 由 Claude Code Worker 完成并经主线程复测 accept（mergedToBase=true）。",
+  "workers": [
+    {
+      "title": "T2211-1 · 日志归档纳入轮转备份",
+      "dispatchId": "disp-8c12d2829a02",
+      "runId": "run-4f320f366ed3",
+      "taskId": "otask-568f7e410c15",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-aa43968e89",
+      "baseBranch": "feature/v2.21.1-log-archive-rotated",
+      "diffStat": "3 files changed, +183 -21",
+      "changedFiles": [
+        "docs/RETENTION.md",
+        "retention.py",
+        "tests/test_retention.py"
+      ],
+      "error": "",
+      "createdAt": "2026-12-25T05:29:10Z",
+      "endedAt": "2026-12-25T05:30:47Z",
+      "elapsedMs": 97000
+    }
+  ]
+}

@@ -43,4 +43,31 @@
 
 ## 三、执行记录
 
-（执行后回填：每项的命令、前后大小、校验、测试/门禁结果。）
+### 已执行（2026-12-25）
+
+1. **S1 + S2 · 旧日志归档（产品能力 + 存量数据）**
+   - **v2.21.0**（`feature/v2.21.0-log-archive` → `dev` `407eae6`，tag `v2.21.0`）：`retention.archive_old_logs` 按 `logKeepFiles=120` + `logArchiveDays=14` 归档 `*.log`，先写 `archive/logs-<stamp>.tar.gz` 并校验成员数/名称/size 后才删除原文件；`apply_retention` / `retention_service` 汇总字段与环境变量；T2210-1 Worker（`disp-27f361337308` → `a06e001`）+ 主线程自查 `logArchiveBytes` 语义（`0c098b1`）。全量单测 1258 OK；check-web 131 文件 / 1661 项；`RELEASE GATE: PASS (2.21.0)` 3/3。
+   - 真机执行（部署 2.21.0）：`POST /data/retention/run` dryRun → `logsWouldArchive=321`（135,226,197 B）→ confirm → `logsArchived=321`、`logArchiveBytes=25,266,210` → `archive/logs-20261225T052843Z.tar.gz`（24.1 MB，`gzip -t` 通过、成员 321、抽样可读）；`code/logs` 507.3 MB / 478 文件 → 378.4 MB / 157 文件。
+   - **v2.21.1**（`feature/v2.21.1-log-archive-rotated` → `dev` `a64a72d`，tag `v2.21.1`）：`archive_old_logs` 候选纳入数字轮转备份 `*.log.N`（`.log.1` / `.log.2` …；`.log.0` / `.log.tmp` / `.log.bak` / `.log.1.gz` 不匹配）；T2211-1 Worker（`disp-8c12d2829a02` → `5677478`）。全量单测 1261 OK；check-web 131 文件 / 1661 项；`RELEASE GATE: PASS (2.21.1)` 3/3（第 3 次重跑，前两次为环境负载型 flake）。
+   - 真机执行（部署 2.21.1）：dryRun → `logsWouldArchive=37`（333,544,317 B）→ confirm → `logsArchived=37`、`logArchiveBytes=58,459,289` → `archive/logs-20261225T081427Z.tar.gz`（55.8 MB，`gzip -t` 通过、成员 37）；`code/logs` → **63.2 MB / 120 文件**（119 `.log` + 1 `.log.1`）；周期运行另生成 `logs-20261225T053335Z.tar.gz` 0.2 MB。
+   - 累计：日志目录 507.3 MB → 63.2 MB；日志归档 80.1 MB；合计 ~143.3 MB，**净省 ~364 MB**；保留最新 120 个文件（含今日 Worker 日志），旧日志可从 `~/.agent-office/archive/logs-*.tar.gz` 恢复。
+2. **S3 · 遗留 Worker 工作树 `cr-5165d38ee0`**：`git diff` 备份到 `wt/stopped-cr-5165d38ee0.patch`（124 行）→ worktree 丢弃改动 → 产品清理 API 执行：`released=1, branchesDeleted=3, retained=0, errors=0`；`code/worktrees` 0 个目录；`git worktree list` 5（主 + 4 旧顶层）。
+3. **S5 · `backups/20261214-020416-bde5/`**：`tar -czf` → 解包 `diff -rq` 322 文件一致 → 删原目录；24.8 MB → 20 MB。
+4. **S6 · `clawchat-migration/transcripts/`**：`tar -czf` → 解包 `diff -rq` 一致 → 删原目录；9.2 MB → 3.2 MB。
+5. **复核**：每次数据变更后核对 `/health`、根页面 200；v2.21.1 部署后 `verify_2200.cjs` 通过、`final_sweep.sh` 全绿（无 ISSUE）；清理 API 再次执行 `branchesDeleted=2, errors=0`（`ao/cr-*` 未合入 9→11：今日 2 个 Worker 分支按设计保留）。
+
+### 未执行 / 待确认
+
+- S4 `wt/func/out`（26.5 MB）：142 个文件全部为近 3 天探针产物且重跑会重建，暂不删除。
+- S7 `agent-office.db`（61.8 MB：`run_evidence` 33.7 MB + `events` 22 MB）：需产品级保留决策，未动。
+- S8 仓库根 42 个 `dev-*.html` / 旧页面：规则要求保留兼容，未动。
+- S9 `web/dist` sourcemap / 分包：backlog，未动。
+- S10 176 个已合入本地分支：未清理（可选 `git branch -d`）。
+- S11 `orchestration.json`、S12 evidence/tasks：未动（收益可忽略）。
+
+### 最终体积（2026-12-25 约 16:30）
+
+- `~/.agent-office` 总计 **~322.5 MB**（上午空闲基线约 677 MB → 322.5 MB，-354 MB；另含今日遗留 Worker 工作树 ~172 MB 被释放）：
+  - `code/logs` 63.2 MB + `archive/logs-*.tar.gz` 80.1 MB（原 507.3 MB）
+  - `backups` 43.6 MB、`clawchat-migration` 3.3 MB
+  - `agent-office.db` 62.9 MB、`bin/cloudflared` 38.1 MB（功能依赖保留）、`orchestration.json` 14.7 MB、`archive/` orchestration 快照 6.6 MB、`code-workspaces.json` 2.7 MB、`code/worktrees` 0。

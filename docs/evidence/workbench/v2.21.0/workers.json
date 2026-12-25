@@ -1,0 +1,32 @@
+{
+  "version": "2.21.0",
+  "sessionId": "ags-6aca9e97759b",
+  "source": "Agent Office workbench /agent-sessions/<id>/workers",
+  "note": "v2.21.0 瘦身 S1/S2：retention 旧 agent 日志归档（按数量 logKeepFiles=120 + 按天数 logArchiveDays=14，先写 tar.gz 校验成员数/名称/size 再删除原文件；失败不删原文件）。T2210-1 由 Claude Code Worker 完成并经主线程复测 accept（mergedToBase=true）；主线程自查修正 logArchiveBytes 为实际归档文件大小（0c098b1）。",
+  "workers": [
+    {
+      "title": "T2210-1 · retention 旧日志归档",
+      "dispatchId": "disp-27f361337308",
+      "runId": "run-91ca4fc6e042",
+      "taskId": "otask-5c79d68e19da",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-aacee1aa5d",
+      "baseBranch": "feature/v2.21.0-log-archive",
+      "diffStat": "5 files changed, +1214 -11",
+      "changedFiles": [
+        "docs/RETENTION.md",
+        "retention.py",
+        "retention_service.py",
+        "tests/test_retention.py",
+        "tests/test_retention_service.py"
+      ],
+      "error": "",
+      "createdAt": "2026-12-25T04:14:01Z",
+      "endedAt": "2026-12-25T04:18:03Z",
+      "elapsedMs": 242000
+    }
+  ]
+}
