@@ -10,7 +10,7 @@
 - **主会话 lint warning**：`MainSessionView` 用 `useMainSessionActivityStore.subscribe` + `getState()` 同步 activity store 选择，`selectSession` 改为 `useCallback([selectedSessionId])`，`pnpm --dir web lint` 0 error / 0 warning（原 1 条 `exhaustive-deps`）；新增「外部切换不循环 / 用户点击不回弹」回归用例。
 - **测试**：`tests/test_worktree_cleanup.py` 等 75 项通过；`commandpalette` 84 项；`worktrees` 195 项；`mainsession` 365 项。
 - **开发作业**：T2200-1（`disp-80b8c85c86aa` → `2fd4b0a`，3 文件 +144 -13）、T2200-2（`disp-3602d90c8e52` → `424fe55`，2 文件 +202 -2）、T2200-3（`disp-19ecdf12e729` → `08dddb1`，2 文件 +47 -4）、T2200-4（`disp-e7312937bea4` → `6f677ed`，2 文件 +141 -17；首次 `disp-59e08426aa6a` 因 effect 回弹循环排查超时停止后修订任务单重新派发）由 Claude Code Worker 并行完成，主线程复测后 accept。
-- **验证（2.20.0）**：待回填。
+- **验证（2.20.0）**：在提交 `1944816` 的干净 worktree 独立复验：`python3 -m unittest discover -s tests` **1240 项 OK（682.283s）**；`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1661 项 Vitest**、lint 0 error / 0 warning、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009）。
 
 ## [2.19.0] - 2026-12-25
 

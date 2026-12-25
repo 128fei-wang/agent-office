@@ -633,10 +633,10 @@ bash scripts/deep-check.sh
 
 ## 2.20.0（2026-12-25）
 
-最近一次本机结果（2026-12-25，2.20.0）：Python 全量待回填；前端待回填；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在干净 worktree 执行。
+最近一次本机结果（2026-12-25，2.20.0）：Python 全量 1240 项 OK；前端 131 文件 / 1661 项 Vitest + 20 套真实 bridge E2E 通过、lint 0 warning；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在提交 `1944816` 的干净 worktree 执行。
 - 新增（2.20.0，功能打磨）：命令面板排序分（精确/前缀命令优先且不被 50 条截断）；清理预览保留原因细分；`_directory_size` 50000 文件上限；`MainSessionView` 修复 `exhaustive-deps` warning（lint 0 warning）；`bridge.py` 未改动。
-- Python 全量（2026-12-25）：待回填。
-- 前端检查（2026-12-25）：待回填。
+- Python 全量（2026-12-25）：`python3 -m unittest discover -s tests` **1240 项 OK（682.283s）**。
+- 前端检查（2026-12-25）：`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1661 项 Vitest**、lint 0 error / 0 warning、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
 - 三轮发布门禁（2026-12-25）：待回填。
 - 部署与真实入口走查（2026-12-25）：待回填。
 - 2.20.0 尚未完成：待回填。
