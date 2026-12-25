@@ -266,7 +266,7 @@ class RetentionServiceTest(unittest.TestCase):
         self.assertEqual(dry["logsArchived"], 0)
         self.assertEqual(dry["logsWouldArchive"], 2)
         self.assertEqual(dry["logsWouldArchiveBytes"], 30)
-        self.assertEqual(dry["logArchiveBytes"], 30)
+        self.assertEqual(dry["logArchiveBytes"], 0)
         self.assertEqual(dry["logArchivePath"], "")
         self.assertFalse((self.state / "archive").exists())
         self.assertTrue(old1.exists())
@@ -278,18 +278,21 @@ class RetentionServiceTest(unittest.TestCase):
         self.assertTrue(summary["ok"], summary["errors"])
         self.assertEqual(summary["logsArchived"], 2)
         self.assertEqual(summary["logsWouldArchive"], 0)
-        self.assertEqual(summary["logArchiveBytes"], 30)
+        self.assertEqual(summary["logsArchivedBytes"], 30)
         archive_path = Path(summary["logArchivePath"])
         self.assertEqual(
             archive_path,
             self.state / "archive" / "logs-20261218T120000Z.tar.gz")
         self.assertTrue(archive_path.is_file())
+        self.assertEqual(
+            summary["logArchiveBytes"], archive_path.stat().st_size)
         self.assertFalse(old1.exists())
         self.assertFalse(old2.exists())
         self.assertTrue(self.log_file.exists())
         status = retention_service.status_payload()
         self.assertEqual(status["logArchivePath"], str(archive_path))
-        self.assertEqual(status["logArchiveBytes"], 30)
+        self.assertEqual(
+            status["logArchiveBytes"], archive_path.stat().st_size)
         self.assertEqual(status["lastReport"]["logsArchived"], 2)
         self.assertEqual(
             status["lastReport"]["logArchivePath"], str(archive_path))

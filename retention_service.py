@@ -118,9 +118,10 @@ def _summary_report(report: Dict[str, Any]) -> Dict[str, Any]:
     logs_would_archive = int(report.get("logsWouldArchive") or 0)
     archived_bytes = int(report.get("logsArchivedBytes") or 0)
     would_archive_bytes = int(report.get("logsWouldArchiveBytes") or 0)
-    log_archive_bytes = int(
-        report.get("logArchiveBytes") or archived_bytes or
-        would_archive_bytes or 0)
+    if "logArchiveBytes" in report:
+        log_archive_bytes = int(report.get("logArchiveBytes") or 0)
+    else:
+        log_archive_bytes = int(archived_bytes or would_archive_bytes or 0)
     return {
         "ok": bool(report.get("ok", not report.get("errors"))),
         "dryRun": bool(report.get("dryRun")),

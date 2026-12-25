@@ -1695,6 +1695,7 @@ class LogArchiveTest(RetentionTestBase):
         self.assertEqual(report["logsWouldArchiveBytes"], 0)
         archive_path = Path(report["logArchivePath"])
         self.assertTrue(archive_path.is_file())
+        self.assertEqual(report["logArchiveBytes"], archive_path.stat().st_size)
         self.assertEqual(archive_path.parent, self.state / "archive")
         self.assertTrue(archive_path.name.startswith("logs-"))
         self.assertTrue(archive_path.name.endswith(".tar.gz"))
@@ -1753,6 +1754,7 @@ class LogArchiveTest(RetentionTestBase):
         self.assertEqual(report["logsArchivedBytes"], 0)
         self.assertEqual(report["logsWouldArchiveBytes"], 110)
         self.assertEqual(report["logArchivePath"], "")
+        self.assertEqual(report["logArchiveBytes"], 0)
         planned = Path(report["logs"][0]["archive"]["plannedArchivePath"])
         self.assertEqual(
             planned,

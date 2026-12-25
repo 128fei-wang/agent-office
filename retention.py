@@ -2508,6 +2508,7 @@ def apply_retention(
         archived_for_before = int(report["logsArchivedBytes"] or 0)
         archive_bytes_after = sum(
             int(item.get("archiveBytes") or 0) for item in archive_reports)
+    report["logArchiveBytes"] = archive_bytes_after
     report["totalBytesBefore"] = (
         int(state_report.get("bytesBefore") or 0) +
         sum(int(item.get("bytesBefore") or 0) for item in log_reports) +
