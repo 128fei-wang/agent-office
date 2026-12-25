@@ -10,7 +10,7 @@
 - **服务与配置**：`retention_service` 新增 `AO_RETENTION_LOG_KEEP_FILES` / `AO_RETENTION_LOG_ARCHIVE_DAYS` 环境变量；`/data/retention` 与 `lastReport` 增加 `logsArchived` / `logsWouldArchive` / `logArchiveBytes` / `logArchivePath`；`docs/RETENTION.md` 补「旧日志归档」与恢复方法。
 - **测试**：`tests/test_retention.py` + `tests/test_retention_service.py` 35 项通过（保留最新 N 并按名 tie-break、天数阈值、dry_run、符号链接/目录/非匹配跳过、0/0 无操作、写入失败/校验失败不删原文件、单文件 unlink 失败继续、apply_retention 组合/隔离、env 策略/status/summary）。
 - **开发作业**：T2210-1（`disp-27f361337308` → `a06e001`，5 文件 +1214 -11）由 Claude Code Worker 完成并经主线程复测 accept；主线程自查修正 `logArchiveBytes` 为实际归档文件大小（`0c098b1`）。
-- **验证（2.21.0）**：待回填。
+- **验证（2.21.0）**：在提交 `305aa9e` 的干净 worktree 独立复验：`python3 -m unittest discover -s tests` **1258 项 OK（651.167s）**；`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1661 项 Vitest**、lint 0 error / 0 warning、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009）。
 
 ## [2.20.0] - 2026-12-25
 

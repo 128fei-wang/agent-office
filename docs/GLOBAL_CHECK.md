@@ -643,10 +643,10 @@ bash scripts/deep-check.sh
 
 ## 2.21.0（2026-12-25）
 
-最近一次本机结果（2026-12-25，2.21.0）：Python 全量待回填；前端待回填；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在干净 worktree 执行。
+最近一次本机结果（2026-12-25，2.21.0）：Python 全量 1258 项 OK；前端 131 文件 / 1661 项 Vitest + 20 套真实 bridge E2E 通过、lint 0 warning；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在提交 `305aa9e` 的干净 worktree 执行。
 - 新增（2.21.0，瘦身日志归档）：`retention.archive_old_logs`（按数量 120 + 按天数 14，先 tar.gz 校验后删除；0/0 可关）；`apply_retention` 汇总与 `retention_service` env/status 字段；`docs/RETENTION.md`；`bridge.py` 未改动。
-- Python 全量（2026-12-25）：待回填。
-- 前端检查（2026-12-25）：待回填。
+- Python 全量（2026-12-25）：`python3 -m unittest discover -s tests` **1258 项 OK（651.167s）**。
+- 前端检查（2026-12-25）：`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1661 项 Vitest**、lint 0 error / 0 warning、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
 - 三轮发布门禁（2026-12-25）：待回填。
 - 部署与真实入口走查（2026-12-25）：待回填。
 - 2.21.0 尚未完成：待回填。
