@@ -8,7 +8,7 @@
 - **文档**：`docs/RETENTION.md` 更新候选规则与恢复说明（tar 成员名保持原文件名如 `cr-x-agent.log.1`）。
 - **测试**：`tests/test_retention.py` 新增轮转备份纳入 / 天数阈值 / 非数字后缀与符号链接跳过用例；`tests/test_retention.py` + `tests/test_retention_service.py` 38 项通过。
 - **开发作业**：T2211-1（`disp-8c12d2829a02` → `5677478`，3 文件 +183 -21）由 Claude Code Worker 完成，主线程复测后 accept。
-- **验证（2.21.1）**：待回填。
+- **验证（2.21.1）**：在提交 `a959655` 的干净 worktree 独立复验：`python3 -m unittest discover -s tests` **1261 项 OK（651.257s）**；`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1661 项 Vitest**、lint 0 error / 0 warning、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009）。
 
 ## [2.21.0] - 2026-12-25
 

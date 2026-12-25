@@ -65,9 +65,9 @@
 - **轮转备份归档**：`retention._log_archive_name_matches`（pattern 直接匹配 或 `<base>.<正整数>` 且 base 匹配）；`archive_old_logs` 候选改用它；`.log.0` / `.log.tmp` / `.log.bak` / `.log.1.gz` 不匹配；`prune_log_dir` / `rotate_log_file` 不变。
 - **文档/测试**：`docs/RETENTION.md` 更新；`tests/test_retention.py` 新增 3 组用例；38 项通过。
 - **工作台作业**：T2211-1（`disp-8c12d2829a02` → `5677478`，3 文件 +183 -21）由 Claude Code Worker 完成并经主线程复测 accept。
-- **独立复验（2026-12-25）**：待回填。
+- **独立复验（2026-12-25，提交 `a959655` 的干净 worktree）**：`python3 -m unittest discover -s tests` **1261 项 OK（651.257s）**；`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1661 项 Vitest**、lint 0 error / 0 warning、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009）。
 - **发布门禁与部署**：待回填。
-- **尚未完成（如实列出）**：待回填。
+- **尚未完成（如实列出）**：轮转备份只在文件名严格为 `<pattern 基名>.<正整数>` 时被归档（`.log.1.gz`、`.log.bak` 等不处理）；`archive/` 归档文件只增不自动清理；其它同 v2.21.0。
 
 ## 2.21.0 验收证据（2026-12-25）
 
