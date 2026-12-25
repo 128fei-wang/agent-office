@@ -904,6 +904,26 @@ class DirectorySizeTest(unittest.TestCase):
         self.assertEqual(
             code_cleanup._directory_size("/nonexistent/xyz"), 0)
 
+    def test_stops_after_max_files_and_returns_lower_bound(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "many"
+            root.mkdir()
+            for index in range(10):
+                (root / "f{}.bin".format(index)).write_bytes(b"x" * 5)
+            self.assertEqual(code_cleanup._directory_size(str(root)), 50)
+            self.assertEqual(
+                code_cleanup._directory_size(str(root), max_files=3), 15)
+            self.assertEqual(
+                code_cleanup._directory_size(str(root), max_files=None), 50)
+            self.assertEqual(
+                code_cleanup._directory_size(str(root), max_files=0), 50)
+            self.assertEqual(
+                code_cleanup._directory_size(str(root), max_files=-1), 50)
+            self.assertEqual(
+                code_cleanup._directory_size(str(root), max_files=10), 50)
+            self.assertEqual(
+                code_cleanup._directory_size(str(root), max_files=11), 50)
+
 
 class DryRunPlanTest(unittest.TestCase):
     def _store(self):
