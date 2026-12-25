@@ -1,0 +1,93 @@
+{
+  "version": "2.20.0",
+  "sessionId": "ags-6aca9e97759b",
+  "source": "Agent Office workbench /agent-sessions/<id>/workers",
+  "note": "v2.20.0 功能打磨：命令面板命令优先排序（精确/前缀命令排在运行前且不被 50 条截断）+ 清理预览保留原因细分 + _directory_size 50000 文件上限 + MainSessionView 修复 exhaustive-deps warning（lint 0 warning）。T2200-1…4 并行由 Claude Code Worker 完成并经主线程复测 accept（mergedToBase=true）；T2200-4 首次派发 disp-59e08426aa6a 停止后修订任务单以 disp-e7312937bea4 重做。",
+  "workers": [
+    {
+      "title": "T2200-1 · 命令面板命令优先排序",
+      "dispatchId": "disp-80b8c85c86aa",
+      "runId": "run-86e3bbfb5e48",
+      "taskId": "otask-945e263b4e71",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-d9ca8fea70",
+      "baseBranch": "feature/v2.20.0-polish-palette-cleanup",
+      "diffStat": "3 files changed, +144 -13",
+      "changedFiles": [
+        "web/src/components/commandpalette/CommandPalette.test.tsx",
+        "web/src/components/commandpalette/commandItems.test.ts",
+        "web/src/components/commandpalette/commandItems.ts"
+      ],
+      "error": "",
+      "createdAt": "2026-12-25T02:45:22Z",
+      "endedAt": "2026-12-25T02:46:29Z",
+      "elapsedMs": 66000
+    },
+    {
+      "title": "T2200-2 · 清理预览保留原因细分",
+      "dispatchId": "disp-3602d90c8e52",
+      "runId": "run-9c15ec3c5cea",
+      "taskId": "otask-91c35b0de9dc",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-81248876ca",
+      "baseBranch": "feature/v2.20.0-polish-palette-cleanup",
+      "diffStat": "2 files changed, +202 -2",
+      "changedFiles": [
+        "web/src/components/worktrees/WorktreeBoard.test.tsx",
+        "web/src/components/worktrees/WorktreeBoard.tsx"
+      ],
+      "error": "",
+      "createdAt": "2026-12-25T02:45:26Z",
+      "endedAt": "2026-12-25T02:47:15Z",
+      "elapsedMs": 109000
+    },
+    {
+      "title": "T2200-3 · 目录遍历上限",
+      "dispatchId": "disp-19ecdf12e729",
+      "runId": "run-e3197eeced2b",
+      "taskId": "otask-bc75092bcc8c",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-bd9c3084df",
+      "baseBranch": "feature/v2.20.0-polish-palette-cleanup",
+      "diffStat": "2 files changed, +47 -4",
+      "changedFiles": [
+        "code_cleanup.py",
+        "tests/test_worktree_cleanup.py"
+      ],
+      "error": "",
+      "createdAt": "2026-12-25T02:45:28Z",
+      "endedAt": "2026-12-25T02:45:55Z",
+      "elapsedMs": 27000
+    },
+    {
+      "title": "T2200-4 · 主会话 lint warning（修订指引）",
+      "dispatchId": "disp-e7312937bea4",
+      "runId": "run-b246e56f2520",
+      "taskId": "otask-bbbe85bc06b5",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-50813b482f",
+      "baseBranch": "feature/v2.20.0-polish-palette-cleanup",
+      "diffStat": "2 files changed, +141 -17",
+      "changedFiles": [
+        "web/src/components/mainsession/MainSessionView.test.tsx",
+        "web/src/components/mainsession/MainSessionView.tsx"
+      ],
+      "error": "",
+      "createdAt": "2026-12-25T02:55:34Z",
+      "endedAt": "2026-12-25T02:57:30Z",
+      "elapsedMs": 116000
+    }
+  ]
+}

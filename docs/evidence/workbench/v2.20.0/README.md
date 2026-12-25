@@ -1,0 +1,17 @@
+# v2.20.0 工作台作业证据（2026-12-25）
+
+- 工作台：本机 Agent Office 2.19.0 基线 → 功能打磨（命令面板命令优先 + 清理保留原因细分 + 目录遍历上限 + 主会话 lint warning）→ 同步部署 2.20.0；开发主会话 `ags-6aca9e97759b`（分支 `feature/v2.20.0-polish-palette-cleanup`，基线 `dev` `7f8aabb`）。
+- 任务（Claude Code Worker，4 个任务并行，白名单互不重叠）：
+  - T2200-1 前端 `commandpalette/commandItems.ts` + 测试：`commandSortScore`（action 精确 0 / 前缀 1 / 包含 2 / 全 token 命中 label 3 / 仅 keyword 4 / run 5）+ 稳定排序后按 50 条截断；查询 `新建` → 「新建运行」在前、`T` 不再挤出「多仓 Task Folder」；空 query 原顺序/最近使用不变。（`disp-80b8c85c86aa` → `2fd4b0a`，3 文件 +144 -13；commandpalette 84 项）
+  - T2200-2 前端 `worktrees/WorktreeBoard.tsx` + 测试：`RETAIN_REASON_LABELS` + `retainReasonParts` 合并 `plan.retainWorktreeReasons`/`plan.retainBranchReasons`，中文标签 + 未知归「其他原因」，count 降序；可执行/不可执行预览显示 `N 个会自动保留：含未合入提交 12`，空/缺失回退旧文案。（`disp-3602d90c8e52` → `424fe55`，2 文件 +202 -2；worktrees 195 项）
+  - T2200-3 后端 `code_cleanup.py` + 测试：`_DIRECTORY_SIZE_MAX_FILES = 50000`，`_directory_size(path, max_files=...)` 到达上限返回下界，`max_files=None/≤0` 不限制。（`disp-19ecdf12e729` → `08dddb1`，2 文件 +47 -4；相关单测 75 项）
+  - T2200-4 前端 `mainsession/MainSessionView.tsx` + 测试：移除 selector 旧值闭包，改 `useMainSessionActivityStore.subscribe` + `getState()` 同步选择，`selectSession` 改 `useCallback([selectedSessionId])`；修复既有 `exhaustive-deps` warning（lint 0 error / 0 warning）；新增「外部切换不循环」「用户点击不回弹」用例。（`disp-e7312937bea4` → `6f677ed`，2 文件 +141 -17；mainsession 365 项）。首次派发 `disp-59e08426aa6a` 因把 `selectSession/selectedSessionId` 直接加入依赖导致用户切换回弹循环（Maximum update depth exceeded），排查超时后停止，并在任务单补充「陷阱 + 正确做法」后重新派发。
+- 独立复验（提交 `1944816` 的干净 worktree）：`python3 -m unittest discover -s tests` 1240 项 OK（682.283s）；`bash scripts/check-web.sh` 全绿（131 测试文件 / 1661 项 Vitest、lint 0 error / 0 warning、format:check、build、mock E2E + 20 套真实 bridge E2E）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009）。
+- 发布门禁（提交 `befc399`）：`ROUNDS=3 ... bash scripts/release-gate.sh` → `RELEASE GATE: PASS (2.20.0)` **3/3 轮**一次通过（11:17–12:06 约 46.5 分钟；S1 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1240 项 OK 652.143s；S2 隔离 bridge 3/3 页面 2.2s；S5 安装副本 3/3 页面 1.9s；S6 三轮 1240 项 OK 651.879s / 651.430s / 660.381s + 45/45 浏览器自检页 54.6s / 55.4s / 50.4s；S8 health version=2.20.0 bootId=cd95aac9；S9 通过）。
+- 部署（2026-12-25）：`--no-ff` 合入 `dev`（`18009a5`）；`scripts/sync-local.sh` 同步 2.20.0 到安装副本；重启 bridge（pid 16118）/ serve（pid 16121）；`/health` `version=2.20.0 bootId=b3cbaea1bb0e5aa0`，根页面 200；全量回归 `final_sweep.sh` 后重连测试自动重启 bridge（`bootId=75128e1865e64031`，仍 2.20.0，根页面 200）。
+- 真实入口走查（部署后）：
+  - `wt/func/verify_2200.cjs`：面板查询 `T` → 50 条、前 4 项为命令（添加外部 Agent / 主会话 / 工作树 / AI 同事）；`新建` → 首项「新建运行」（共 4 条）；`清除最近使用` → 首项「清除最近使用命令」；`工作树` → 首项「工作树 g w」；`同事` → 首项「AI 同事 g b」；`时间线` → 首项「协作时间线 g t」；`T200-5` → 仅 1 条运行。
+  - 清理预览（全部工作区）：「扫描 197 个运行：可释放 0 个工作树、删除 2 个分支；另有 15 个会自动保留：含未合入提交 14、含未提交改动 1（未结束 5 个：等待审批 5、保留期内 0 个会跳过）。」；`demo-clean` 预览「工作区「demo-clean」 · 扫描 6 个运行：没有可释放的工作树或可删除的分支（2 个会自动保留：含未合入提交 2；未结束 0 个、保留期内 0 个会跳过）。」；控制台错误 0。
+  - `verify_2140…2190`（部署 v2.20.0）全部符合：diff 行号单行（maxHeight 19 / 4.2ch）、失败卡片友好提示、派发占位符、工作区筛选重置、`all_has_breakdown=true`、`scoped_prefix_dot=true`；`verify_2170` 1 条 409 为探针故意触发。
+  - 最终全量回归 `final_sweep.sh`（`final-sweep-2200.log`）：17/17、deep_probe 1/2、verify_240…2120、explore_flows、dark_walk、perf_measure、ux_audit（13 界面 0 未命名 / 0 溢出）、verify_220、verify_230_reconnect 全绿，控制台错误 0；与 v2.19 基线差异仅为状态数（192→197 工作树）与命令面板排序修复（例如「工作流」查询 `view-workflows` 在运行前）。
+- 发布证据：`docs/ACCEPTANCE.md` §2.20.0、`docs/GLOBAL_CHECK.md` §2.20.0；机器可读摘要 `workers.json`（脱敏）。
