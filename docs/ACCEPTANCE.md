@@ -60,6 +60,17 @@
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
 
+## 2.20.0 验收证据（2026-12-25）
+
+- **命令面板排序**：`commandItems.ts` `commandSortScore`（action 精确 0 / 前缀 1 / 包含 2 / 全 token 命中 label 3 / 仅 keyword 4 / run 5）+ 稳定排序后截断；回归用例覆盖 60 个运行 + 匹配命令、精确/前缀/多 token/keyword、空 query 顺序不变。
+- **清理保留原因**：`WorktreeBoard.tsx` `RETAIN_REASON_LABELS` + `retainReasonParts`（合并 `retainWorktreeReasons`/`retainBranchReasons`、中文标签、「其他原因」归并、count 降序）；`cleanupConfirmMessage` 可执行/不可执行两条分支；原因表为空/缺失保留旧文案。
+- **目录遍历上限**：`code_cleanup._DIRECTORY_SIZE_MAX_FILES = 50000`；`_directory_size(path, max_files=...)` 到达上限返回已统计下界；`max_files=None/≤0` 不限制；75 项单测通过。
+- **主会话 lint warning**：`MainSessionView.tsx` activity store `subscribe` + `getState()` 同步选择 + `selectSession` `useCallback([selectedSessionId])`；`pnpm --dir web lint` 0 problems；mainsession 32 文件 / 365 项通过。
+- **工作台作业**：T2200-1（`disp-80b8c85c86aa` → `2fd4b0a`，3 文件 +144 -13）、T2200-2（`disp-3602d90c8e52` → `424fe55`，2 文件 +202 -2）、T2200-3（`disp-19ecdf12e729` → `08dddb1`，2 文件 +47 -4）、T2200-4（`disp-e7312937bea4` → `6f677ed`，2 文件 +141 -17；首次 `disp-59e08426aa6a` 停止后修订任务单重新派发）由 Claude Code Worker 并行完成并经主线程复测 accept。
+- **独立复验（2026-12-25，提交 `1944816` 的干净 worktree）**：`python3 -m unittest discover -s tests` **1240 项 OK（682.283s）**；`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1661 项 Vitest**、lint 0 error / 0 warning、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009）。
+- **发布门禁与部署**：待回填。
+- **尚未完成（如实列出）**：命令面板按单个排序分排序（精确 0 / 前缀 1 / 包含 2 / 全 token 命中 label 3 / 仅 keyword 4 / 运行 5），同分保持原顺序，超过 50 条上限的低分运行仍会截断；清理保留原因的未知 key 统一归入「其他原因」（不显示原始 key）；`_directory_size` 超过 50000 文件时返回已统计下界（「约 X MB」为下限）；其它同 v2.19.0。
+
 ## 2.19.0 验收证据（2026-12-25）
 
 - **未结束细分**：`code_cleanup.py` `keptActiveByStatus`；`WorktreeBoard.tsx` `cleanupActiveSummary(preview)` → `未结束 N 个：等待审批 5`。

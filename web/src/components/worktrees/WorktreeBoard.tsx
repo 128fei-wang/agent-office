@@ -72,6 +72,40 @@ function cleanupActiveSummary(preview: WorktreeCleanupResponse): string {
   return `${base}：${parts.join('、')}`;
 }
 
+const RETAIN_REASON_LABELS: Record<string, string> = {
+  uncommitted_changes: '含未提交改动',
+  unmerged_changes: '含未合入提交',
+  unmerged_commits: '含未合入提交',
+  shared_worktree: '共享工作树',
+  folder_project: '文件夹项目',
+  worktree_missing: '工作区缺失',
+  release_failed: '释放失败',
+  branch_retained: '分支保留'
+};
+
+const RETAIN_REASON_OTHER_LABEL = '其他原因';
+
+function retainReasonParts(
+  worktreeReasons: Record<string, number> | undefined,
+  branchReasons: Record<string, number> | undefined
+): string[] {
+  const merged = new Map<string, number>();
+  for (const reasons of [worktreeReasons, branchReasons]) {
+    if (!reasons) continue;
+    for (const [key, count] of Object.entries(reasons)) {
+      if (typeof count !== 'number' || !Number.isFinite(count) || count <= 0) continue;
+      const label = RETAIN_REASON_LABELS[key] ?? RETAIN_REASON_OTHER_LABEL;
+      merged.set(label, (merged.get(label) ?? 0) + count);
+    }
+  }
+  return Array.from(merged.entries())
+    .sort((a, b) => {
+      if (b[1] !== a[1]) return b[1] - a[1];
+      return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0;
+    })
+    .map(([label, count]) => `${label} ${count}`);
+}
+
 function cleanupConfirmMessage(
   preview: WorktreeCleanupResponse,
   workspaceName = ''
@@ -87,18 +121,29 @@ function cleanupConfirmMessage(
     const del = plan.deleteBranches ?? 0;
     const unknown = plan.unknown ?? 0;
     const retain = (plan.retainWorktrees ?? 0) + (plan.retainBranches ?? 0);
+    const retainParts = retainReasonParts(plan.retainWorktreeReasons, plan.retainBranchReasons);
+    const retainDetail = retainParts.length > 0 ? retainParts.join('、') : '';
     const actionable = release + del + unknown > 0;
     if (actionable) {
       const size = formatReclaimableBytes(plan.reclaimableBytes);
       let text = `扫描 ${preview.scanned} 个运行：可释放 ${release} 个工作树${size ? `（约 ${size}）` : ''}、删除 ${del} 个分支`;
       if (unknown > 0) text += `、${unknown} 个待检查`;
-      if (retain > 0) text += `；另有 ${retain} 个含未提交/未合入改动会自动保留`;
+      if (retain > 0) {
+        text +=
+          retainDetail.length > 0
+            ? `；另有 ${retain} 个会自动保留：${retainDetail}`
+            : `；另有 ${retain} 个含未提交/未合入改动会自动保留`;
+      }
       text += `（${activePart}、保留期内 ${preview.keptRecent} 个会跳过）。`;
       return { text: `${prefix}${text}`, actionable: true };
     }
     let text = `扫描 ${preview.scanned} 个运行：没有可释放的工作树或可删除的分支`;
     if (retain > 0) {
-      text += `（${retain} 个含未提交/未合入改动会自动保留；${activePart}、保留期内 ${preview.keptRecent} 个会跳过）。`;
+      const retainPart =
+        retainDetail.length > 0
+          ? `${retain} 个会自动保留：${retainDetail}`
+          : `${retain} 个含未提交/未合入改动会自动保留`;
+      text += `（${retainPart}；${activePart}、保留期内 ${preview.keptRecent} 个会跳过）。`;
     } else {
       text += `（${activePart}、保留期内 ${preview.keptRecent} 个会跳过）。`;
     }

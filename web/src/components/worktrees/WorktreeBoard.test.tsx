@@ -2144,6 +2144,161 @@ describe('WorktreeBoard 清理预览可释放体积（T2150-3）', () => {
   });
 });
 
+describe('WorktreeBoard 清理预览保留原因细分（T2200-2）', () => {
+  async function openCleanupPreview(preview: WorktreeCleanupResponse): Promise<HTMLElement> {
+    const loadCards = vi.fn().mockResolvedValue([]);
+    const cleanupWorktrees = vi.fn().mockResolvedValueOnce(preview);
+    render(
+      <WorktreeBoard
+        open
+        onClose={vi.fn()}
+        loadCards={loadCards}
+        cleanupWorktrees={cleanupWorktrees}
+        pollMs={60000}
+      />
+    );
+    await act(async () => {
+      await flushPromises();
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('worktree-cleanup-open'));
+      await flushPromises();
+    });
+    return screen.getByTestId('worktree-cleanup-panel');
+  }
+
+  it('可执行且两表均有原因时按 count 降序展示细分并合并计数', async () => {
+    const preview = makeCleanupResponse({
+      scanned: 192,
+      eligible: 5,
+      keptActive: 5,
+      keptRecent: 0,
+      plan: makeCleanupPlan({
+        inspected: 5,
+        releaseWorktrees: 1,
+        deleteBranches: 2,
+        retainWorktrees: 1,
+        retainWorktreeReasons: { uncommitted_changes: 1 },
+        retainBranches: 2,
+        retainBranchReasons: { unmerged_commits: 2 }
+      })
+    });
+    const panel = await openCleanupPreview(preview);
+    expect(panel).toHaveTextContent('另有 3 个会自动保留：含未合入提交 2、含未提交改动 1');
+    expect(panel).not.toHaveTextContent('含未提交/未合入改动会自动保留');
+  });
+
+  it('同标签原因跨两表合并计数后再排序', async () => {
+    const preview = makeCleanupResponse({
+      scanned: 192,
+      eligible: 5,
+      keptActive: 5,
+      keptRecent: 0,
+      plan: makeCleanupPlan({
+        inspected: 5,
+        releaseWorktrees: 1,
+        deleteBranches: 2,
+        retainWorktrees: 1,
+        retainWorktreeReasons: { unmerged_changes: 1, uncommitted_changes: 1 },
+        retainBranches: 2,
+        retainBranchReasons: { unmerged_commits: 2 }
+      })
+    });
+    const panel = await openCleanupPreview(preview);
+    expect(panel).toHaveTextContent('另有 3 个会自动保留：含未合入提交 3、含未提交改动 1');
+  });
+
+  it('不可执行且仅分支有原因时展示细分文案', async () => {
+    const preview = makeCleanupResponse({
+      scanned: 192,
+      eligible: 5,
+      keptActive: 5,
+      keptActiveByStatus: { waiting_approval: 5 },
+      keptRecent: 0,
+      plan: makeCleanupPlan({
+        inspected: 5,
+        releaseWorktrees: 0,
+        deleteBranches: 0,
+        retainWorktrees: 0,
+        retainWorktreeReasons: {},
+        retainBranches: 12,
+        retainBranchReasons: { unmerged_commits: 12 }
+      })
+    });
+    const panel = await openCleanupPreview(preview);
+    expect(panel).toHaveTextContent(
+      '扫描 192 个运行：没有可释放的工作树或可删除的分支（12 个会自动保留：含未合入提交 12；未结束 5 个：等待审批 5、保留期内 0 个会跳过）。'
+    );
+    expect(panel).not.toHaveTextContent('含未提交/未合入改动会自动保留');
+    expect(screen.queryByTestId('worktree-cleanup-confirm')).not.toBeInTheDocument();
+  });
+
+  it('未知原因 key 归入「其他原因」并累加', async () => {
+    const preview = makeCleanupResponse({
+      scanned: 192,
+      eligible: 5,
+      keptActive: 5,
+      keptRecent: 0,
+      plan: makeCleanupPlan({
+        inspected: 5,
+        releaseWorktrees: 0,
+        deleteBranches: 0,
+        retainWorktrees: 2,
+        retainWorktreeReasons: { weird_reason: 2 },
+        retainBranches: 0,
+        retainBranchReasons: {}
+      })
+    });
+    const panel = await openCleanupPreview(preview);
+    expect(panel).toHaveTextContent('2 个会自动保留：其他原因 2');
+  });
+
+  it('原因表为空时保留旧文案', async () => {
+    const preview = makeCleanupResponse({
+      scanned: 174,
+      eligible: 5,
+      keptActive: 5,
+      keptRecent: 0,
+      plan: makeCleanupPlan({
+        inspected: 5,
+        releaseWorktrees: 0,
+        deleteBranches: 0,
+        retainWorktrees: 0,
+        retainWorktreeReasons: {},
+        retainBranches: 4,
+        retainBranchReasons: {}
+      })
+    });
+    const panel = await openCleanupPreview(preview);
+    expect(panel).toHaveTextContent('4 个含未提交/未合入改动会自动保留');
+    expect(panel).not.toHaveTextContent('会自动保留：');
+  });
+
+  it('原因表缺失时保留旧文案', async () => {
+    const planWithoutReasons: Partial<WorktreeCleanupPlan> = {
+      ...makeCleanupPlan({
+        inspected: 5,
+        releaseWorktrees: 1,
+        deleteBranches: 2,
+        retainWorktrees: 1,
+        retainBranches: 4
+      })
+    };
+    delete planWithoutReasons.retainWorktreeReasons;
+    delete planWithoutReasons.retainBranchReasons;
+    const preview = makeCleanupResponse({
+      scanned: 174,
+      eligible: 5,
+      keptActive: 5,
+      keptRecent: 0,
+      plan: planWithoutReasons as WorktreeCleanupPlan
+    });
+    const panel = await openCleanupPreview(preview);
+    expect(panel).toHaveTextContent('另有 5 个含未提交/未合入改动会自动保留');
+    expect(panel).not.toHaveTextContent('会自动保留：');
+  });
+});
+
 describe('WorktreeBoard 键盘导航（j/k/↑/↓/Home/End）', () => {
   function threeCards(): WorktreeCardData[] {
     return [

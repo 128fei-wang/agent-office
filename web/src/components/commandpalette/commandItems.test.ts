@@ -310,11 +310,118 @@ describe('filterCommandItems', () => {
     expect(filterCommandItems(items, 'workbench 不存在')).toEqual([]);
   });
 
+  it('空 query 保持原顺序，不因命令优先排序改变结果', () => {
+    const items = buildCommandItems(runs, actions);
+
+    expect(filterCommandItems(items, '').map((item) => item.id)).toEqual([
+      'run:run-alpha',
+      'run:run-beta',
+      'action:new',
+      'action:mailbox',
+      'action:workbench'
+    ]);
+  });
+
+  it('查询同时命中命令与运行时，精确与前缀匹配的命令排在运行之前', () => {
+    const queryRuns: RunSummary[] = [
+      { id: 'run-new', objective: '新建运行后的收尾' },
+      { id: 'run-clear', objective: '清除最近使用记录' }
+    ];
+    const queryActions = [
+      { id: 'action:new', label: '新建运行', keywords: ['new'], run: vi.fn() },
+      { id: 'action:new-exact', label: '新建', run: vi.fn() },
+      { id: 'action:clear', label: '清除最近使用命令', run: vi.fn() }
+    ];
+    const items = buildCommandItems(queryRuns, queryActions);
+
+    expect(filterCommandItems(items, '新建').map((item) => item.id)).toEqual([
+      'action:new-exact',
+      'action:new',
+      'run:run-new'
+    ]);
+    expect(filterCommandItems(items, '清除最近使用').map((item) => item.id)).toEqual([
+      'action:clear',
+      'run:run-clear'
+    ]);
+  });
+
+  it('大量运行命中时匹配的命令不被 50 条上限截断且排在最前', () => {
+    const manyRuns: RunSummary[] = Array.from({ length: 60 }, (_, index) => ({
+      id: `run-${index}`,
+      objective: `Task 运行 ${index}`
+    }));
+    const folderAction = {
+      id: 'action:task-folder',
+      label: '多仓 Task Folder',
+      keywords: ['task', 'folder'],
+      run: vi.fn()
+    };
+    const items = buildCommandItems(manyRuns, [folderAction], undefined, { runLimit: 60 });
+
+    const results = filterCommandItems(items, 'T');
+    expect(results).toHaveLength(MAX_COMMAND_ITEMS);
+    expect(results[0].id).toBe('action:task-folder');
+    expect(results.slice(1).map((item) => item.id)).toEqual(
+      Array.from({ length: 49 }, (_, index) => `run:run-${index}`)
+    );
+
+    const lowerResults = filterCommandItems(items, 't');
+    expect(lowerResults[0].id).toBe('action:task-folder');
+    expect(lowerResults).toHaveLength(MAX_COMMAND_ITEMS);
+
+    const exactResults = filterCommandItems(items, '多仓 Task Folder');
+    expect(exactResults.map((item) => item.id)).toEqual(['action:task-folder']);
+  });
+
+  it('仅命中 keywords 的命令在大量运行命中时仍保留并排在运行之前', () => {
+    const manyRuns: RunSummary[] = Array.from({ length: 60 }, (_, index) => ({
+      id: `run-${index}`,
+      objective: `wb 任务 ${index}`
+    }));
+    const workbenchAction = {
+      id: 'action:workbench',
+      label: '打开 Workbench',
+      keywords: ['WB'],
+      run: vi.fn()
+    };
+    const items = buildCommandItems(manyRuns, [workbenchAction], undefined, { runLimit: 60 });
+
+    const results = filterCommandItems(items, 'wb');
+    expect(results).toHaveLength(MAX_COMMAND_ITEMS);
+    expect(results[0].id).toBe('action:workbench');
+    expect(results.filter((item) => item.id === 'action:workbench')).toHaveLength(1);
+
+    const actionOnly = buildCommandItems([], [workbenchAction]);
+    expect(filterCommandItems(actionOnly, 'wb').map((item) => item.id)).toEqual([
+      'action:workbench'
+    ]);
+  });
+
+  it('所有 token 出现在命令 label 中时优先于运行，仅命中运行则保持相对顺序', () => {
+    const runItems: RunSummary[] = [
+      { id: 'run-b', objective: 'T200-5 第二项' },
+      { id: 'run-a', objective: 'T200-5 第一项' },
+      { id: 'run-wb', objective: '打开 Workbench 配置' }
+    ];
+    const openAction = { id: 'action:open', label: '打开 Workbench', run: vi.fn() };
+    const items = buildCommandItems(runItems, [openAction]);
+
+    expect(filterCommandItems(items, 'workbench 打开').map((item) => item.id)).toEqual([
+      'action:open',
+      'run:run-wb'
+    ]);
+    expect(filterCommandItems(items, 'T200-5').map((item) => item.id)).toEqual([
+      'run:run-b',
+      'run:run-a'
+    ]);
+  });
+
   it('无匹配项返回空数组，不修改输入数组', () => {
     const items = buildCommandItems(runs, actions);
     const before = items.map((item) => item.id);
 
     expect(filterCommandItems(items, '完全不存在')).toEqual([]);
+    expect(filterCommandItems(items, '新建')).toHaveLength(1);
     expect(items.map((item) => item.id)).toEqual(before);
     expect(filterCommandItems(items, '', 500)).toHaveLength(5);
   });

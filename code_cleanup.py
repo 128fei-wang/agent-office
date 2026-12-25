@@ -129,8 +129,18 @@ def _has_local_work(store, run, branch_cache=None) -> bool:
     return run.get("branchCleanupState") not in ("deleted", "absent")
 
 
-def _directory_size(path):
-    """Best-effort total size in bytes of a directory tree (no symlink following)."""
+# Stop walking once this many regular files have been counted; the returned
+# size is then a lower bound of the directory's total size.
+_DIRECTORY_SIZE_MAX_FILES = 50000
+
+
+def _directory_size(path, max_files=_DIRECTORY_SIZE_MAX_FILES):
+    """Best-effort total size in bytes of a directory tree (no symlink following).
+
+    Traversal stops after ``max_files`` regular files have been counted,
+    returning the lower bound accumulated so far.  ``max_files`` of ``None``
+    or a non-positive value means no limit.
+    """
     if not path or not isinstance(path, str):
         return 0
     try:
@@ -138,7 +148,16 @@ def _directory_size(path):
             return 0
     except OSError:
         return 0
+    limit = 0
+    if max_files is not None:
+        try:
+            limit = int(max_files)
+        except (TypeError, ValueError):
+            limit = 0
+        if limit < 0:
+            limit = 0
     total = 0
+    seen = 0
     try:
         for root, _dirs, files in os.walk(path, followlinks=False):
             for name in files:
@@ -146,8 +165,12 @@ def _directory_size(path):
                     st = os.lstat(os.path.join(root, name))
                 except OSError:
                     continue
-                if stat.S_ISREG(st.st_mode):
-                    total += st.st_size
+                if not stat.S_ISREG(st.st_mode):
+                    continue
+                seen += 1
+                total += st.st_size
+                if limit > 0 and seen >= limit:
+                    return total
     except Exception:
         return total
     return total

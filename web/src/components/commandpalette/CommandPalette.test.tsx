@@ -237,6 +237,21 @@ describe('CommandPalette', () => {
     expect(optionIds()).toEqual(['run:run-1', 'run:run-2', 'action:new', 'action:mailbox']);
   });
 
+  it('查询「新建」时命令排在运行之前且高亮首项为新建运行', () => {
+    const { actions, newRun } = makeActions();
+    const queryRuns: RunSummary[] = [{ id: 'run-new', objective: '新建运行后的收尾' }];
+    setup({ runs: queryRuns, actions });
+    const input = screen.getByTestId('command-palette-input');
+
+    fireEvent.change(input, { target: { value: '新建' } });
+
+    expect(optionIds()).toEqual(['action:new', 'run:run-new']);
+    expect(selectedOptionId()).toBe('action:new');
+
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(newRun).toHaveBeenCalledTimes(1);
+  });
+
   it('无匹配项或 runs/actions 均为空时显示明确空态', () => {
     const { actions } = makeActions();
     const { props, rerender } = setup({ actions });

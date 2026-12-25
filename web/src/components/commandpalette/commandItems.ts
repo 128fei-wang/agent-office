@@ -109,6 +109,17 @@ export function buildCommandItems(
   return hasRunLimit ? items : items.slice(0, MAX_COMMAND_ITEMS);
 }
 
+function commandSortScore(item: CommandPaletteItem, tokens: string[], query: string): number {
+  if (item.kind === 'run') return 5;
+
+  const label = item.label.trim().toLowerCase();
+  if (label === query) return 0;
+  if (label.startsWith(query)) return 1;
+  if (label.includes(query)) return 2;
+  if (tokens.every((token) => label.includes(token))) return 3;
+  return 4;
+}
+
 export function filterCommandItems(
   items: CommandPaletteItem[],
   query: string,
@@ -124,20 +135,18 @@ export function filterCommandItems(
     .toLowerCase()
     .split(/\s+/)
     .filter(Boolean);
-  const filtered: CommandPaletteItem[] = [];
-
-  for (const item of items) {
-    if (filtered.length >= cappedLimit) break;
-    if (!tokens.length) {
-      filtered.push(item);
-      continue;
-    }
-
-    const searchable = [item.id, item.label, ...(item.keywords ?? [])].join('\n').toLowerCase();
-    if (tokens.every((token) => searchable.includes(token))) {
-      filtered.push(item);
-    }
+  if (!tokens.length) {
+    return items.slice(0, cappedLimit);
   }
 
-  return filtered;
+  const queryText = tokens.join(' ');
+  const matched: Array<{ item: CommandPaletteItem; index: number; score: number }> = [];
+  for (let index = 0; index < items.length; index += 1) {
+    const item = items[index];
+    const searchable = [item.id, item.label, ...(item.keywords ?? [])].join('\n').toLowerCase();
+    if (!tokens.every((token) => searchable.includes(token))) continue;
+    matched.push({ item, index, score: commandSortScore(item, tokens, queryText) });
+  }
+  matched.sort((a, b) => a.score - b.score || a.index - b.index);
+  return matched.slice(0, cappedLimit).map((entry) => entry.item);
 }
