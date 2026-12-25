@@ -231,7 +231,6 @@ export function MainSessionView({
   const [sessionsLoading, setSessionsLoading] = useState(true);
   const [sessionsError, setSessionsError] = useState('');
   const [selectedSessionId, setSelectedSessionId] = useState('');
-  const storeSelectedSessionId = useMainSessionActivityStore((s) => s.selectedSessionId);
   const [creatingMode, setCreatingMode] = useState(false);
 
   const [draftWorkspaceId, setDraftWorkspaceId] = useState(() => workspaces[0]?.id || '');
@@ -447,11 +446,33 @@ export function MainSessionView({
     useMainSessionActivityStore.getState().setSelectedSessionId(selectedSessionId);
   }, [selectedSessionId]);
 
+  const selectSession = useCallback(
+    (sessionId: string) => {
+      if (sessionId !== selectedSessionId) {
+        lastSeqRef.current = 0;
+        setEvents([]);
+        setEventsLoading(true);
+        setEventsError('');
+        setEventsReadyFor('');
+      }
+      setCreatingMode(false);
+      setSelectedSessionId(sessionId);
+    },
+    [selectedSessionId]
+  );
+
   useEffect(() => {
-    if (!storeSelectedSessionId || storeSelectedSessionId === selectedSessionId) return;
-    if (!sessions.some((item) => item.id === storeSelectedSessionId)) return;
-    selectSession(storeSelectedSessionId);
-  }, [storeSelectedSessionId]);
+    // Store 可能在本次渲染写回本地选择之前就已经变化，因此读取最新 store 值，
+    // 避免闭包中的旧 store 值把用户刚切换的会话又切回去。
+    const syncSelectionFromStore = () => {
+      const target = useMainSessionActivityStore.getState().selectedSessionId;
+      if (!target || target === selectedSessionId) return;
+      if (!sessions.some((item) => item.id === target)) return;
+      selectSession(target);
+    };
+    syncSelectionFromStore();
+    return useMainSessionActivityStore.subscribe(syncSelectionFromStore);
+  }, [selectSession, selectedSessionId, sessions]);
 
   useEffect(() => {
     if (selectedSessionId) {
@@ -1161,18 +1182,6 @@ export function MainSessionView({
     }
     setDraftWorkspaceId(workspaceId);
     openCreatePanel();
-  }
-
-  function selectSession(sessionId: string): void {
-    if (sessionId !== selectedSessionId) {
-      lastSeqRef.current = 0;
-      setEvents([]);
-      setEventsLoading(true);
-      setEventsError('');
-      setEventsReadyFor('');
-    }
-    setCreatingMode(false);
-    setSelectedSessionId(sessionId);
   }
 
   async function handleHandoffNewSession(

@@ -11,6 +11,7 @@ import type {
   Workspace
 } from '../../api/types';
 import { MainSessionView } from './MainSessionView';
+import { useMainSessionActivityStore } from './mainSessionActivityStore';
 
 const apiMocks = vi.hoisted(() => ({
   listAgentSessions: vi.fn(),
@@ -250,6 +251,11 @@ async function flushMicrotasks(rounds = 8): Promise<void> {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  useMainSessionActivityStore.setState({
+    sessions: [],
+    eventsBySession: {},
+    selectedSessionId: ''
+  });
   Object.defineProperty(window, 'localStorage', {
     configurable: true,
     value: createMemoryStorage()
@@ -937,6 +943,115 @@ describe('MainSessionView', () => {
     fireEvent.click(screen.getByTestId('main-session-composer-retry'));
     await waitFor(() => expect(input).toHaveValue(''));
     expect(apiMocks.sendAgentSessionMessage).toHaveBeenCalledTimes(2);
+  });
+
+  it('activity store 外部切换：存在则切换且不循环，不存在则不切换', async () => {
+    vi.useFakeTimers();
+    const firstSession = makeSession({ id: 'sess-1', title: '第一会话' });
+    const secondSession = makeSession({ id: 'sess-2', title: '第二会话' });
+    apiMocks.listAgentSessions.mockResolvedValue({
+      ok: true,
+      sessions: [firstSession, secondSession]
+    });
+    apiMocks.getAgentSessionEvents.mockImplementation((sessionId: string, since: number) => {
+      const session = sessionId === 'sess-2' ? secondSession : firstSession;
+      return Promise.resolve(eventsResponse(session, [], since));
+    });
+
+    render(<MainSessionView workspaces={workspaces} />);
+    await flushMicrotasks(10);
+    expect(screen.getByTestId('main-session-item-sess-1')).toHaveAttribute('aria-current', 'true');
+
+    await act(async () => {
+      useMainSessionActivityStore.getState().setSelectedSessionId('sess-2');
+      await Promise.resolve();
+    });
+    await flushMicrotasks(8);
+
+    expect(screen.getByTestId('main-session-item-sess-2')).toHaveAttribute('aria-current', 'true');
+    expect(screen.getByTestId('main-session-item-sess-1')).not.toHaveAttribute(
+      'aria-current',
+      'true'
+    );
+    expect(apiMocks.getAgentSessionEvents).toHaveBeenLastCalledWith('sess-2', 0);
+    expect(
+      apiMocks.getAgentSessionEvents.mock.calls.filter((call) => call[0] === 'sess-2')
+    ).toHaveLength(1);
+    expect(useMainSessionActivityStore.getState().selectedSessionId).toBe('sess-2');
+
+    await act(async () => {
+      useMainSessionActivityStore.getState().setSelectedSessionId('sess-missing');
+      await Promise.resolve();
+    });
+    await flushMicrotasks(8);
+
+    expect(screen.getByTestId('main-session-item-sess-2')).toHaveAttribute('aria-current', 'true');
+    expect(
+      apiMocks.getAgentSessionEvents.mock.calls.filter((call) => call[0] === 'sess-missing')
+    ).toHaveLength(0);
+    expect(
+      apiMocks.getAgentSessionEvents.mock.calls.filter((call) => call[0] === 'sess-2')
+    ).toHaveLength(1);
+
+    await act(async () => {
+      vi.advanceTimersByTime(1000);
+      await Promise.resolve();
+    });
+    await flushMicrotasks(4);
+    expect(
+      apiMocks.getAgentSessionEvents.mock.calls.filter((call) => call[0] === 'sess-2')
+    ).toHaveLength(2);
+  });
+
+  it('用户点击切换会话不回弹，快速连续切换停留在最后点击目标', async () => {
+    const firstSession = makeSession({ id: 'sess-1', title: '第一会话' });
+    const secondSession = makeSession({ id: 'sess-2', title: '第二会话' });
+    const thirdSession = makeSession({ id: 'sess-3', title: '第三会话' });
+    apiMocks.listAgentSessions.mockResolvedValue({
+      ok: true,
+      sessions: [firstSession, secondSession, thirdSession]
+    });
+    apiMocks.getAgentSessionEvents.mockImplementation((sessionId: string, since: number) => {
+      const session =
+        [firstSession, secondSession, thirdSession].find((item) => item.id === sessionId) ||
+        firstSession;
+      return Promise.resolve(eventsResponse(session, [], since));
+    });
+
+    render(<MainSessionView workspaces={workspaces} />);
+    await flushMicrotasks(10);
+    expect(screen.getByTestId('main-session-item-sess-1')).toHaveAttribute('aria-current', 'true');
+
+    fireEvent.click(screen.getByTestId('main-session-item-sess-2'));
+    await flushMicrotasks(8);
+
+    expect(screen.getByTestId('main-session-item-sess-2')).toHaveAttribute('aria-current', 'true');
+    expect(screen.getByTestId('main-session-item-sess-1')).not.toHaveAttribute(
+      'aria-current',
+      'true'
+    );
+    expect(apiMocks.getAgentSessionEvents).toHaveBeenLastCalledWith('sess-2', 0);
+    expect(
+      apiMocks.getAgentSessionEvents.mock.calls.filter((call) => call[0] === 'sess-2')
+    ).toHaveLength(1);
+
+    fireEvent.click(screen.getByTestId('main-session-item-sess-1'));
+    fireEvent.click(screen.getByTestId('main-session-item-sess-3'));
+    await flushMicrotasks(8);
+
+    expect(screen.getByTestId('main-session-item-sess-3')).toHaveAttribute('aria-current', 'true');
+    expect(screen.getByTestId('main-session-item-sess-1')).not.toHaveAttribute(
+      'aria-current',
+      'true'
+    );
+    expect(screen.getByTestId('main-session-item-sess-2')).not.toHaveAttribute(
+      'aria-current',
+      'true'
+    );
+    expect(apiMocks.getAgentSessionEvents).toHaveBeenLastCalledWith('sess-3', 0);
+    expect(
+      apiMocks.getAgentSessionEvents.mock.calls.filter((call) => call[0] === 'sess-3')
+    ).toHaveLength(1);
   });
 
   it('增量轮询使用 since=lastSeq，去重排序并恢复上次选中；切换/卸载后清理定时器', async () => {
