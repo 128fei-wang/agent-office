@@ -110,7 +110,6 @@
   font-size: var(--ao-text-xs);
   font-weight: 700;
   line-height: 1.3;
-  text-transform: uppercase;
 }
 
 .ao-main-session__sidebar-title strong {
@@ -2121,7 +2120,6 @@
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.06em;
-  text-transform: uppercase;
 }
 
 .ao-main-session__sidebar-title strong {
@@ -2764,7 +2762,6 @@
   font-weight: 700;
   line-height: 1.4;
   letter-spacing: 0.09em;
-  text-transform: uppercase;
 }
 
 .ao-main-session-permission__head .ao-main-session-eyebrow::before {

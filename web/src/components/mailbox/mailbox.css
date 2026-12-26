@@ -851,7 +851,6 @@
   font-size: 10.5px;
   font-weight: 700;
   letter-spacing: 0.12em;
-  text-transform: uppercase;
 }
 
 .ao-mailbox-heading h2 {
@@ -913,7 +912,6 @@
   font-size: 10.5px;
   font-weight: 700;
   letter-spacing: 0.06em;
-  text-transform: uppercase;
 }
 
 .ao-mailbox-current-item strong {
