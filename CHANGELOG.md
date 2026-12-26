@@ -4,13 +4,14 @@
 
 ### 权限总开关「自动允许」（默认关闭）（v2.23.0）
 
-- **总开关存储**：`agent-permissions.json` 顶层新增 `settings.autoAllowAll`（默认 `false`，全局持久化、跨窗口/后台会话/重启生效）；`agent_permissions.PermissionStore` 新增 `get_settings` / `auto_allow_all` / `set_auto_allow_all`（仅值变化时写审计 `auto_allow_all`，`verify_chain` 保持通过）。
+- **总开关存储**：独立文件 `agent-permissions-settings.json`（0600，`{"version": 1, "autoAllowAll": false}`，默认关闭，全局持久化、跨窗口/后台会话/重启生效；不放在 `agent-permissions.json` 内，避免升级前已启动的旧版 host 进程重写该文件时把总开关静默重置；旧版内嵌 `settings` 仅在专用文件缺失时兼容读取）；`agent_permissions.PermissionStore` 新增 `get_settings` / `auto_allow_all` / `set_auto_allow_all`（仅值变化时向 `agent-permissions.json` 审计链追加 `auto_allow_all`，`verify_chain` 保持通过）。
 - **Host 自动放行**：`agent_chat_host.py` 处理 `can_use_tool` 时先记录 `permission_request` 与 `requested` 审计；若总开关开启 → 直接写 `control_response` 放行，追加 `permission_resolved`（`decision: "allow"`, `auto: true`, `autoAllowAll: true`）与审计 `resolved`（`decision: "auto_allow"`, `scope: "auto_allow_all"`），**不进入 `waiting_permission`、不创建持久规则**；写响应失败回退既有待审批流程；总开关优先于规则与风险等级（含高风险）；关闭后恢复逐项确认。
 - **API**：`GET /agent-sessions/permissions/settings` → `{"ok": true, "settings": {"autoAllowAll": false}}`；`POST /agent-sessions/permissions/settings` body `{"autoAllowAll": true|false}`（非布尔 → 400 `invalid_settings`）；开启时把当前所有等待中的权限请求以 `allow/once` 自动处理并返回 `resolvedPending`。
 - **前端**：权限面板（`PermissionPolicyModal`）顶部新增「自动允许所有权限请求」总开关卡片（默认关闭；开启时琥珀警示「含高风险」）；主会话 Composer 底部新增「自动允许」快捷开关（与面板同步、开启琥珀高亮、失败内联提示）；总开关开启时前端对当前会话未解决权限请求做一次自动 `allow` 兜底（`requestId` 去重防循环）。
-- **测试**：`tests/test_agent_permissions.py` + `tests/test_agent_chat.py` 新增 7 项（默认关闭 / 开启自动放行含高风险 / 关闭恢复等待 / 开启清理等待中请求 / 非布尔校验 / 审计 / 持久化）；`tests.test_agent_permissions + test_agent_chat + test_agent_chat_v187 + test_needs_you` 41 项通过；`mainsession` 32 文件 / 375 项通过（+10）。
+- **测试**：`tests/test_agent_permissions.py` + `tests/test_agent_chat.py` 新增 9 项（默认关闭 / 开启自动放行含高风险 / 关闭恢复等待 / 开启清理等待中请求 / 非布尔校验 / 审计 / 持久化 / 旧版 store 重写不丢设置 / 旧内嵌设置回退读取）；`tests.test_agent_permissions + test_agent_chat + test_agent_chat_v187 + test_needs_you` 43 项通过；`mainsession` 32 文件 / 375 项通过（+10）。
+- **部署后真实入口复验发现并修复**：首轮部署（`4c4a145`）后在真实入口开启总开关，旧版 host 进程（v2.22.0 内存代码，会话 `ags-7fd124896ccb`）写回权限审计时用旧 `_load/_save` 重写 `agent-permissions.json`、丢失内嵌 `settings`，总开关被静默重置为关闭；修复为独立设置文件（旧版写主文件不再影响总开关），并补 2 项回归测试。旧 host 进程对新请求仍按旧逻辑弹确认（前端总开关开启时对当前会话有自动 `allow` 兜底），会话重启/新会话由新 host 直接自动放行。
 - **开发作业**：T2230-1（`disp-208e498ca9c6` → `2bc6fc7`，5 文件 +342 -0）、T2230-2（`disp-622c8a405ae8` → `d996629`，8 文件 +777 -27）由 Claude Code Worker 并行完成，主线程复测 accept。
-- **验证（2.23.0）**：干净 worktree 独立复验——`python3 -m unittest discover -s tests` **1268 项 OK（714.164s）**；`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1671 项 Vitest**、lint OK、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）；三轮发布门禁与部署见 `docs/ACCEPTANCE.md` / `docs/GLOBAL_CHECK.md`。
+- **验证（2.23.0）**：待回填。
 
 ## [2.22.0] - 2026-12-26
 

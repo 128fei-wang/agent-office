@@ -241,6 +241,50 @@ class PermissionStoreTest(unittest.TestCase):
             encoding="utf-8")
         self.assertEqual(self.store.get_settings(), {"autoAllowAll": False})
 
+    def test_auto_allow_all_survives_legacy_store_rewrite(self):
+        import json
+        # Older host processes rewrite agent-permissions.json without the
+        # "settings" key; the master switch lives in its own file so it must
+        # survive such writes.
+        self.store.set_auto_allow_all(True)
+        fresh = agent_permissions.PermissionStore(self.tmp)
+        self.assertIs(fresh.auto_allow_all(), True)
+        self.assertNotEqual(self.store.settings_path, self.store.path)
+        self.assertEqual(
+            self.store.settings_path.stat().st_mode & 0o777, 0o600)
+        legacy = json.loads(self.store.path.read_text(encoding="utf-8"))
+        legacy.pop("settings", None)
+        self.store.path.write_text(json.dumps(legacy), encoding="utf-8")
+        self.assertNotIn(
+            "settings",
+            json.loads(self.store.path.read_text(encoding="utf-8")))
+        after = agent_permissions.PermissionStore(self.tmp)
+        self.assertEqual(after.get_settings(), {"autoAllowAll": True})
+        # Turning it off still audits the change on the rewritten file.
+        after.set_auto_allow_all(False)
+        self.assertIs(after.auto_allow_all(), False)
+        audit = after.list_audit("", limit=50)["entries"]
+        switches = sorted(
+            [row for row in audit if row.get("event") == "auto_allow_all"],
+            key=lambda row: int(row.get("seq") or 0))
+        self.assertEqual([row["autoAllowAll"] for row in switches],
+                         ["on", "off"])
+        self.assertTrue(after.verify_chain()["ok"])
+
+    def test_auto_allow_all_legacy_embedded_setting_fallback(self):
+        import json
+        self.store.path.write_text(
+            json.dumps({"version": 1, "rules": [], "audit": [],
+                        "settings": {"autoAllowAll": True}}),
+            encoding="utf-8")
+        self.assertIs(self.store.auto_allow_all(), True)
+        self.assertFalse(self.store.settings_path.exists())
+        self.store.set_auto_allow_all(True)
+        self.assertTrue(self.store.settings_path.exists())
+        self.assertEqual(
+            json.loads(self.store.path.read_text(encoding="utf-8"))["audit"],
+            [])
+
     def test_store_file_is_private(self):
         self.store.create_rule(
             "session", "allow", "Read", "Read:/tmp/ws/a", "Read a",

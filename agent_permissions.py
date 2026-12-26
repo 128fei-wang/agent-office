@@ -236,6 +236,8 @@ class PermissionStore:
     def __init__(self, state_dir: Any) -> None:
         self.state_dir = Path(state_dir).expanduser()
         self.path = self.state_dir / "agent-permissions.json"
+        self.settings_path = (
+            self.state_dir / "agent-permissions-settings.json")
         self.lock_path = self.state_dir / "agent-permissions.lock"
         self._thread_lock = threading.RLock()
 
@@ -323,10 +325,42 @@ class PermissionStore:
             data["audit"] = audit[-MAX_AUDIT:]
         return entry
 
+    def _load_settings_locked(self) -> bool:
+        """Read the global switch from its dedicated settings file.
+
+        Settings live in their own file (not inside agent-permissions.json)
+        so long-lived host processes still running an older release, whose
+        store rewrites agent-permissions.json without a ``settings`` key,
+        cannot silently reset the master switch. A legacy embedded
+        ``settings`` object is honoured only while the dedicated file does
+        not exist yet.
+        """
+        try:
+            with open(self.settings_path, "r", encoding="utf-8") as handle:
+                raw = json.load(handle)
+        except Exception:
+            raw = None
+        if isinstance(raw, dict):
+            value = raw.get("autoAllowAll")
+            return value if isinstance(value, bool) else False
+        try:
+            exists = self.settings_path.exists()
+        except OSError:
+            exists = False
+        if exists:
+            return False
+        legacy = self._load().get("settings")
+        value = legacy.get("autoAllowAll") if isinstance(legacy, dict) else None
+        return value if isinstance(value, bool) else False
+
+    def _save_settings_locked(self, enabled: bool) -> None:
+        _atomic_write_json(self.settings_path,
+                           {"version": 1, "autoAllowAll": bool(enabled)})
+
     def get_settings(self) -> Dict[str, Any]:
         with self._locked():
-            data = self._load()
-        return {"autoAllowAll": bool(data["settings"]["autoAllowAll"])}
+            enabled = self._load_settings_locked()
+        return {"autoAllowAll": enabled}
 
     def auto_allow_all(self) -> bool:
         """Whether the global auto-allow switch is currently on."""
@@ -336,15 +370,16 @@ class PermissionStore:
                            actor: str = "user") -> Dict[str, Any]:
         enabled = bool(enabled)
         with self._locked():
-            data = self._load()
-            changed = bool(data["settings"]["autoAllowAll"]) != enabled
-            data["settings"] = {"autoAllowAll": enabled}
+            changed = self._load_settings_locked() != enabled
+            self._save_settings_locked(enabled)
             if changed:
+                data = self._load()
+                data["settings"] = {"autoAllowAll": enabled}
                 self._append_audit_locked(
                     data, "", "auto_allow_all",
                     autoAllowAll=("on" if enabled else "off"),
                     actor=_compact(actor or "user", 80))
-            self._save(data)
+                self._save(data)
         return {"autoAllowAll": enabled}
 
     def list_rules(self, session_id: str = "",
