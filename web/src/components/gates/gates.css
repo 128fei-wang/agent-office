@@ -349,3 +349,233 @@
     flex: 1 1 120px;
   }
 }
+
+/* ---- Observatory skin (v2.22.0) ---- */
+
+.ao-gate-card {
+  gap: 12px;
+  padding: 16px;
+  border-color: var(--ao-border-soft);
+  border-left: 3px solid var(--ao-warning);
+  border-radius: var(--ao-radius-md);
+  background: var(--ao-surface);
+  box-shadow: var(--ao-shadow-card);
+  transition:
+    box-shadow var(--ao-dur-fast) var(--ao-ease-spring),
+    border-color var(--ao-dur-fast) var(--ao-ease-spring);
+}
+
+.ao-gate-card:hover {
+  box-shadow: var(--ao-shadow-md);
+}
+
+.ao-gate-card.is-kind-approval {
+  border-left-color: var(--ao-accent);
+}
+
+.ao-gate-card.is-kind-push {
+  border-left-color: var(--ao-danger);
+}
+
+.ao-gate-card.is-resolved {
+  border-left-color: var(--ao-success);
+  background: var(--ao-surface-muted);
+  box-shadow: var(--ao-shadow-sm);
+}
+
+.ao-gate-kind,
+.ao-gate-state,
+.ao-chip {
+  padding: 2px 9px;
+  border-color: transparent;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.ao-gate-kind.is-question,
+.ao-gate-state.is-open {
+  border-color: color-mix(in srgb, var(--ao-warning) 22%, transparent);
+}
+
+.ao-gate-kind.is-approval,
+.ao-chip.is-accent {
+  border-color: color-mix(in srgb, var(--ao-accent) 22%, transparent);
+}
+
+.ao-gate-kind.is-push {
+  border-color: color-mix(in srgb, var(--ao-danger) 22%, transparent);
+}
+
+.ao-gate-state.is-resolved {
+  border-color: color-mix(in srgb, var(--ao-success) 22%, transparent);
+}
+
+.ao-gate-agent {
+  font-size: 13px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.ao-gate-lineage code,
+.ao-gate-question code {
+  font-family: var(--ao-font-mono);
+  font-size: 11px;
+}
+
+.ao-gate-question strong {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ao-muted);
+}
+
+.ao-gate-question p {
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.ao-gate-warning,
+.ao-gate-error,
+.ao-gate-busy,
+.ao-gate-note {
+  border-radius: var(--ao-radius-md);
+}
+
+.ao-gate-warning {
+  border-color: color-mix(in srgb, var(--ao-danger) 24%, transparent);
+}
+
+.ao-gate-error {
+  border-color: color-mix(in srgb, var(--ao-danger) 24%, transparent);
+}
+
+.ao-gate-busy {
+  border-color: color-mix(in srgb, var(--ao-accent) 24%, transparent);
+}
+
+.ao-gate-note {
+  border-color: color-mix(in srgb, var(--ao-warning) 24%, transparent);
+}
+
+.ao-gate-options {
+  gap: 8px;
+}
+
+.ao-gate-option,
+.ao-gate-cancel,
+.ao-gate-submit,
+.ao-gate-confirm-button {
+  min-height: 34px;
+  padding: 0 14px;
+  border-color: var(--ao-border-soft);
+  border-radius: var(--ao-radius-pill);
+  background: var(--ao-surface);
+  transition:
+    background-color var(--ao-dur-fast) var(--ao-ease-spring),
+    border-color var(--ao-dur-fast) var(--ao-ease-spring),
+    color var(--ao-dur-fast) var(--ao-ease-spring),
+    transform var(--ao-dur-fast) var(--ao-ease-spring);
+}
+
+.ao-gate-option:hover:not(:disabled),
+.ao-gate-cancel:hover:not(:disabled) {
+  border-color: var(--ao-border);
+  background: var(--ao-hover);
+  color: var(--ao-text);
+}
+
+.ao-gate-submit,
+.ao-gate-confirm-button {
+  border-color: var(--ao-accent);
+  background: var(--ao-accent);
+  color: var(--ao-on-accent);
+  font-weight: 600;
+}
+
+.ao-gate-submit:hover:not(:disabled),
+.ao-gate-confirm-button:hover:not(:disabled) {
+  border-color: var(--ao-accent-hover);
+  background: var(--ao-accent-hover);
+  color: var(--ao-on-accent);
+}
+
+.ao-gate-card.is-kind-push .ao-gate-confirm-button {
+  border-color: var(--ao-danger);
+  background: var(--ao-danger);
+  color: var(--ao-on-accent);
+}
+
+.ao-gate-card.is-kind-push .ao-gate-confirm-button:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--ao-danger) 86%, var(--ao-ink));
+  background: color-mix(in srgb, var(--ao-danger) 86%, var(--ao-ink));
+}
+
+.ao-gate-custom input {
+  min-height: 34px;
+  padding: 0 14px;
+  border-color: var(--ao-border-soft);
+  border-radius: var(--ao-radius-pill);
+  background: var(--ao-surface-muted);
+  transition:
+    border-color var(--ao-dur-fast) var(--ao-ease-spring),
+    box-shadow var(--ao-dur-fast) var(--ao-ease-spring),
+    background-color var(--ao-dur-fast) var(--ao-ease-spring);
+}
+
+.ao-gate-custom input:focus {
+  border-color: var(--ao-accent-border);
+  background: var(--ao-surface);
+  box-shadow: var(--ao-focus-ring);
+  outline: none;
+}
+
+.ao-gate-confirm {
+  gap: 10px;
+  padding: 12px;
+  border-color: color-mix(in srgb, var(--ao-danger) 30%, transparent);
+  border-radius: var(--ao-radius-md);
+  background: var(--ao-danger-soft);
+}
+
+.ao-gate-confirm-actions {
+  gap: 8px;
+}
+
+.ao-gate-result {
+  gap: 8px;
+  padding: 12px;
+  border-color: color-mix(in srgb, var(--ao-success) 26%, transparent);
+  border-radius: var(--ao-radius-md);
+  background: var(--ao-success-soft);
+}
+
+.ao-gate-result-main span {
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+}
+
+.ao-gate-result-main strong {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ao-gate-result-meta {
+  font-family: var(--ao-font-mono);
+  font-size: 11px;
+  color: var(--ao-muted);
+}
+
+@media (max-width: 640px) {
+  .ao-gate-card {
+    padding: var(--ao-space-3);
+  }
+
+  .ao-gate-option,
+  .ao-gate-cancel,
+  .ao-gate-submit,
+  .ao-gate-confirm-button,
+  .ao-gate-custom input {
+    min-height: 44px;
+  }
+}

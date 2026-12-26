@@ -2031,6 +2031,9 @@ export function TimelinePanel({
                     tree.ordered.map((node, index) => renderRow(node, index))
                   ) : (
                     <div className="ao-tl-empty-state">
+                      <span className="ao-tl-empty-star" aria-hidden="true">
+                        ✦
+                      </span>
                       <span className="ao-tl-empty-glyph" aria-hidden="true">
                         <TraceMark />
                       </span>
@@ -2051,6 +2054,9 @@ export function TimelinePanel({
                           导入 Claude Code / Codex JSONL，或点击「示例」体验。
                         </p>
                       )}
+                      <p className="ao-tl-empty-poem" aria-hidden="true">
+                        星辰记录过去，而我推倒重演。
+                      </p>
                     </div>
                   )}
                 </div>

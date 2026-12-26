@@ -1015,7 +1015,7 @@ export function HistoryModal({
           ) : null}
 
           {!state.loading && !state.loadingMore && !hasResults && !state.error ? (
-            <div className="ao-history-empty">
+            <div className="ao-history-empty ao-history-empty--state">
               {state.mode === 'search'
                 ? `没有匹配“${state.activeQuery}”的原始历史记录。`
                 : '没有可预览的原始历史记录。'}

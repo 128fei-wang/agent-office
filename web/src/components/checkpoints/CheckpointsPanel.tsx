@@ -388,6 +388,9 @@ export function CheckpointsPanel({ runId }: CheckpointsPanelProps) {
               })
             ) : (
               <div className="ao-checkpoint-empty" role="status" data-testid="checkpoints-empty">
+                <span className="ao-checkpoint-empty__star" aria-hidden="true">
+                  ✦
+                </span>
                 <strong>尚无检查点</strong>
                 <p>创建一个检查点，保存当前工作树快照。</p>
               </div>

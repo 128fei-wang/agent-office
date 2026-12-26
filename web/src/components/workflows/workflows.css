@@ -701,3 +701,306 @@
     text-align: left;
   }
 }
+
+/* ---- Observatory skin (v2.22.0) ---- */
+
+.ao-workflows-shell {
+  background: var(--ao-bg);
+}
+
+.ao-workflows-header {
+  border-bottom: 1px solid var(--ao-border-soft);
+  background: var(--ao-glass-bg);
+  -webkit-backdrop-filter: blur(var(--ao-glass-blur)) saturate(180%);
+  backdrop-filter: blur(var(--ao-glass-blur)) saturate(180%);
+}
+
+.ao-workflows-heading h2 {
+  font-family: var(--ao-font-display);
+  font-size: 22px;
+  font-weight: 650;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+}
+
+.ao-workflows-heading p {
+  margin-top: 6px;
+  font-size: 12.5px;
+  color: var(--ao-muted);
+}
+
+.ao-workflows-close {
+  border-radius: var(--ao-radius-pill);
+  transition:
+    background-color var(--ao-dur-fast) var(--ao-ease-spring),
+    border-color var(--ao-dur-fast) var(--ao-ease-spring),
+    color var(--ao-dur-fast) var(--ao-ease-spring);
+}
+
+.ao-workflows-close:hover {
+  border-color: var(--ao-border-soft);
+  background: var(--ao-hover);
+}
+
+.ao-workflows-body {
+  gap: var(--ao-space-4);
+}
+
+.ao-workflows-counts {
+  gap: 6px;
+}
+
+.ao-workflows-counts span {
+  padding: 4px 10px;
+  border-color: var(--ao-border-soft);
+  border-radius: var(--ao-radius-pill);
+  background: var(--ao-surface);
+  color: var(--ao-muted);
+  font-size: 11.5px;
+}
+
+.ao-workflows-button {
+  padding: 0 var(--ao-space-4);
+  border-color: var(--ao-border-soft);
+  border-radius: var(--ao-radius-pill);
+  background: var(--ao-surface);
+  color: var(--ao-text-2);
+  transition:
+    background-color var(--ao-dur-fast) var(--ao-ease-spring),
+    border-color var(--ao-dur-fast) var(--ao-ease-spring),
+    color var(--ao-dur-fast) var(--ao-ease-spring),
+    transform var(--ao-dur-fast) var(--ao-ease-spring),
+    box-shadow var(--ao-dur-fast) var(--ao-ease-spring);
+}
+
+.ao-workflows-button:hover:not(:disabled) {
+  border-color: var(--ao-border);
+  background: var(--ao-hover);
+  color: var(--ao-text);
+}
+
+.ao-workflows-button.is-primary {
+  border-color: var(--ao-ink);
+  background: var(--ao-ink);
+  color: var(--ao-on-ink);
+}
+
+.ao-workflows-button.is-primary:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--ao-ink) 88%, var(--ao-accent));
+  background: color-mix(in srgb, var(--ao-ink) 88%, var(--ao-accent));
+  color: var(--ao-on-ink);
+}
+
+.ao-workflows-button.is-danger {
+  border-color: color-mix(in srgb, var(--ao-danger) 24%, transparent);
+  background: var(--ao-danger-soft);
+  color: var(--ao-danger);
+}
+
+.ao-workflows-button.is-danger:hover:not(:disabled) {
+  border-color: var(--ao-danger);
+  background: color-mix(in srgb, var(--ao-danger) 16%, transparent);
+}
+
+.ao-workflows-button.is-compact {
+  padding: 0 var(--ao-space-3);
+  border-radius: var(--ao-radius-pill);
+}
+
+.ao-workflows-notice,
+.ao-workflows-alert,
+.ao-workflows-loading {
+  padding: 10px 12px;
+  border-color: var(--ao-border-soft);
+  border-radius: var(--ao-radius-md);
+}
+
+.ao-workflows-notice {
+  border-color: color-mix(in srgb, var(--ao-success) 24%, transparent);
+  background: var(--ao-success-soft);
+}
+
+.ao-workflows-alert {
+  border-color: color-mix(in srgb, var(--ao-danger) 24%, transparent);
+  background: var(--ao-danger-soft);
+}
+
+.ao-workflows-create {
+  padding: 18px;
+  border-color: var(--ao-border-soft);
+  border-radius: var(--ao-radius-lg);
+  background: var(--ao-surface);
+  box-shadow: var(--ao-shadow-card);
+}
+
+.ao-workflows-section-head h3 {
+  font-size: 15px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.ao-workflows-list {
+  gap: 10px;
+}
+
+.ao-workflows-item,
+.ao-workflows-ask {
+  gap: 10px;
+  padding: 14px;
+  border-color: var(--ao-border-soft);
+  border-radius: var(--ao-radius-md);
+  background: var(--ao-surface);
+  box-shadow: var(--ao-shadow-sm);
+  transition:
+    transform var(--ao-dur-fast) var(--ao-ease-spring),
+    box-shadow var(--ao-dur-fast) var(--ao-ease-spring),
+    border-color var(--ao-dur-fast) var(--ao-ease-spring);
+}
+
+.ao-workflows-item:hover,
+.ao-workflows-ask:hover {
+  border-color: var(--ao-border);
+  box-shadow: var(--ao-shadow-card);
+  transform: translateY(-1px);
+}
+
+.ao-workflows-ask {
+  border-left: 3px solid var(--ao-warning);
+  background: var(--ao-surface);
+}
+
+.ao-workflows-item-title strong {
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+}
+
+.ao-workflows-meta {
+  font-size: 11.5px;
+  color: var(--ao-muted);
+}
+
+.ao-workflows-steps {
+  font-size: 12px;
+  color: var(--ao-text-2);
+}
+
+.ao-workflows-run-steps {
+  gap: 5px;
+  padding: 10px;
+  border-color: var(--ao-border-soft);
+  border-radius: var(--ao-radius-md);
+  background: var(--ao-surface-muted);
+}
+
+.ao-workflows-run-step {
+  padding: 6px 10px;
+  border: 1px solid var(--ao-border-soft);
+  border-radius: var(--ao-radius-sm);
+  background: var(--ao-surface);
+}
+
+.ao-workflows-token,
+.ao-workflows-confirm {
+  border-radius: var(--ao-radius-md);
+}
+
+.ao-workflows-confirm {
+  border-color: var(--ao-accent-border);
+}
+
+.ao-workflows-confirm.is-danger {
+  border-color: color-mix(in srgb, var(--ao-danger) 24%, transparent);
+}
+
+.ao-workflows-empty {
+  padding: 26px 16px;
+  border: 1px dashed var(--ao-border);
+  border-radius: var(--ao-radius-md);
+  background: var(--ao-surface);
+  color: var(--ao-muted);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.ao-workflows-empty::before {
+  content: '✦' / '';
+  display: block;
+  margin-bottom: 6px;
+  font-size: 20px;
+  line-height: 1;
+  color: var(--ao-gold);
+  text-shadow: 0 0 16px color-mix(in srgb, var(--ao-gold) 45%, transparent);
+}
+
+.ao-workflows-badge {
+  min-height: 22px;
+  padding: 0 9px;
+  border-color: transparent;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.ao-workflows-badge.is-busy {
+  border-color: color-mix(in srgb, var(--ao-accent) 24%, transparent);
+}
+
+.ao-workflows-badge.is-warn {
+  border-color: color-mix(in srgb, var(--ao-warning) 24%, transparent);
+}
+
+.ao-workflows-badge.is-success {
+  border-color: color-mix(in srgb, var(--ao-success) 24%, transparent);
+}
+
+.ao-workflows-badge.is-danger {
+  border-color: color-mix(in srgb, var(--ao-danger) 24%, transparent);
+}
+
+.ao-workflows-field label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ao-text-2);
+}
+
+.ao-workflows-field input,
+.ao-workflows-field select,
+.ao-workflows-field textarea {
+  border-color: var(--ao-border-soft);
+  border-radius: var(--ao-radius-md);
+  background: var(--ao-surface-muted);
+  transition:
+    border-color var(--ao-dur-fast) var(--ao-ease-spring),
+    box-shadow var(--ao-dur-fast) var(--ao-ease-spring),
+    background-color var(--ao-dur-fast) var(--ao-ease-spring);
+}
+
+.ao-workflows-field input::placeholder,
+.ao-workflows-field textarea::placeholder {
+  color: var(--ao-faint);
+}
+
+.ao-workflows-field input:focus,
+.ao-workflows-field select:focus,
+.ao-workflows-field textarea:focus {
+  border-color: var(--ao-accent-border);
+  background: var(--ao-surface);
+  box-shadow: var(--ao-focus-ring);
+  outline: none;
+}
+
+.ao-workflows-field textarea.ao-workflows-json {
+  background: var(--ao-code-bg);
+  border-radius: var(--ao-radius-md);
+}
+
+@media (max-width: 640px) {
+  .ao-workflows-create {
+    padding: var(--ao-space-3);
+  }
+
+  .ao-workflows-button {
+    padding: 0 var(--ao-space-3);
+  }
+}
