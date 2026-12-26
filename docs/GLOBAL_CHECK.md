@@ -673,10 +673,11 @@ bash scripts/deep-check.sh
 
 ## 2.23.0（2026-12-26）
 
-最近一次本机结果（2026-12-26，2.23.0）：Python 全量 1268 项 OK；前端 131 文件 / 1671 项 Vitest + 20 套真实 bridge E2E 通过、lint OK；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在提交 `259f81f` 的干净 worktree 执行。
-- 新增（2.23.0，权限总开关自动允许，默认关闭）：`agent_permissions.py` `settings.autoAllowAll` + `get_settings/auto_allow_all/set_auto_allow_all`；`agent_chat_host.py` 总开关开启直接放行并记录事件/审计、不进入 `waiting_permission`；`agent_chat.py` `GET/POST /agent-sessions/permissions/settings`（开启时清理等待中请求）；前端权限面板总开关卡片 + Composer 快捷开关 + 自动应答兜底；`bridge.py` 未改动。
-- Python 全量（2026-12-26）：`python3 -m unittest discover -s tests` **1268 项 OK（714.164s）**（较 v2.22.0 +7 项：权限总开关默认关闭 / 自动放行含高风险 / 关闭恢复等待 / 开启清理等待中请求 / 非布尔校验 / 审计 / 持久化）。
-- 前端检查（2026-12-26）：`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1671 项 Vitest**（+10）、lint OK、format:check、build、mock E2E + **20 套真实 bridge E2E**、EXIT=0）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
-- 三轮发布门禁（2026-12-26）：`RELEASE GATE: PASS (2.23.0)` **3/3 轮**一次通过（约 45.7 分钟；S1 行数预算 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1268 项 OK 707.601s；S2 隔离 bridge 3/3 页面 2.6s；S5 安装副本 3/3 页面 2.1s；S6 三轮 1268 项 OK 702.633s / 674.673s / 501.249s（OK skipped=1）+ 45/45 浏览器自检页 59.2s / 41.8s / 37.9s；S8 health version=2.23.0 bootId=9645636f；S9 通过）。
+最近一次本机结果（2026-12-26，2.23.0）：Python 全量 1270 项 OK；前端 131 文件 / 1671 项 Vitest + 20 套真实 bridge E2E 通过、lint OK（`web/` 自 `de70f3b` 未改动）；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在修复提交 `425bbbe` 的干净 worktree 执行。
+- 新增（2.23.0，权限总开关自动允许，默认关闭）：`agent_permissions.py` 独立 `agent-permissions-settings.json`（`autoAllowAll` 默认 `false`）+ `get_settings/auto_allow_all/set_auto_allow_all`；`agent_chat_host.py` 总开关开启直接放行并记录事件/审计、不进入 `waiting_permission`；`agent_chat.py` `GET/POST /agent-sessions/permissions/settings`（开启时清理等待中请求）；前端权限面板总开关卡片 + Composer 快捷开关 + 自动应答兜底；`bridge.py` 未改动。
+- 首轮部署后修正（2026-12-26）：真实入口开启总开关后，旧版 host 进程（v2.22.0 内存代码）写回审计时重写 `agent-permissions.json` 丢失内嵌 `settings` 导致总开关被重置 → 改为独立设置文件（旧版内嵌 `settings` 仅兼容回退）+ 2 项回归测试。
+- Python 全量（2026-12-26）：`python3 -m unittest discover -s tests` **1270 项 OK（504.731s）**（较 v2.22.0 +9 项：权限总开关 7 项 + 旧版 store 重写不丢设置 + 旧内嵌设置回退读取）。
+- 前端检查（2026-12-26）：`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1671 项 Vitest**（+10）、lint OK、format:check、build、mock E2E + **20 套真实 bridge E2E**、EXIT=0；结果源自 `de70f3b`，`web/` 之后无改动）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564，work.html 14009 ≤ 14009）。
+- 三轮发布门禁（2026-12-26，修复提交 `7d59804`）：`RELEASE GATE: PASS (2.23.0)` **3/3 轮**一次通过（约 35.3 分钟；S1 行数预算 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1270 项 OK 501.516s；S2 隔离 bridge 3/3 页面 1.5s；S5 安装副本 3/3 页面 1.3s；S6 三轮 1270 项 OK 498.001s / 500.377s / 497.108s（OK skipped=1）+ 45/45 浏览器自检页 37.3s / 37.2s / 36.3s；S8 health version=2.23.0 bootId=a0b8f969；S9 通过）。注：首轮门禁（提交 `de70f3b`，1268 项）已 3/3 PASS（45.7 分钟），因真实入口复验发现旧 host 重写丢失 settings 的缺陷而修复并重跑，以本行为准。
 - 部署与真实入口走查（2026-12-26）：待回填。
 - 2.23.0 尚未完成：待回填。
