@@ -48,6 +48,8 @@
 | 2026-12-25 | v2.18.0 尚未完成项：清理预览「未结束 5 个」无细分 / 结果无工作区名 / `工作区「X」：` 双全角冒号 | 5 个实际全是 `waiting_approval`（等待审批），用户看不出为何未结束 | 预览显示「未结束 5 个：等待审批 5」；前缀 ` · `；结果带工作区前缀 | 低 | v2.19.0（T2190-1/T2190-2） | 已修复（真机 verify_2190 + agent-office 筛选执行结果带前缀） | `wt/func/verify_2190.cjs` / `wt/v2190-gate.log` |
 | 2026-12-25 | 白天功能走查（部署 2.19.0）：命令面板查询 `T` / `新建` / `清除最近使用` / `时间线` 同时命中运行与命令 | 查询 `T` 命中 82 个运行占满 50 条上限，匹配的命令「多仓 Task Folder」完全消失；其余命令排在运行之后（需选第二项） | 命令按精确/前缀/包含/全 token/keyword 排序分优先于运行，排序后再截断 | 中 | v2.20.0（T2200-1） | 已修复（真机 verify_2200：`T` 首屏为命令、`新建` 首项「新建运行」、`清除最近使用` 首项命令；final_sweep 全绿） | `wt/func/verify_2200.cjs`、`wt/func/final-sweep-2200.log` |
 | 2026-12-25 | 白天瘦身（v2.21.0 部署后）：`code/logs` 归档 321 个 `.log` 后仍有 378 MB | 37 个 `.log.1` 轮转备份（329.6 MB）不匹配 `*.log`，`archive_old_logs` 未纳入 | 归档候选纳入数字轮转备份 `*.log.N`（`.log.0` / `.tmp` / `.bak` / `.1.gz` 除外） | 中 | v2.21.1（T2211-1） | 已修复（真机 dryRun 37 个 / 333.5 MB → confirm 归档 55.8 MB tar.gz；`code/logs` → 63.2 MB / 120 文件；final_sweep 全绿） | `wt/func/final-sweep-2211.log` |
+| 2026-12-26 | Observatory UI QA（5174 预览）：主会话审批卡「需要你确认」 | 卡片被压缩成 38px 高，正文/命令/按钮被 `overflow:hidden` 裁掉（滚动 flex 列中 `min-height` 归 0 被 shrink） | `.ao-main-session-thread > * { flex-shrink: 0 }` | 高 | v2.22.0（主线程 QA `2cc03e7`） | 已修复（卡片高度 38→338px，截图确认完整显示） | `wt/ui-v2/main-light.png` |
+| 2026-12-26 | Observatory UI 独立复验：`check-web.sh` external-agent E2E | Worker 皮肤给 Needs You 分组标题加 `text-transform: uppercase`，浏览器 `innerText` 变为「外部 AGENT 结果」与 E2E「外部 Agent 结果」不匹配 | 移除皮肤段 14 处 `text-transform: uppercase`，保留原始大小写 | 中 | v2.22.0（主线程 QA `aedb681`） | 已修复（check-web 20/20 真实 bridge E2E 全绿；门禁 3/3） | `wt/v2220-checkweb3.log`、`wt/v2220-gate.log` |
 
 ## 开工前预判观察项（重点验证，未发生不记入上表）
 

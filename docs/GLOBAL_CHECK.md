@@ -667,6 +667,6 @@ bash scripts/deep-check.sh
 - 新增（2.22.0，Observatory UI 重构）：`tokens.css`/`global.css` 新设计系统（玻璃材质/星象/墨黑 CTA/编辑衬线/弹簧动效/深空画布）；`BrandMark` 北极星标；Shell（单行玻璃顶栏、分段导航、玻璃侧栏、状态栏）；主会话（编辑式头部、星体审批卡、浮层 Composer、品牌诗）；工作树看板/Spotlight 命令面板/共享 Modal/新建运行/交付卡；全部浮层与视图皮肤统一；`bridge.py` 未改动。
 - Python 全量（2026-12-26）：`python3 -m unittest discover -s tests` **1261 项 OK（710.278s）**。
 - 前端检查（2026-12-26）：`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1661 项 Vitest**、lint 0 error / 0 warning、format:check、build、mock E2E + **20 套真实 bridge E2E**）；首轮失败定位 `text-transform: uppercase` 改动 innerText 大小写 → 移除 14 处后全绿；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
-- 三轮发布门禁（2026-12-26）：待回填。
-- 部署与真实入口走查（2026-12-26）：待回填。
-- 2.22.0 尚未完成：待回填。
+- 三轮发布门禁（2026-12-26）：`RELEASE GATE: PASS (2.22.0)` **3/3 轮**一次通过（约 49.9 分钟；S1 行数预算 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1261 项 OK 705.164s；S2 隔离 bridge 3/3 页面 2.5s；S5 安装副本 3/3 页面 2.1s；S6 三轮 1261 项 OK 711.571s / 695.261s / 682.440s + 45/45 浏览器自检页 59.6s / 57.9s / 60.7s；S8 health version=2.22.0 bootId=b16ee4f0；S9 通过）。
+- 部署与真实入口走查（2026-12-26）：同步安装副本（Synced 2.22.0，`7908fe3` 合入 `dev`），重启 bridge（pid 93373）/ serve（pid 93376）；`/health` `ok=true version=2.22.0 bootId=3a01394f4e2a77b1`，根页面 200；部署版 5173 截图（浅/深/390px × 主会话/工作树/命令面板/AI 同事/Needs You/时间线/新建运行）控制台错误 0、无横向溢出；`verify_2200.cjs` 与 `verify_2140…2190` 符合；`final_sweep.sh` 全绿（full_walk 17/17、ux_audit 13 界面 unnamed=0/overflow=0、perf tNav=138ms、重连后 bootId=c2f09e5da5794125）。
+- 2.22.0 尚未完成：仅视觉与信息层级；玻璃只用于功能层/浮层；未引入 SVG 折射重型 Liquid Glass；暗色星点/极光为纯 CSS 静态背景；未引入自定义字体；旧 `dev-*.html` 与兼容页未改；其它同 v2.21.1。

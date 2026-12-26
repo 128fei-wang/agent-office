@@ -1,0 +1,21 @@
+# v2.22.0 工作台作业证据（2026-12-26）
+
+- 工作台：本机 Agent Office 2.21.1 基线 → **Observatory UI 重构**（苹果风格 · 星穹观测台：两层材质 / 星象语法 / 北极星品牌标 / 全表面重设计）→ 同步部署 2.22.0；开发主会话 `ags-6aca9e97759b`（分支 `feature/v2.22.0-observatory-ui`，基线 `dev` `ae7e281`）。
+- GitHub 功课与设计计划：`docs/workbench/UI_REDESIGN_OBSERVATORY.md`（Apple Design Skill ★9.7k 八原则 + Liquid Glass 两层规则、liquid-glass-react ★7k / bilalgursen ★8.1k / glisse ★2.6k、claudecodeui ★15.1k、cmdk ★13.5k、shadcn ★131.6k / HeroUI ★31.5k / sonner ★13.8k、open-webui ★162k / OpenHands ★96k / opencode ★236k / cline ★72k / goose ★58k）；改版前截图 `before-*.png`，部署后截图 `after-*.png`。
+- 任务（T1 主线程 + 5 个 Claude Code Worker 并行，白名单互不重叠）：
+  - T1 设计基础（`d452e3b`）：`tokens.css` 全套新 token（保留全部旧名 + glass/star/motion/display/on-accent）；`global.css` 画布/极光/星点/选区/滚动条/`.ao-glass/.ao-display/.ao-kbd`/sheet 与星体动画；`theme.ts` 深色 theme-color `#07080c`。
+  - T2220-1 Shell（`disp-ea492668918f` → `90f366c`，7 文件 +1382 -4）：`BrandMark.tsx` 四芒北极星徽标；56px 单行玻璃顶栏（工具图标钮 sr-only 标签保留可访问名、⌘K 搜索胶囊、墨黑主 CTA）；分段玻璃导航；玻璃侧栏两行星体列表；半透明状态栏。
+  - T2220-2 主会话 + Composer（`disp-bcae0798cc5f` → `c331acd`，7 文件 +2541 -2）：编辑式头部、quiet 工具栏、星体审批决策卡（琥珀星线/风险胶囊/代码块/强调允许/文字拒绝）、空气感对话与工具卡、浮层玻璃 Composer、空态品牌诗「星辰记录过去，而我推倒重演。」。
+  - T2220-3 工作树/命令面板/Modal/新建运行/交付卡（`disp-eb9dc5b38a4c` → `a4b476d`，7 文件 +573 -261）：玻璃工作树 sheet + 画廊卡片（状态星线、hover 上浮、分段筛选）；Spotlight 玻璃命令面板（⌘K keycap、分组、品牌页脚）；共享 Modal（模糊遮罩/28px 圆角/浮影/sheet 入场）；新建运行步骤卡与渐变星标；交付卡。
+  - T2220-4 浮层皮肤 A（`disp-bda158683cef` → `0fbcaf2`，24 文件 +4394 -20）：AI 同事、Needs You、邮箱、外部 Agent、主机、多仓、Issues、健康、Inspector。
+  - T2220-5 浮层皮肤 B（`disp-767b6469c9f8` → `753ab99`，19 文件 +4075 -1）：时间线、工作流、生态中心、历史、Live、归档、审阅、Stream、Gates、Threads、Queue、Retry、Goals、Checkpoints。
+  - 主线程 QA 修复：`2cc03e7` 审批卡在滚动 flex 列中被压缩（`.ao-main-session-thread > * { flex-shrink: 0 }`，高度 38px → 338px）；`aedb681` 移除皮肤段 14 处 `text-transform: uppercase`（首轮 check-web 抓到 `innerText` 大小写变化导致 external-agent E2E 失败；修复后全绿）。
+- 独立复验（提交 `aedb681` 的干净 worktree）：`python3 -m unittest discover -s tests` 1261 项 OK（710.278s）；`bash scripts/check-web.sh` 全绿（typecheck、131 测试文件 / 1661 项 Vitest、lint 0 error / 0 warning、format:check、build、mock E2E + 20 套真实 bridge E2E）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009）。
+- 发布门禁（提交 `0073a98`）：`ROUNDS=3 ... bash scripts/release-gate.sh` → `RELEASE GATE: PASS (2.22.0)` **3/3 轮**一次通过（14:23–15:13 约 49.9 分钟；S1 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1261 项 OK 705.164s；S2 隔离 bridge 3/3 页面 2.5s；S5 安装副本 3/3 页面 2.1s；S6 三轮 1261 项 OK 711.571s / 695.261s / 682.440s + 45/45 浏览器自检页 59.6s / 57.9s / 60.7s；S8 health version=2.22.0 bootId=b16ee4f0；S9 通过）。
+- 部署（2026-12-26）：`--no-ff` 合入 `dev`（`7908fe3`）；`scripts/sync-local.sh` 同步 2.22.0 到安装副本；重启 bridge（pid 93373）/ serve（pid 93376）；`/health` `version=2.22.0 bootId=3a01394f4e2a77b1`，根页面 200。
+- 真实入口走查（部署 5173 后）：
+  - 最终截图 `after-*.png`（1440×900 浅/深 + 390×844 移动端）：主会话（含审批卡）、工作树看板、命令面板、AI 同事、Needs You、时间线、新建运行、移动端；截图过程 `console errors=0`、移动端 `scrollWidth=390=clientWidth`（无横向溢出）。
+  - `wt/func/verify_2200.cjs`：面板排序正常（`T` 前 4 为命令、`新建` 首项「新建运行」、`清除最近使用` 首项命令、`T200-5` 单条运行）；清理预览「另有 14 个会自动保留：含未合入提交 14」；控制台错误 0。
+  - `verify_2140…2190`：全部符合（diff 行号单行、失败卡片友好提示、派发占位符、工作区筛选重置、`all_has_breakdown=true`、`scoped_prefix_dot=true`；`verify_2170` 1 条 409 为探针故意触发）。
+  - 最终全量回归 `final_sweep.sh`（`final-sweep-2220.log`）：`full_walk` 17/17、deep_probe 1/2、verify_240…2120、explore_flows、dark_walk、perf_measure（tNav=138ms / tHeader=154ms / runs=156ms）、ux_audit（13 界面全部 `unnamed=0 overflow=0 bad=[]`）、verify_220、verify_230_reconnect（离线提示「离线 · 正在重连…」→ 重启自动恢复，无英文错误）全绿；重连测试后 bridge 自动重启（`version=2.22.0 bootId=c2f09e5da5794125`，根页面 200）。
+- 发布证据：`docs/ACCEPTANCE.md` §2.22.0、`docs/GLOBAL_CHECK.md` §2.22.0、`docs/workbench/UI_REDESIGN_OBSERVATORY.md`；机器可读摘要 `workers.json`（脱敏）。
