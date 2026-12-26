@@ -682,8 +682,14 @@ export function MainSessionList({
             ) : null}
           </span>
           <span className="ao-session-list-item__meta">
-            <span title={workspaceName}>{workspaceName}</span>
-            {timeLabel ? <span title={session.updatedAt}>{timeLabel}</span> : null}
+            <span className="ao-session-list-item__meta-text" title={workspaceName}>
+              {workspaceName}
+            </span>
+            {timeLabel ? (
+              <span className="ao-session-list-item__time" title={session.updatedAt}>
+                {timeLabel}
+              </span>
+            ) : null}
           </span>
           <span className="ao-session-list-item__agent-row">
             <span className="ao-session-list-item__agent" title={formatSessionAgentMeta(session)}>

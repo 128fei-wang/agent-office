@@ -515,6 +515,9 @@ export function SessionThread({
         <div className="ao-main-session-thread-empty">
           <strong>{starting ? '正在启动 Agent 会话…' : '开始主会话'}</strong>
           <p>向主 Agent 描述你的目标，它会直接修改代码、运行测试，也可以帮你派 Worker。</p>
+          <p className="ao-main-session-tagline" aria-hidden="true">
+            星辰记录过去，而我推倒重演。
+          </p>
         </div>
       ) : null}
 
