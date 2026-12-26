@@ -245,12 +245,18 @@ export function Inspector({ transcript, onOpenWorkbench, focusRequest }: Inspect
           </div>
         ) : (
           <div className="ao-inspector__empty" role="status" data-testid="inspector-empty">
+            <span className="ao-empty-star" aria-hidden="true">
+              ✦
+            </span>
             <strong>选择运行后查看{activeTab === 'goal' ? '目标' : '检查点'}</strong>
             <p>选中一个运行后，可在这里管理完成标准与工作树快照。</p>
           </div>
         )
       ) : !selectedWorker || !selectedWorker.codeRunId ? (
         <div className="ao-inspector__empty" role="status" data-testid="inspector-empty">
+          <span className="ao-empty-star" aria-hidden="true">
+            ✦
+          </span>
           <strong>Worker 启动后显示 worktree 文件</strong>
           <p>选择运行并等待 Worker 分配 codeRunId 后，可在这里查看文件、差异和审阅评论。</p>
         </div>

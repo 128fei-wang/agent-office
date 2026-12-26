@@ -228,11 +228,21 @@ export function ProjectSetupsPanel({
       ) : null}
 
       {!loading && !error && !projectId.trim() ? (
-        <div className="ao-remote-state">先选择项目或输入项目 ID 后读取 Setup。</div>
+        <div className="ao-remote-state">
+          <span className="ao-empty-star" aria-hidden="true">
+            ✦
+          </span>
+          <span>先选择项目或输入项目 ID 后读取 Setup。</span>
+        </div>
       ) : null}
 
       {!loading && loaded && !error && setups.length === 0 ? (
-        <div className="ao-remote-state">这个项目还没有配置 Setup。</div>
+        <div className="ao-remote-state">
+          <span className="ao-empty-star" aria-hidden="true">
+            ✦
+          </span>
+          <span>这个项目还没有配置 Setup。</span>
+        </div>
       ) : null}
 
       {setups.length > 0 ? (

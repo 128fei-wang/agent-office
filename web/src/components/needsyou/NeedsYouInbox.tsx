@@ -862,10 +862,19 @@ export function NeedsYouInbox({
                   ) : null}
                   {unifiedItems.length === 0 ? (
                     <div className="ao-needsyou-empty" data-testid="needs-you-empty">
+                      <span className="ao-empty-star" aria-hidden="true">
+                        ✦
+                      </span>
                       <strong>现在没有需要你处理的事项</strong>
+                      <p className="ao-empty-poem" aria-hidden="true">
+                        星辰记录过去，而我推倒重演。
+                      </p>
                     </div>
                   ) : visibleItems.length === 0 ? (
                     <div className="ao-needsyou-empty" data-testid="needs-you-filter-empty">
+                      <span className="ao-empty-star" aria-hidden="true">
+                        ✦
+                      </span>
                       <strong>没有该类型的待处理项</strong>
                       <button
                         type="button"
@@ -1015,8 +1024,14 @@ export function NeedsYouInbox({
             <div className="ao-needsyou-body">
               {isEmpty ? (
                 <div className="ao-needsyou-empty" data-testid="needsyou-empty">
+                  <span className="ao-empty-star" aria-hidden="true">
+                    ✦
+                  </span>
                   <strong>目前没有需要你处理的事项</strong>
                   <p>新的 Gate、人工等待或失败记录会出现在这里。</p>
+                  <p className="ao-empty-poem" aria-hidden="true">
+                    星辰记录过去，而我推倒重演。
+                  </p>
                 </div>
               ) : (
                 <>

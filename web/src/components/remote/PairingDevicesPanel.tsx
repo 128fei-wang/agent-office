@@ -463,7 +463,12 @@ export function PairingDevicesPanel({ active, panelId, tabId }: PairingDevicesPa
               </div>
             </div>
           ) : (
-            <div className="ao-remote-state">尚未生成配对码。</div>
+            <div className="ao-remote-state">
+              <span className="ao-empty-star" aria-hidden="true">
+                ✦
+              </span>
+              <span>尚未生成配对码。</span>
+            </div>
           )}
 
           <div className="ao-remote-actions">
@@ -532,7 +537,12 @@ export function PairingDevicesPanel({ active, panelId, tabId }: PairingDevicesPa
           ) : null}
 
           {devicesLoaded && !devicesLoading && !devicesError && devices.length === 0 ? (
-            <div className="ao-remote-state">还没有设备配对记录。</div>
+            <div className="ao-remote-state">
+              <span className="ao-empty-star" aria-hidden="true">
+                ✦
+              </span>
+              <span>还没有设备配对记录。</span>
+            </div>
           ) : null}
 
           {devices.length > 0 ? (

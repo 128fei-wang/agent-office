@@ -544,6 +544,9 @@ export function ChangesPane({ codeRunId, orchestrationRunId, worker }: ChangesPa
 
           {!commitsLoading && !commitsError && commits.length === 0 ? (
             <div className="ao-empty" data-testid="commits-empty">
+              <span className="ao-empty-star" aria-hidden="true">
+                ✦
+              </span>
               <strong>该分支暂无 commits</strong>
               <span>提交后会在这里按时间列出。</span>
             </div>

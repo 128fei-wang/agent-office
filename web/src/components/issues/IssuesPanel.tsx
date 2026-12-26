@@ -528,12 +528,18 @@ export function IssuesPanel({ open, workspaces, onClose, onCreated }: IssuesPane
               ) : null}
               {!listLoading && !listError && !hasLoaded ? (
                 <p className="ao-issues-state" data-testid="issues-initial">
-                  输入 owner/repo 后搜索 Issue
+                  <span className="ao-empty-star" aria-hidden="true">
+                    ✦
+                  </span>
+                  <span>输入 owner/repo 后搜索 Issue</span>
                 </p>
               ) : null}
               {!listLoading && !listError && hasLoaded && issues.length === 0 ? (
                 <p className="ao-issues-state" data-testid="issues-empty">
-                  没有符合条件的 Issue
+                  <span className="ao-empty-star" aria-hidden="true">
+                    ✦
+                  </span>
+                  <span>没有符合条件的 Issue</span>
                 </p>
               ) : null}
               {!listError && pageInfo.hasMore ? (
@@ -598,7 +604,10 @@ export function IssuesPanel({ open, workspaces, onClose, onCreated }: IssuesPane
               </h3>
               {!selectedIssue ? (
                 <p className="ao-issues-state" data-testid="issue-detail-empty">
-                  选择一个 Issue 查看详情并创建 Run
+                  <span className="ao-empty-star" aria-hidden="true">
+                    ✦
+                  </span>
+                  <span>选择一个 Issue 查看详情并创建 Run</span>
                 </p>
               ) : null}
               {selectedIssue ? (

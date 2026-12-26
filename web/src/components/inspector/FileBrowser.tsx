@@ -370,7 +370,12 @@ export function FileBrowser({ codeRunId }: FileBrowserProps) {
                     <code>{preview.file.content}</code>
                   </pre>
                 ) : (
-                  <div className="ao-empty">文件为空。</div>
+                  <div className="ao-empty">
+                    <span className="ao-empty-star" aria-hidden="true">
+                      ✦
+                    </span>
+                    文件为空。
+                  </div>
                 )
               ) : null}
             </div>
@@ -413,6 +418,9 @@ export function FileBrowser({ codeRunId }: FileBrowserProps) {
 
         {rootState?.loaded && !rootState.error && rootEntries.length === 0 ? (
           <div className="ao-empty" data-testid="file-tree-empty">
+            <span className="ao-empty-star" aria-hidden="true">
+              ✦
+            </span>
             <strong>当前 worktree 为空</strong>
             <span>Worker 创建文件后会显示在这里。</span>
           </div>
