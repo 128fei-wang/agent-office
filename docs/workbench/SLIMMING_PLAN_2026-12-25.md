@@ -71,3 +71,30 @@
   - `code/logs` 63.2 MB + `archive/logs-*.tar.gz` 80.1 MB（原 507.3 MB）
   - `backups` 43.6 MB、`clawchat-migration` 3.3 MB
   - `agent-office.db` 62.9 MB、`bin/cloudflared` 38.1 MB（功能依赖保留）、`orchestration.json` 14.7 MB、`archive/` orchestration 快照 6.6 MB、`code-workspaces.json` 2.7 MB、`code/worktrees` 0。
+
+### 追加清理（2026-12-26，用户授权「在不影响使用现在的功能情况下都可以删除」）
+
+逐项核对引用关系后执行（每项先确认无当前功能读取）：
+1. **agent-office.db**：备份到 `backups/agent-office.db.before-git-events-prune-20261226.gz`（11.8 MB，sqlite backup + gzip）→ 删除 `events` 中 `type='git'` 的 82,094 行（当前代码无读取方；仅 `type='run'` 的 536 行被 `code_workspace.agent_spawn_event` 读取）→ `VACUUM`（`PRAGMA integrity_check=ok`）：**63.3 MB → 35.2 MB**。保留 `run_evidence` 全部 596 行（run 详情 diff / agentOutput / claim 与 handoff 读取）及其余 697 行事件。
+2. **backups**：把 `20261214-020416-bde5` 恢复为目录（它是 `updater.py` 管理的 rollback 备份，`meta.json version 1.59.3`，`updater.list_backups()` 只识别目录）→ 删除 9 个非 updater 旧快照（`bridge-state/missions.json.before-clawchat*`、`orchestration-before-prune*`、`orchestration-pre-1.70*`、`pre-mainline-cleanup*`、`pre-reset*`，约 23 MB）。
+3. **code/logs**：`retention.archive_old_logs(keep_files=30, archive_days=0)` → 归档 90 个文件（37.8 MB）为 `archive/logs-20261226T045749Z.tar.gz`（5.6 MB）→ **63.2 MB / 120 文件 → 27.2 MB / 30 文件**（最新 ~10 个 run 日志保留，旧日志可从归档恢复）。
+4. **clawchat-migration**：删除 `transcripts.tar.gz`（3.2 MB；保留 manifest / report 36 KB）。
+5. **web/dist**：删除 29 个 `*.map`（4.4 MB，`pnpm build` 会重建）；dist 6.4 → 1.9 MB。
+6. **wt**：删除 `wt/func/out` 中 118 个未被文档引用的探针 PNG（25.8 MB）+ `shots_2141`（2.9 MB），保留文档引用的 3 张图与日志/JSON、探针脚本、gate 日志、`ao-look-*`（文档引用）；wt 41 → 11.8 MB。
+7. **docs**：`git rm` 19 张未被 README/文档引用的截图（3.37 MB；commit `68c065e` 已推送 dev）；docs/screenshots 12 → 9 MB。
+8. **本地分支**：删除 172 个已合入 `dev` 的本地分支（保留 dev、4 个其他 worktree 占用分支与 11 个未合入 `ao/cr-*`）；本地分支 190 → 18。
+9. **验证**：重启部署版（bridge pid 22693 / serve 22696，v2.21.1，`/health` ok `3dc8ae92f208337c`，根页面 200）；worktree board API 199 项；`/code/runs/cr-50813b482f` 返回 diff 8429 字符、agentOutput 160000 字符（证据功能正常）；`/data/retention` `threadAlive=true`；`wt/func/verify_2200.cjs` 通过（控制台错误 0）；`bash scripts/check.sh` 通过。
+
+**未删除（删除会影响当前功能/测试或为 live 数据）**：
+- 仓库根 42 个 `dev-*.html` + `starring.html`：`scripts/browser_suite.py` / `deep-check` / `release-gate` 的 45/45 自检页依赖；`index.html` / `work.html` / `workbench.html` / `session.html` / `board.html` / `team.html`：兼容入口保留（CLAUDE.md）。
+- `agent-office.db` 的 `run_evidence`（33.7 MB）与 `type='run'` 等事件 697 行：run 详情/证据/handoff 读取。
+- `archive/orchestration-*.json`（6.6 MB）：retention 自动归档快照（恢复用）。
+- `backups/20261214-020416-bde5/`（24.8 MB）：updater 回滚备份（`updater.list_backups()` 读取）。
+- `bin/cloudflared`（38.1 MB，公网隧道依赖）、`orchestration.json`（14.7 MB live 状态）、`code-workspaces.json`、`agent-sessions`、`orchestration-coordinator`、`uploads`、`deliveries`、`people.db` 等 live 数据、`web/node_modules`（131 MB，构建/测试依赖）、docs 被 README 引用的 14 个媒体文件（12.6 MB）、wt 探针脚本/证据日志/文档引用图片。
+
+### 最终体积（2026-12-26 约 13:00）
+
+- `~/.agent-office` **253.9 MB**（2026-12-25 16:30 为 322.5 MB；上午空闲基线 ~677 MB → 253.9 MB，累计 **-423 MB**）：
+  - `archive` 92.0 MB（日志归档 `logs-*.tar.gz` 85.7 MB + orchestration 快照 6.6 MB）
+  - `bin/cloudflared` 38.1 MB、`backups` 36.6 MB（updater 回滚备份 24.8 + DB 备份 11.8）、`agent-office.db` 35.2 MB、`code/logs` 27.2 MB、`orchestration.json` 14.7 MB、其余 live 数据 ~10 MB。
+- `wt` 41 → **11.8 MB**；`docs/screenshots` 12 → 9.0 MB；`web/dist` 6.4 → 1.9 MB；本地分支 190 → 18；`code/worktrees` 0。
