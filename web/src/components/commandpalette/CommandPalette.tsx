@@ -351,6 +351,12 @@ export function CommandPalette({
             没有匹配的运行或命令
           </div>
         ) : null}
+
+        <div className="ao-command-palette-footer" aria-hidden="true">
+          <span className="ao-command-palette-star">✦</span> 星辰记录过去，而我推倒重演。
+          <span className="ao-kbd">⌘K</span>
+          <span className="ao-kbd">Esc</span>
+        </div>
       </div>
     </Modal>
   );
