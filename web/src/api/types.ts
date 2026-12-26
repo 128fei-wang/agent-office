@@ -2295,6 +2295,16 @@ export interface PermissionRuleResponse {
   rule?: PermissionRule;
 }
 
+export interface AgentPermissionSettings {
+  autoAllowAll: boolean;
+}
+
+export interface AgentPermissionSettingsResponse {
+  ok: boolean;
+  settings: AgentPermissionSettings;
+  resolvedPending?: number;
+}
+
 export interface PermissionAuditEntry {
   seq: number;
   ts: string;

@@ -3576,3 +3576,96 @@
 .ao-main-session-thread > * {
   flex-shrink: 0;
 }
+
+/* ---- Auto-allow switch (v2.23.0) ---- */
+.ao-switch {
+  position: relative;
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  width: 42px;
+  height: 25px;
+  padding: 0;
+  border: 1px solid var(--ao-border-soft);
+  border-radius: var(--ao-radius-pill);
+  background: var(--ao-surface-muted);
+  cursor: pointer;
+  transition:
+    background var(--ao-dur-fast) var(--ao-ease-spring),
+    border-color var(--ao-dur-fast) var(--ao-ease-spring);
+}
+
+.ao-switch__knob {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--ao-radius-pill);
+  background: var(--ao-surface-raised);
+  box-shadow: var(--ao-shadow-sm);
+  transform: translate(2px, -50%);
+  transition: transform var(--ao-dur-fast) var(--ao-ease-spring);
+}
+
+.ao-switch.is-on {
+  border-color: transparent;
+  background: var(--ao-warning);
+}
+
+.ao-switch.is-on .ao-switch__knob {
+  transform: translate(17px, -50%);
+}
+
+.ao-switch:focus-visible {
+  outline: none;
+  box-shadow: var(--ao-focus-ring);
+}
+
+.ao-switch:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.ao-switch--compact {
+  width: 38px;
+  height: 22px;
+}
+
+.ao-switch--compact .ao-switch__knob {
+  width: 18px;
+  height: 18px;
+}
+
+.ao-switch--compact.is-on .ao-switch__knob {
+  transform: translate(16px, -50%);
+}
+
+.ao-main-session-auto-allow {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--ao-muted);
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.ao-main-session-auto-allow.is-on {
+  color: var(--ao-warning);
+  font-weight: 600;
+}
+
+.ao-main-session-auto-allow.is-on .ao-switch {
+  border-color: transparent;
+  background: var(--ao-warning);
+}
+
+.ao-main-session-auto-allow__error {
+  min-width: 0;
+  color: var(--ao-danger);
+  font-size: 11px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}

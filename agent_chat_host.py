@@ -584,6 +584,51 @@ class SessionOwner:
             except Exception:
                 return False
 
+    def _auto_allow_all_enabled(self) -> bool:
+        """Read the global auto-allow switch fresh on every request."""
+        store = self.permission_store
+        if store is None:
+            return False
+        try:
+            return bool(store.auto_allow_all())
+        except Exception:
+            return False
+
+    def _resolve_auto_allow_all_locked(
+            self, request_id: str, tool_input: Dict[str, Any], tool_key: str,
+            classification: Dict[str, Any]) -> bool:
+        """Allow one request via the global switch; False if the write fails."""
+        ok = self._write_claude_line({
+            "type": "control_response",
+            "response": {
+                "subtype": "success",
+                "request_id": request_id,
+                "response": {"behavior": "allow", "updatedInput": tool_input},
+            },
+        })
+        if not ok:
+            return False
+        self._append_event_locked("permission_resolved", {
+            "requestId": request_id,
+            "decision": "allow", "auto": True, "autoAllowAll": True,
+            "toolKey": tool_key,
+            "risk": classification["risk"],
+            "resourceLabel": classification["resourceLabel"],
+        })
+        if self.permission_store is not None and agent_permissions is not None:
+            try:
+                self.permission_store.append_audit(
+                    self.session_id, "resolved", self.workspace_id,
+                    requestId=request_id, toolKey=tool_key,
+                    risk=classification["risk"],
+                    decision="auto_allow", scope="auto_allow_all",
+                    resourceHash=agent_permissions._hash_text(
+                        classification["resourceKey"])[:24],
+                    resourcePreview=classification["resourceLabel"])
+            except Exception:
+                pass
+        return True
+
     def _send_claude_text_locked(self, text: str) -> bool:
         ok = self._write_claude_line({
             "type": "user",
@@ -706,6 +751,10 @@ class SessionOwner:
                         resourcePreview=classification["resourceLabel"])
                 except Exception:
                     pass
+            if (self._auto_allow_all_enabled() and
+                    self._resolve_auto_allow_all_locked(
+                        request_id, tool_input, tool_key, classification)):
+                return
             matched_rule = None
             if self.permission_store is not None and agent_permissions is not None:
                 try:

@@ -8,7 +8,9 @@ import { PermissionPolicyModal } from './PermissionPolicyModal';
 
 const apiMocks = vi.hoisted(() => ({
   listPermissionRules: vi.fn(),
-  revokePermissionRule: vi.fn()
+  revokePermissionRule: vi.fn(),
+  getPermissionSettings: vi.fn(),
+  setPermissionSettings: vi.fn()
 }));
 
 vi.mock('../../api/client', () => ({
@@ -58,6 +60,14 @@ beforeEach(() => {
   vi.resetAllMocks();
   apiMocks.listPermissionRules.mockResolvedValue({ ok: true, rules: [] });
   apiMocks.revokePermissionRule.mockResolvedValue({ ok: true });
+  apiMocks.getPermissionSettings.mockResolvedValue({
+    ok: true,
+    settings: { autoAllowAll: false }
+  });
+  apiMocks.setPermissionSettings.mockResolvedValue({
+    ok: true,
+    settings: { autoAllowAll: true }
+  });
 });
 
 afterEach(() => {
@@ -256,6 +266,110 @@ describe('PermissionPolicyModal', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(onClose).toHaveBeenCalledTimes(2);
+  });
+
+  it('总开关默认关闭：显示开关卡片且无警示文案', async () => {
+    renderModal();
+
+    const card = await screen.findByTestId('permission-auto-allow');
+    expect(card).toHaveAttribute('aria-label', '自动允许总开关');
+    expect(card).toHaveTextContent('自动允许所有权限请求');
+    const toggle = screen.getByTestId('permission-auto-allow-switch');
+    expect(toggle).toHaveAttribute('role', 'switch');
+    expect(toggle).toHaveAttribute('aria-checked', 'false');
+    expect(toggle).toHaveAttribute('aria-label', '自动允许所有权限请求');
+    expect(screen.getByTestId('permission-auto-allow-state')).toHaveTextContent('已关闭');
+    await waitFor(() => expect(toggle).toBeEnabled());
+    expect(apiMocks.getPermissionSettings).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(/已开启：所有工具请求/)).not.toBeInTheDocument();
+    expect(screen.queryByTestId('permission-auto-allow-error')).not.toBeInTheDocument();
+  });
+
+  it('点击总开关开启/关闭并调用设置接口，开启时显示琥珀警示', async () => {
+    const saving = deferred<unknown>();
+    apiMocks.setPermissionSettings
+      .mockReturnValueOnce(saving.promise)
+      .mockImplementationOnce((body: { autoAllowAll: boolean }) =>
+        Promise.resolve({ ok: true, settings: { autoAllowAll: body.autoAllowAll } })
+      );
+    const onAutoAllowAllChange = vi.fn();
+    renderModal({ onAutoAllowAllChange });
+
+    const toggle = await screen.findByTestId('permission-auto-allow-switch');
+    await waitFor(() => expect(toggle).toBeEnabled());
+
+    fireEvent.click(toggle);
+    expect(apiMocks.setPermissionSettings).toHaveBeenCalledWith({ autoAllowAll: true });
+    expect(toggle).toBeDisabled();
+
+    await act(async () => {
+      saving.resolve({ ok: true, settings: { autoAllowAll: true } });
+      await Promise.resolve();
+    });
+
+    await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'true'));
+    expect(toggle).toHaveClass('is-on');
+    expect(toggle).toBeEnabled();
+    expect(screen.getByTestId('permission-auto-allow-state')).toHaveTextContent('已开启');
+    expect(screen.getByText(/已开启：所有工具请求/)).toBeInTheDocument();
+    expect(onAutoAllowAllChange).toHaveBeenCalledWith(true);
+
+    fireEvent.click(toggle);
+    expect(apiMocks.setPermissionSettings).toHaveBeenLastCalledWith({ autoAllowAll: false });
+    await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'false'));
+    expect(screen.getByTestId('permission-auto-allow-state')).toHaveTextContent('已关闭');
+    expect(screen.queryByText(/已开启：所有工具请求/)).not.toBeInTheDocument();
+    expect(onAutoAllowAllChange).toHaveBeenLastCalledWith(false);
+  });
+
+  it('保存总开关失败时保持原状态并显示错误', async () => {
+    apiMocks.setPermissionSettings.mockRejectedValueOnce(new Error('network unavailable'));
+    renderModal();
+
+    const toggle = await screen.findByTestId('permission-auto-allow-switch');
+    await waitFor(() => expect(toggle).toBeEnabled());
+    fireEvent.click(toggle);
+
+    const error = await screen.findByTestId('permission-auto-allow-error');
+    expect(error).toHaveAttribute('role', 'alert');
+    expect(error).toHaveTextContent('切换失败，请重试');
+    expect(toggle).toHaveAttribute('aria-checked', 'false');
+    expect(toggle).toBeEnabled();
+    expect(screen.queryByText(/已开启：所有工具请求/)).not.toBeInTheDocument();
+  });
+
+  it('加载总开关设置失败不阻塞规则列表，开关默认关闭', async () => {
+    apiMocks.getPermissionSettings.mockRejectedValueOnce(new Error('settings unavailable'));
+    apiMocks.listPermissionRules.mockResolvedValueOnce({ ok: true, rules: [makeRule()] });
+    renderModal();
+
+    expect(await screen.findByTestId('permission-rule-rule-1')).toBeInTheDocument();
+    const toggle = screen.getByTestId('permission-auto-allow-switch');
+    expect(toggle).toHaveAttribute('aria-checked', 'false');
+    await waitFor(() => expect(toggle).toBeEnabled());
+    expect(screen.queryByTestId('permission-policy-error')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('permission-auto-allow-error')).not.toBeInTheDocument();
+    expect(screen.getByTestId('permission-auto-allow-state')).toHaveTextContent('已关闭');
+  });
+
+  it('传入 autoAllowAll 作为受控值来源并随 prop 同步', async () => {
+    const view = renderModal({ autoAllowAll: true });
+    const toggle = await screen.findByTestId('permission-auto-allow-switch');
+    expect(toggle).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByText(/已开启：所有工具请求/)).toBeInTheDocument();
+    expect(apiMocks.getPermissionSettings).not.toHaveBeenCalled();
+
+    view.rerender(
+      <PermissionPolicyModal
+        open
+        onClose={view.props.onClose}
+        sessionId="sess-1"
+        workspaceId="ws-1"
+        autoAllowAll={false}
+      />
+    );
+    await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'false'));
+    expect(screen.queryByText(/已开启：所有工具请求/)).not.toBeInTheDocument();
   });
 
   it('390px 响应式与颜色约束仅由共享 token 样式完成', () => {

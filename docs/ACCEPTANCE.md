@@ -60,6 +60,16 @@
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
 
+## 2.23.0 验收证据（2026-12-26）
+
+- **总开关存储**：`agent-permissions.json` `settings.autoAllowAll`（默认 `false`）；`PermissionStore.get_settings/auto_allow_all/set_auto_allow_all` + 审计 `auto_allow_all`（仅变更时）；旧 `rules/audit` 结构兼容。
+- **Host 自动放行**：`agent_chat_host.py` `can_use_tool` 先 `permission_request` + `requested` 审计，再判总开关 → `control_response allow` + `permission_resolved(decision: allow, auto: true, autoAllowAll: true)` + 审计 `resolved(auto_allow, auto_allow_all)`；不进入 `waiting_permission`、不建持久规则；写失败回退 pending；关闭恢复原流程。
+- **API / 前端**：`GET/POST /agent-sessions/permissions/settings`（非布尔 400 `invalid_settings`；开启时清理等待中请求并返回 `resolvedPending`）；`PermissionPolicyModal` 总开关卡片（默认关闭、开启琥珀警示）+ `MainSessionView` Composer 快捷开关（同步、失败提示）+ 开启时前端自动 `allow` 兜底（去重）；CSS 仅用 `var(--ao-*)`。
+- **工作台作业**：T2230-1（`disp-208e498ca9c6` → `2bc6fc7`，5 文件 +342 -0）、T2230-2（`disp-622c8a405ae8` → `d996629`，8 文件 +777 -27）由 Claude Code Worker 并行完成并经主线程复测 accept。
+- **独立复验（2026-12-26，干净 worktree，提交 `259f81f`）**：`python3 -m unittest discover -s tests` **1268 项 OK（714.164s）**；`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1671 项 Vitest**、lint OK、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564，work.html 14009 ≤ 14009）。
+- **发布门禁与部署**：待回填。
+- **尚未完成（如实列出）**：待回填。
+
 ## 2.22.0 验收证据（2026-12-26）
 
 - **设计基础**：`tokens.css` 新 token（保留旧名）；`global.css` 画布/极光/星点/glass/kbd/motion；`theme.ts` 深色 `#07080c`；组件 CSS 零新增硬编码颜色（`var(--ao-*)` 全量）。

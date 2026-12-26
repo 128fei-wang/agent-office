@@ -15,6 +15,8 @@ import './permissionPanels.css';
 interface PermissionPolicyApi {
   listPermissionRules(params: { sessionId?: string; workspaceId?: string }): Promise<unknown>;
   revokePermissionRule(ruleId: string): Promise<unknown>;
+  getPermissionSettings?(): Promise<unknown>;
+  setPermissionSettings?(body: { autoAllowAll: boolean }): Promise<unknown>;
 }
 
 const permissionPolicyApi = api as unknown as PermissionPolicyApi;
@@ -24,17 +26,29 @@ export interface PermissionPolicyModalProps {
   onClose: () => void;
   sessionId?: string;
   workspaceId?: string;
+  autoAllowAll?: boolean;
+  onAutoAllowAllChange?: (value: boolean) => void;
 }
 
 function isFailedResponse(value: unknown): boolean {
   return Boolean(value) && typeof value === 'object' && (value as { ok?: unknown }).ok === false;
 }
 
+function extractAutoAllowAll(value: unknown): boolean | null {
+  if (!value || typeof value !== 'object') return null;
+  const settings = (value as { settings?: unknown }).settings;
+  if (!settings || typeof settings !== 'object') return null;
+  const autoAllowAll = (settings as { autoAllowAll?: unknown }).autoAllowAll;
+  return typeof autoAllowAll === 'boolean' ? autoAllowAll : null;
+}
+
 export function PermissionPolicyModal({
   open,
   onClose,
   sessionId,
-  workspaceId
+  workspaceId,
+  autoAllowAll: autoAllowAllProp,
+  onAutoAllowAllChange
 }: PermissionPolicyModalProps): JSX.Element | null {
   const baseId = useId();
   const titleId = `${baseId}-title`;
@@ -47,6 +61,9 @@ export function PermissionPolicyModal({
   const workspaceIdRef = useRef(workspaceId);
   const loadSequenceRef = useRef(0);
   const scopeGenerationRef = useRef(0);
+  const settingsSequenceRef = useRef(0);
+  const autoToggleInFlightRef = useRef(false);
+  const autoAllowAllPropRef = useRef(autoAllowAllProp);
   const busyRuleIdsRef = useRef<Set<string>>(new Set<string>());
 
   const [rules, setRules] = useState<PermissionRule[]>([]);
@@ -55,10 +72,15 @@ export function PermissionPolicyModal({
   const [notice, setNotice] = useState('');
   const [revokingIds, setRevokingIds] = useState<Set<string>>(() => new Set<string>());
   const [revokeErrors, setRevokeErrors] = useState<Record<string, string>>({});
+  const [autoAllowAll, setAutoAllowAll] = useState(autoAllowAllProp === true);
+  const [autoLoading, setAutoLoading] = useState(false);
+  const [autoSaving, setAutoSaving] = useState(false);
+  const [autoError, setAutoError] = useState('');
 
   openRef.current = open;
   sessionIdRef.current = sessionId;
   workspaceIdRef.current = workspaceId;
+  autoAllowAllPropRef.current = autoAllowAllProp;
 
   const isLiveLoad = useCallback(
     (token: number, targetSessionId?: string, targetWorkspaceId?: string): boolean => {
@@ -111,6 +133,27 @@ export function PermissionPolicyModal({
     [isLiveLoad]
   );
 
+  const loadSettings = useCallback(async (): Promise<void> => {
+    if (typeof permissionPolicyApi.getPermissionSettings !== 'function') {
+      setAutoLoading(false);
+      return;
+    }
+    const token = ++settingsSequenceRef.current;
+    setAutoLoading(true);
+    try {
+      const response = await permissionPolicyApi.getPermissionSettings();
+      if (!mountedRef.current || token !== settingsSequenceRef.current) return;
+      if (isFailedResponse(response)) return;
+      const value = extractAutoAllowAll(response);
+      setAutoAllowAll(value === true);
+    } catch {
+      if (!mountedRef.current || token !== settingsSequenceRef.current) return;
+      setAutoAllowAll(false);
+    } finally {
+      if (mountedRef.current && token === settingsSequenceRef.current) setAutoLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     mountedRef.current = true;
     const busyRuleIds = busyRuleIdsRef.current;
@@ -118,9 +161,14 @@ export function PermissionPolicyModal({
       mountedRef.current = false;
       loadSequenceRef.current += 1;
       scopeGenerationRef.current += 1;
+      settingsSequenceRef.current += 1;
       busyRuleIds.clear();
     };
   }, []);
+
+  useEffect(() => {
+    if (autoAllowAllProp !== undefined) setAutoAllowAll(autoAllowAllProp);
+  }, [autoAllowAllProp]);
 
   useEffect(() => {
     if (!open) return;
@@ -128,29 +176,71 @@ export function PermissionPolicyModal({
     loadSequenceRef.current += 1;
     scopeGenerationRef.current += 1;
     busyRuleIdsRef.current.clear();
+    autoToggleInFlightRef.current = false;
     setRules([]);
     setLoading(true);
     setLoadError('');
     setNotice('');
     setRevokingIds(new Set<string>());
     setRevokeErrors({});
+    const controlledAutoAllow = autoAllowAllPropRef.current !== undefined;
+    setAutoAllowAll(autoAllowAllPropRef.current === true);
+    setAutoError('');
+    setAutoSaving(false);
+    setAutoLoading(!controlledAutoAllow);
+    if (!controlledAutoAllow) void loadSettings();
     void loadRules(sessionId, workspaceId);
 
     const busyRuleIds = busyRuleIdsRef.current;
     return () => {
       loadSequenceRef.current += 1;
       scopeGenerationRef.current += 1;
+      settingsSequenceRef.current += 1;
       busyRuleIds.clear();
     };
-  }, [loadRules, open, sessionId, workspaceId]);
+  }, [loadRules, loadSettings, open, sessionId, workspaceId]);
 
   const groups = useMemo(() => groupRulesByScope(rules), [rules]);
 
   function handleClose(): void {
     loadSequenceRef.current += 1;
     scopeGenerationRef.current += 1;
+    settingsSequenceRef.current += 1;
     busyRuleIdsRef.current.clear();
+    autoToggleInFlightRef.current = false;
     onClose();
+  }
+
+  async function toggleAutoAllow(): Promise<void> {
+    if (autoLoading || autoSaving || autoToggleInFlightRef.current) return;
+    if (typeof permissionPolicyApi.setPermissionSettings !== 'function') {
+      setAutoError('切换失败，请重试');
+      return;
+    }
+    const next = !autoAllowAll;
+    const token = scopeGenerationRef.current;
+    autoToggleInFlightRef.current = true;
+    setAutoSaving(true);
+    setAutoError('');
+
+    try {
+      const response = await permissionPolicyApi.setPermissionSettings({ autoAllowAll: next });
+      if (!mountedRef.current || token !== scopeGenerationRef.current) return;
+      if (isFailedResponse(response)) throw new Error('permission settings failed');
+      const value = extractAutoAllowAll(response);
+      const resolved = value === null ? next : value;
+      setAutoAllowAll(resolved);
+      setAutoError('');
+      onAutoAllowAllChange?.(resolved);
+    } catch {
+      if (!mountedRef.current || token !== scopeGenerationRef.current) return;
+      setAutoError('切换失败，请重试');
+    } finally {
+      autoToggleInFlightRef.current = false;
+      if (mountedRef.current && token === scopeGenerationRef.current) {
+        setAutoSaving(false);
+      }
+    }
   }
 
   async function handleRevoke(ruleId: string): Promise<void> {
@@ -251,6 +341,52 @@ export function PermissionPolicyModal({
               {notice}
             </div>
           ) : null}
+
+          <section
+            className="ao-permission-auto"
+            data-testid="permission-auto-allow"
+            aria-label="自动允许总开关"
+          >
+            <div className="ao-permission-auto__copy">
+              <span className="ao-permission-eyebrow">总开关</span>
+              <h3>自动允许所有权限请求</h3>
+              <p>
+                开启后，主会话与后台 Agent
+                的「需要你确认」会直接自动放行，不再弹出等待确认；关闭后恢复逐项确认。
+              </p>
+              {autoAllowAll ? (
+                <p className="ao-permission-auto__warn" role="status">
+                  已开启：所有工具请求（含高风险）都会自动放行，请仅在信任的本地任务期间使用。
+                </p>
+              ) : null}
+              {autoError ? (
+                <p
+                  className="ao-permission-auto__error"
+                  role="alert"
+                  data-testid="permission-auto-allow-error"
+                >
+                  {autoError}
+                </p>
+              ) : null}
+            </div>
+            <div className="ao-permission-auto__control">
+              <span className="ao-permission-auto__state" data-testid="permission-auto-allow-state">
+                {autoAllowAll ? '已开启' : '已关闭'}
+              </span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={autoAllowAll}
+                aria-label="自动允许所有权限请求"
+                className={`ao-switch${autoAllowAll ? ' is-on' : ''}`}
+                data-testid="permission-auto-allow-switch"
+                disabled={autoLoading || autoSaving}
+                onClick={() => void toggleAutoAllow()}
+              >
+                <span className="ao-switch__knob" aria-hidden="true" />
+              </button>
+            </div>
+          </section>
 
           {loading ? (
             <div

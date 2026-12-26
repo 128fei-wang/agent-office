@@ -100,6 +100,7 @@ import type {
   Workspace,
   AgentEvent,
   AgentPermissionResponseInput,
+  AgentPermissionSettingsResponse,
   AgentSessionAgentsResponse,
   AgentSessionDiffResponse,
   AgentSessionEventsResponse,
@@ -1158,6 +1159,14 @@ export const api = {
       `/agent-sessions/permissions/rules/${encodeURIComponent(ruleId)}/revoke`,
       { method: 'POST', body: {}, timeoutMs: 15000 }
     ),
+  getPermissionSettings: () =>
+    request<AgentPermissionSettingsResponse>('/agent-sessions/permissions/settings'),
+  setPermissionSettings: (body: { autoAllowAll: boolean }) =>
+    request<AgentPermissionSettingsResponse>('/agent-sessions/permissions/settings', {
+      method: 'POST',
+      body,
+      timeoutMs: 15000
+    }),
   getAgentSessionAudit: (id: string, params: { limit?: number; cursor?: string } = {}) => {
     const query = new URLSearchParams();
     query.set('limit', String(params.limit ?? 50));

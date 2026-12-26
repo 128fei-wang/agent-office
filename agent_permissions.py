@@ -282,10 +282,16 @@ class PermissionStore:
             data = {}
         rules = data.get("rules") if isinstance(data.get("rules"), list) else []
         audit = data.get("audit") if isinstance(data.get("audit"), list) else []
+        raw_settings = data.get("settings")
+        auto_allow_all = False
+        if (isinstance(raw_settings, dict) and
+                isinstance(raw_settings.get("autoAllowAll"), bool)):
+            auto_allow_all = raw_settings["autoAllowAll"]
         return {
             "version": 1,
             "rules": [row for row in rules if isinstance(row, dict)],
             "audit": [row for row in audit if isinstance(row, dict)],
+            "settings": {"autoAllowAll": auto_allow_all},
         }
 
     def _save(self, data: Dict[str, Any]) -> None:
@@ -316,6 +322,30 @@ class PermissionStore:
         if len(audit) > MAX_AUDIT:
             data["audit"] = audit[-MAX_AUDIT:]
         return entry
+
+    def get_settings(self) -> Dict[str, Any]:
+        with self._locked():
+            data = self._load()
+        return {"autoAllowAll": bool(data["settings"]["autoAllowAll"])}
+
+    def auto_allow_all(self) -> bool:
+        """Whether the global auto-allow switch is currently on."""
+        return bool(self.get_settings().get("autoAllowAll"))
+
+    def set_auto_allow_all(self, enabled: bool,
+                           actor: str = "user") -> Dict[str, Any]:
+        enabled = bool(enabled)
+        with self._locked():
+            data = self._load()
+            changed = bool(data["settings"]["autoAllowAll"]) != enabled
+            data["settings"] = {"autoAllowAll": enabled}
+            if changed:
+                self._append_audit_locked(
+                    data, "", "auto_allow_all",
+                    autoAllowAll=("on" if enabled else "off"),
+                    actor=_compact(actor or "user", 80))
+            self._save(data)
+        return {"autoAllowAll": enabled}
 
     def list_rules(self, session_id: str = "",
                    workspace_id: str = "") -> List[Dict[str, Any]]:

@@ -175,6 +175,72 @@ class PermissionStoreTest(unittest.TestCase):
         self.assertFalse(broken["ok"])
         self.assertGreater(broken["brokenAt"], 0)
 
+    def test_auto_allow_all_settings_default_and_persistence(self):
+        # File does not exist yet: defaults to off.
+        self.assertFalse(self.store.path.exists())
+        self.assertEqual(self.store.get_settings(), {"autoAllowAll": False})
+        self.assertIs(self.store.auto_allow_all(), False)
+
+        self.store.create_rule(
+            "session", "allow", "Read", "Read:/tmp/ws/a", "Read a",
+            session_id="ags-1", workspace_id="ws-1", risk="low")
+        rules_before = self.store.list_rules("ags-1", "ws-1")
+
+        result = self.store.set_auto_allow_all(True, actor="tester")
+        self.assertEqual(result, {"autoAllowAll": True})
+        self.assertIs(self.store.auto_allow_all(), True)
+        # Persisted for new store instances.
+        fresh = agent_permissions.PermissionStore(self.tmp)
+        self.assertEqual(fresh.get_settings(), {"autoAllowAll": True})
+        self.assertIs(fresh.auto_allow_all(), True)
+
+        audit = fresh.list_audit("", limit=50)["entries"]
+        switches = [row for row in audit if row.get("event") == "auto_allow_all"]
+        self.assertEqual(len(switches), 1)
+        self.assertEqual(switches[0]["autoAllowAll"], "on")
+        self.assertEqual(switches[0]["actor"], "tester")
+        self.assertEqual(switches[0]["sessionId"], "")
+        self.assertTrue(fresh.verify_chain()["ok"])
+
+        # Setting the same value again must not append another audit entry.
+        self.assertEqual(
+            fresh.set_auto_allow_all(True, actor="tester"),
+            {"autoAllowAll": True})
+        audit = fresh.list_audit("", limit=50)["entries"]
+        self.assertEqual(
+            len([row for row in audit if row.get("event") == "auto_allow_all"]),
+            1)
+        self.assertTrue(fresh.verify_chain()["ok"])
+
+        # Turning it off appends an "off" audit entry and persists.
+        self.assertEqual(
+            fresh.set_auto_allow_all(False), {"autoAllowAll": False})
+        self.assertIs(fresh.auto_allow_all(), False)
+        self.assertIs(
+            agent_permissions.PermissionStore(self.tmp).auto_allow_all(), False)
+        audit = fresh.list_audit("", limit=50)["entries"]
+        switches = sorted(
+            [row for row in audit if row.get("event") == "auto_allow_all"],
+            key=lambda row: int(row.get("seq") or 0))
+        self.assertEqual([row["autoAllowAll"] for row in switches],
+                         ["on", "off"])
+        self.assertTrue(fresh.verify_chain()["ok"])
+        # Existing rules are untouched by the settings switch.
+        self.assertEqual(fresh.list_rules("ags-1", "ws-1"), rules_before)
+
+    def test_auto_allow_all_invalid_settings_fall_back_to_false(self):
+        import json
+        self.store.path.write_text(
+            json.dumps({"version": 1, "rules": [], "audit": [],
+                        "settings": {"autoAllowAll": "yes"}}),
+            encoding="utf-8")
+        self.assertEqual(self.store.get_settings(), {"autoAllowAll": False})
+        self.store.path.write_text(
+            json.dumps({"version": 1, "rules": [], "audit": [],
+                        "settings": None}),
+            encoding="utf-8")
+        self.assertEqual(self.store.get_settings(), {"autoAllowAll": False})
+
     def test_store_file_is_private(self):
         self.store.create_rule(
             "session", "allow", "Read", "Read:/tmp/ws/a", "Read a",

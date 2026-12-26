@@ -670,3 +670,13 @@ bash scripts/deep-check.sh
 - 三轮发布门禁（2026-12-26）：`RELEASE GATE: PASS (2.22.0)` **3/3 轮**一次通过（约 49.9 分钟；S1 行数预算 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1261 项 OK 705.164s；S2 隔离 bridge 3/3 页面 2.5s；S5 安装副本 3/3 页面 2.1s；S6 三轮 1261 项 OK 711.571s / 695.261s / 682.440s + 45/45 浏览器自检页 59.6s / 57.9s / 60.7s；S8 health version=2.22.0 bootId=b16ee4f0；S9 通过）。
 - 部署与真实入口走查（2026-12-26）：同步安装副本（Synced 2.22.0，`7908fe3` 合入 `dev`），重启 bridge（pid 93373）/ serve（pid 93376）；`/health` `ok=true version=2.22.0 bootId=3a01394f4e2a77b1`，根页面 200；部署版 5173 截图（浅/深/390px × 主会话/工作树/命令面板/AI 同事/Needs You/时间线/新建运行）控制台错误 0、无横向溢出；`verify_2200.cjs` 与 `verify_2140…2190` 符合；`final_sweep.sh` 全绿（full_walk 17/17、ux_audit 13 界面 unnamed=0/overflow=0、perf tNav=138ms、重连后 bootId=c2f09e5da5794125）。
 - 2.22.0 尚未完成：仅视觉与信息层级；玻璃只用于功能层/浮层；未引入 SVG 折射重型 Liquid Glass；暗色星点/极光为纯 CSS 静态背景；未引入自定义字体；旧 `dev-*.html` 与兼容页未改；其它同 v2.21.1。
+
+## 2.23.0（2026-12-26）
+
+最近一次本机结果（2026-12-26，2.23.0）：Python 全量 1268 项 OK；前端 131 文件 / 1671 项 Vitest + 20 套真实 bridge E2E 通过、lint OK；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在提交 `259f81f` 的干净 worktree 执行。
+- 新增（2.23.0，权限总开关自动允许，默认关闭）：`agent_permissions.py` `settings.autoAllowAll` + `get_settings/auto_allow_all/set_auto_allow_all`；`agent_chat_host.py` 总开关开启直接放行并记录事件/审计、不进入 `waiting_permission`；`agent_chat.py` `GET/POST /agent-sessions/permissions/settings`（开启时清理等待中请求）；前端权限面板总开关卡片 + Composer 快捷开关 + 自动应答兜底；`bridge.py` 未改动。
+- Python 全量（2026-12-26）：`python3 -m unittest discover -s tests` **1268 项 OK（714.164s）**（较 v2.22.0 +7 项：权限总开关默认关闭 / 自动放行含高风险 / 关闭恢复等待 / 开启清理等待中请求 / 非布尔校验 / 审计 / 持久化）。
+- 前端检查（2026-12-26）：`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1671 项 Vitest**（+10）、lint OK、format:check、build、mock E2E + **20 套真实 bridge E2E**、EXIT=0）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
+- 三轮发布门禁（2026-12-26）：`RELEASE GATE: PASS (2.23.0)` **3/3 轮**一次通过（约 45.7 分钟；S1 行数预算 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1268 项 OK 707.601s；S2 隔离 bridge 3/3 页面 2.6s；S5 安装副本 3/3 页面 2.1s；S6 三轮 1268 项 OK 702.633s / 674.673s / 501.249s（OK skipped=1）+ 45/45 浏览器自检页 59.2s / 41.8s / 37.9s；S8 health version=2.23.0 bootId=9645636f；S9 通过）。
+- 部署与真实入口走查（2026-12-26）：待回填。
+- 2.23.0 尚未完成：待回填。

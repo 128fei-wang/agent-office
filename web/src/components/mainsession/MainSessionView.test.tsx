@@ -30,6 +30,8 @@ const apiMocks = vi.hoisted(() => ({
   getAgentSessionWork: vi.fn(),
   listPermissionRules: vi.fn(),
   revokePermissionRule: vi.fn(),
+  getPermissionSettings: vi.fn(),
+  setPermissionSettings: vi.fn(),
   getAgentSessionAudit: vi.fn(),
   listAgentSessionWorkers: vi.fn(),
   dispatchAgentSessionWorker: vi.fn(),
@@ -321,6 +323,14 @@ beforeEach(() => {
   });
   apiMocks.listPermissionRules.mockResolvedValue({ ok: true, rules: [] });
   apiMocks.revokePermissionRule.mockResolvedValue({ ok: true, rule: { id: 'rule-1' } });
+  apiMocks.getPermissionSettings.mockResolvedValue({
+    ok: true,
+    settings: { autoAllowAll: false }
+  });
+  apiMocks.setPermissionSettings.mockResolvedValue({
+    ok: true,
+    settings: { autoAllowAll: true }
+  });
   apiMocks.getAgentSessionAudit.mockResolvedValue({
     ok: true,
     entries: [],
@@ -1585,6 +1595,147 @@ describe('MainSessionView', () => {
       expect(screen.getAllByTestId('permission-audit-entry-aud-1').length).toBeGreaterThan(0)
     );
     expect(audit).toHaveTextContent('Bash');
+  });
+
+  it('Composer 自动允许快捷开关默认关闭，点击切换调用设置接口', async () => {
+    apiMocks.setPermissionSettings
+      .mockResolvedValueOnce({ ok: true, settings: { autoAllowAll: true } })
+      .mockResolvedValueOnce({ ok: true, settings: { autoAllowAll: false } });
+    render(<MainSessionView workspaces={workspaces} />);
+    await screen.findByTestId('main-session-view');
+    const toggle = await screen.findByTestId('main-session-auto-allow-switch');
+    expect(toggle).toHaveAttribute('role', 'switch');
+    expect(toggle).toHaveAttribute('aria-label', '自动允许所有权限请求');
+    expect(toggle).toHaveAttribute('aria-checked', 'false');
+    expect(screen.getByTestId('main-session-composer')).toHaveTextContent('自动允许');
+    expect(screen.getByTestId('main-session-composer')).toHaveTextContent('权限：自动接受文件编辑');
+    await waitFor(() => expect(toggle).toBeEnabled());
+
+    fireEvent.click(toggle);
+    expect(apiMocks.setPermissionSettings).toHaveBeenCalledWith({ autoAllowAll: true });
+    await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'true'));
+    expect(toggle).toHaveClass('is-on');
+
+    fireEvent.click(toggle);
+    expect(apiMocks.setPermissionSettings).toHaveBeenLastCalledWith({ autoAllowAll: false });
+    await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'false'));
+    expect(toggle).not.toHaveClass('is-on');
+  });
+
+  it('Composer 快捷开关保存失败保持原状态并显示错误', async () => {
+    apiMocks.setPermissionSettings.mockRejectedValueOnce(new Error('offline'));
+    render(<MainSessionView workspaces={workspaces} />);
+    await screen.findByTestId('main-session-view');
+    const toggle = await screen.findByTestId('main-session-auto-allow-switch');
+    await waitFor(() => expect(toggle).toBeEnabled());
+
+    fireEvent.click(toggle);
+    const error = await screen.findByTestId('main-session-auto-allow-error');
+    expect(error).toHaveAttribute('role', 'alert');
+    expect(error).toHaveTextContent('切换失败，请重试');
+    expect(toggle).toHaveAttribute('aria-checked', 'false');
+    expect(toggle).toBeEnabled();
+  });
+
+  it('总开关开启时自动允许未解决的权限请求且不重复提交', async () => {
+    vi.useFakeTimers();
+    const session = makeSession({ status: 'waiting_permission', lastSeq: 2 });
+    const events = [
+      makeEvent(1, 'permission_request', {
+        requestId: 'p-auto-1',
+        toolName: 'Bash',
+        input: { command: 'ls' }
+      }),
+      makeEvent(2, 'permission_request', {
+        requestId: 'p-auto-2',
+        toolName: 'Edit',
+        input: { file_path: 'a.ts' }
+      })
+    ];
+    apiMocks.getPermissionSettings.mockResolvedValue({
+      ok: true,
+      settings: { autoAllowAll: true }
+    });
+    apiMocks.listAgentSessions.mockResolvedValue({ ok: true, sessions: [session] });
+    apiMocks.getAgentSessionEvents.mockResolvedValue(eventsResponse(session, events));
+    apiMocks.respondAgentSessionPermission.mockResolvedValue({ ok: true, session });
+
+    render(<MainSessionView workspaces={workspaces} />);
+    await flushMicrotasks(12);
+
+    expect(screen.getByTestId('main-session-auto-allow-switch')).toHaveAttribute(
+      'aria-checked',
+      'true'
+    );
+    expect(apiMocks.respondAgentSessionPermission).toHaveBeenCalledWith('sess-1', 'p-auto-1', {
+      decision: 'allow'
+    });
+    expect(apiMocks.respondAgentSessionPermission).toHaveBeenCalledWith('sess-1', 'p-auto-2', {
+      decision: 'allow'
+    });
+    expect(apiMocks.respondAgentSessionPermission).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      vi.advanceTimersByTime(1000);
+      await Promise.resolve();
+    });
+    await flushMicrotasks(6);
+    expect(apiMocks.respondAgentSessionPermission).toHaveBeenCalledTimes(2);
+  });
+
+  it('总开关关闭时不自动应答，权限卡片仍可手动允许', async () => {
+    const session = makeSession({ status: 'waiting_permission', lastSeq: 1 });
+    const events = [
+      makeEvent(1, 'permission_request', {
+        requestId: 'p-manual',
+        toolName: 'Bash',
+        input: { command: 'ls' }
+      })
+    ];
+    apiMocks.listAgentSessions.mockResolvedValue({ ok: true, sessions: [session] });
+    apiMocks.getAgentSessionEvents.mockResolvedValue(eventsResponse(session, events));
+    apiMocks.respondAgentSessionPermission.mockResolvedValue({ ok: true, session });
+
+    render(<MainSessionView workspaces={workspaces} />);
+    await screen.findByTestId('permission-card-p-manual');
+    const toggle = screen.getByTestId('main-session-auto-allow-switch');
+    expect(toggle).toHaveAttribute('aria-checked', 'false');
+    await flushMicrotasks();
+    expect(apiMocks.respondAgentSessionPermission).not.toHaveBeenCalled();
+    expect(screen.getByTestId('permission-allow-p-manual')).toBeEnabled();
+
+    fireEvent.click(screen.getByTestId('permission-allow-p-manual'));
+    await waitFor(() =>
+      expect(apiMocks.respondAgentSessionPermission).toHaveBeenCalledWith('sess-1', 'p-manual', {
+        decision: 'allow'
+      })
+    );
+  });
+
+  it('权限面板切换总开关后 Composer 快捷开关同步', async () => {
+    apiMocks.setPermissionSettings.mockImplementation((body: { autoAllowAll: boolean }) =>
+      Promise.resolve({ ok: true, settings: { autoAllowAll: body.autoAllowAll } })
+    );
+    render(<MainSessionView workspaces={workspaces} />);
+    await screen.findByTestId('main-session-view');
+    const quickToggle = await screen.findByTestId('main-session-auto-allow-switch');
+    await waitFor(() => expect(quickToggle).toBeEnabled());
+    expect(quickToggle).toHaveAttribute('aria-checked', 'false');
+
+    fireEvent.click(screen.getByTestId('main-session-permissions-open'));
+    const modal = await screen.findByTestId('permission-policy-modal');
+    const modalToggle = within(modal).getByTestId('permission-auto-allow-switch');
+    await waitFor(() => expect(modalToggle).toBeEnabled());
+    fireEvent.click(modalToggle);
+
+    await waitFor(() =>
+      expect(screen.getByTestId('main-session-auto-allow-switch')).toHaveAttribute(
+        'aria-checked',
+        'true'
+      )
+    );
+    expect(apiMocks.setPermissionSettings).toHaveBeenCalledWith({ autoAllowAll: true });
+    expect(within(modal).getByTestId('permission-auto-allow-state')).toHaveTextContent('已开启');
   });
 
   it('主会话「派 Worker」打开派工面板，成功后刷新 Worker 条并打开详情抽屉', async () => {
