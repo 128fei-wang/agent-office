@@ -660,3 +660,13 @@ bash scripts/deep-check.sh
 - 三轮发布门禁（2026-12-25）：`RELEASE GATE: PASS (2.21.1)` **3/3 轮**（同提交 `89f4c24` 第 3 次重跑；前两次为环境负载型 flake：第 1 次第 3 轮 `test_bridge` 时序用例超时、第 2 次第 2 轮 `dev-features.html` MCP connection test 超时；第三次约 47.7 分钟；S1 行数预算 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1261 项 OK 660.721s；S2 隔离 bridge 3/3 页面 2.4s；S5 安装副本 3/3 页面 2.1s；S6 三轮 1261 项 OK 658.370s / 678.336s / 675.168s + 45/45 浏览器自检页 54.6s / 57.5s / 58.1s；S8 health version=2.21.1 bootId=82def172；S9 通过）。
 - 部署与真实入口走查（2026-12-25）：同步安装副本（Synced 2.21.1，`a64a72d` 合入 `dev`），重启 bridge（pid 48499）/ serve（pid 48502）；`/health` `ok=true version=2.21.1 bootId=e6fac373ce4606ff`，根页面 200；dryRun `logsWouldArchive=37 / 333544317 B` → confirm `logsArchived=37`、`logArchiveBytes=58459289` → `archive/logs-20261225T081427Z.tar.gz`（55.8 MB，gzip -t 通过、成员 37）；`code/logs` 累计 507.3 MB/478 文件 → 63.2 MB/120 文件（+ 归档 ~80.1 MB，净省 ~364 MB）；`verify_2200.cjs` 通过；`final_sweep.sh` 全绿（重连后 bridge bootId=b5876252b952edda）。
 - 2.21.1 尚未完成：轮转备份只在文件名严格为 `<pattern 基名>.<正整数>` 时归档（`.log.1.gz`、`.log.bak` 等不处理）；`archive/` 只增不自动清理；其它同 v2.21.0。
+
+## 2.22.0（2026-12-26）
+
+最近一次本机结果（2026-12-26，2.22.0）：Python 全量待回填；前端待回填；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在干净 worktree 执行。
+- 新增（2.22.0，Observatory UI 重构）：`tokens.css`/`global.css` 新设计系统（玻璃材质/星象/墨黑 CTA/编辑衬线/弹簧动效/深空画布）；`BrandMark` 北极星标；Shell（单行玻璃顶栏、分段导航、玻璃侧栏、状态栏）；主会话（编辑式头部、星体审批卡、浮层 Composer、品牌诗）；工作树看板/Spotlight 命令面板/共享 Modal/新建运行/交付卡；全部浮层与视图皮肤统一；`bridge.py` 未改动。
+- Python 全量（2026-12-26）：待回填。
+- 前端检查（2026-12-26）：待回填。
+- 三轮发布门禁（2026-12-26）：待回填。
+- 部署与真实入口走查（2026-12-26）：待回填。
+- 2.22.0 尚未完成：待回填。
