@@ -67,7 +67,7 @@
 - **Host 自动放行**：`agent_chat_host.py` `can_use_tool` 先 `permission_request` + `requested` 审计，再判总开关 → `control_response allow` + `permission_resolved(decision: allow, auto: true, autoAllowAll: true)` + 审计 `resolved(auto_allow, auto_allow_all)`；不进入 `waiting_permission`、不建持久规则；写失败回退 pending；关闭恢复原流程。
 - **API / 前端**：`GET/POST /agent-sessions/permissions/settings`（非布尔 400 `invalid_settings`；开启时清理等待中请求并返回 `resolvedPending`）；`PermissionPolicyModal` 总开关卡片（默认关闭、开启琥珀警示）+ `MainSessionView` Composer 快捷开关（同步、失败提示）+ 开启时前端自动 `allow` 兜底（去重）；CSS 仅用 `var(--ao-*)`。
 - **工作台作业**：T2230-1（`disp-208e498ca9c6` → `2bc6fc7`，5 文件 +342 -0）、T2230-2（`disp-622c8a405ae8` → `d996629`，8 文件 +777 -27）由 Claude Code Worker 并行完成并经主线程复测 accept。
-- **独立复验（2026-12-26，干净 worktree）**：待回填。
+- **独立复验（2026-12-26，干净 worktree，修复提交 `425bbbe`）**：`python3 -m unittest discover -s tests` **1270 项 OK（504.731s）**；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564，work.html 14009 ≤ 14009）；`web/` 相对 `de70f3b` 无改动，`bash scripts/check-web.sh` 结果沿用（typecheck、131 个测试文件 / 1671 项 Vitest、lint OK、format:check、build、mock E2E + 20 套真实 bridge E2E，全绿）。
 - **发布门禁与部署**：待回填。
 - **尚未完成（如实列出）**：待回填。
 

@@ -11,7 +11,7 @@
 - **测试**：`tests/test_agent_permissions.py` + `tests/test_agent_chat.py` 新增 9 项（默认关闭 / 开启自动放行含高风险 / 关闭恢复等待 / 开启清理等待中请求 / 非布尔校验 / 审计 / 持久化 / 旧版 store 重写不丢设置 / 旧内嵌设置回退读取）；`tests.test_agent_permissions + test_agent_chat + test_agent_chat_v187 + test_needs_you` 43 项通过；`mainsession` 32 文件 / 375 项通过（+10）。
 - **部署后真实入口复验发现并修复**：首轮部署（`4c4a145`）后在真实入口开启总开关，旧版 host 进程（v2.22.0 内存代码，会话 `ags-7fd124896ccb`）写回权限审计时用旧 `_load/_save` 重写 `agent-permissions.json`、丢失内嵌 `settings`，总开关被静默重置为关闭；修复为独立设置文件（旧版写主文件不再影响总开关），并补 2 项回归测试。旧 host 进程对新请求仍按旧逻辑弹确认（前端总开关开启时对当前会话有自动 `allow` 兜底），会话重启/新会话由新 host 直接自动放行。
 - **开发作业**：T2230-1（`disp-208e498ca9c6` → `2bc6fc7`，5 文件 +342 -0）、T2230-2（`disp-622c8a405ae8` → `d996629`，8 文件 +777 -27）由 Claude Code Worker 并行完成，主线程复测 accept。
-- **验证（2.23.0）**：待回填。
+- **验证（2.23.0）**：干净 worktree 独立复验（修复提交 `425bbbe`）——`python3 -m unittest discover -s tests` **1270 项 OK（504.731s）**；`bash scripts/check-web.sh` 全绿（`web/` 未改动，结果同 `de70f3b`：typecheck、**131 个测试文件 / 1671 项 Vitest**、lint OK、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）；三轮发布门禁与部署见 `docs/ACCEPTANCE.md` / `docs/GLOBAL_CHECK.md`。
 
 ## [2.22.0] - 2026-12-26
 
