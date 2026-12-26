@@ -697,6 +697,9 @@ export function WorkspaceHeader(props: WorkspaceHeaderProps) {
           >
             <CommandIcon />
             <span className="ao-header-button-label">快速打开</span>
+            <span className="ao-header-kbd" aria-hidden="true">
+              ⌘K
+            </span>
           </button>
         ) : null}
         <div ref={moreOverflowRef} className="ao-header-overflow" onBlur={handleOverflowBlur}>

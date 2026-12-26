@@ -1,0 +1,35 @@
+.ao-brand-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  border-radius: 29%;
+  background: var(--ao-gradient-accent);
+  box-shadow:
+    inset 0 1px 0 var(--ao-glass-highlight),
+    var(--ao-shadow-sm);
+  line-height: 0;
+  overflow: hidden;
+}
+
+.ao-brand-mark svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.ao-brand-mark-star {
+  fill: var(--ao-on-accent);
+}
+
+.ao-brand-mark-orbit {
+  fill: none;
+  stroke: var(--ao-on-accent);
+  stroke-width: 1.4;
+  opacity: 0.55;
+}
+
+.ao-brand-mark-orbit-dot {
+  fill: var(--ao-on-accent);
+  opacity: 0.85;
+}

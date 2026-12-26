@@ -9,6 +9,7 @@ import {
   statusLabel
 } from '../../utils/format';
 import { displayRunTitle, runStatusText, runStatusTone } from '../shell/statusMeta';
+import { BrandMark } from '../shell/BrandMark';
 import './sidebar.css';
 
 export interface WorkspaceSidebarProps extends SidebarProps {
@@ -310,11 +311,16 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
         <div className="ao-sidebar-header">
           <div className="ao-sidebar-brand">
             <span className="ao-sidebar-mark" aria-hidden="true">
-              AO
+              <BrandMark size={30} />
             </span>
             <div className="ao-sidebar-brand-copy">
               <strong>Agent Office</strong>
-              <span>工作区</span>
+              <span className="ao-sidebar-brand-sub">
+                <span>工作区</span>
+                <span className="ao-sidebar-brand-eyebrow" aria-hidden="true">
+                  OBSERVATORY
+                </span>
+              </span>
             </div>
           </div>
           {mobileOpen ? (
@@ -339,7 +345,9 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
           title="新建运行"
         >
           <span className="ao-sidebar-new-icon" aria-hidden="true">
-            ＋
+            <svg viewBox="0 0 16 16" fill="currentColor" focusable="false">
+              <path d="M8 1.5c.35 3.4 3.1 6.15 6.5 6.5-3.4.35-6.15 3.1-6.5 6.5-.35-3.4-3.1-6.15-6.5-6.5 3.4-.35 6.15-3.1 6.5-6.5Z" />
+            </svg>
           </span>
           <span>新建运行</span>
         </button>
@@ -519,7 +527,7 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
                                 <span className={`ao-run-dot is-${tone}`} aria-hidden="true" />
                                 <span className="ao-run-copy">
                                   <span className="ao-run-objective">{title}</span>
-                                  <span className="ao-run-subtitle">
+                                  <span className="ao-run-subtitle ao-run-meta">
                                     <code className="ao-run-id">{run.id}</code>
                                     <span className="ao-run-separator" aria-hidden="true">
                                       ·
