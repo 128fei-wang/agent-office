@@ -1044,6 +1044,51 @@ def _permission_rules(session_id: str = "", workspace_id: str = "") -> Dict[str,
         session_id=session_id, workspace_id=workspace_id)}
 
 
+def _permission_settings() -> Dict[str, Any]:
+    store = _permission_store()
+    return {"ok": True, "settings": store.get_settings()}
+
+
+def _set_permission_settings(body: Dict[str, Any]) -> Dict[str, Any]:
+    payload = body if isinstance(body, dict) else {}
+    value = payload.get("autoAllowAll")
+    if "autoAllowAll" not in payload or not isinstance(value, bool):
+        raise AgentChatError("autoAllowAll 必须是布尔值", "invalid_settings", 400)
+    enabled = bool(value)
+    store = _permission_store()
+    settings = store.set_auto_allow_all(enabled, actor="user")
+    resolved = 0
+    if enabled:
+        try:
+            records = _pending_session_records()
+        except Exception:
+            records = []
+        for record in records:
+            if not isinstance(record, dict):
+                continue
+            session_id = str(record.get("id") or "")
+            if not session_id:
+                continue
+            try:
+                pending_items = _pending_permissions_for_session(record)
+            except Exception:
+                continue
+            for item in pending_items:
+                if not isinstance(item, dict):
+                    continue
+                request_id = str(item.get("requestId") or "")
+                if not request_id:
+                    continue
+                try:
+                    _respond_permission(
+                        session_id, request_id,
+                        {"decision": "allow", "scope": "once"})
+                    resolved += 1
+                except Exception:
+                    continue
+    return {"ok": True, "settings": settings, "resolvedPending": resolved}
+
+
 def _revoke_permission_rule(rule_id: str) -> Dict[str, Any]:
     store = _permission_store()
     try:
@@ -1963,6 +2008,9 @@ def handle_http(handler: Any, method: str, path: str, qs: Optional[Dict[str, Any
                     return str(raw or "")
                 send(_permission_rules(_q("sessionId"), _q("workspaceId")))
                 return
+            if len(parts) == 3 and parts[1] == "permissions" and parts[2] == "settings":
+                send(_permission_settings())
+                return
             if len(parts) == 3 and parts[2] == "context":
                 send(_session_context_get(parts[1]))
                 return
@@ -2034,6 +2082,9 @@ def handle_http(handler: Any, method: str, path: str, qs: Optional[Dict[str, Any
             body = _read_body(handler)
             if len(parts) == 1:
                 send({"ok": True, "session": _create_session(body)}, 201)
+                return
+            if len(parts) == 3 and parts[1] == "permissions" and parts[2] == "settings":
+                send(_set_permission_settings(body))
                 return
             if len(parts) == 3 and parts[2] == "messages":
                 send(_send_message(parts[1], body))

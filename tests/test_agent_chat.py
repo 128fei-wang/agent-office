@@ -522,6 +522,152 @@ class AgentChatUnitTest(unittest.TestCase):
         self.assertEqual(auto_events[0]["ruleId"], rules[0]["id"])
         self.assertEqual(payload["session"]["status"], "idle")
 
+    def test_auto_allow_all_default_off_still_waits(self):
+        sid = self.create()["id"]
+        self.assertEqual(
+            agent_chat._permission_settings(),
+            {"ok": True, "settings": {"autoAllowAll": False}})
+        agent_chat._send_message(sid, {"text": "APPROVE default", "mode": "immediate"})
+        payload = self.wait_events(
+            sid, lambda data: any(e["type"] == "permission_request" for e in data["events"]))
+        self.assertEqual(payload["session"]["status"], "waiting_permission")
+        request = next(e for e in payload["events"] if e["type"] == "permission_request")
+        agent_chat._respond_permission(sid, request["requestId"], {"decision": "allow"})
+        payload = self.wait_events(
+            sid, lambda data: any(e["type"] == "turn_complete" for e in data["events"]))
+        self.assertEqual(payload["session"]["status"], "idle")
+
+    def test_auto_allow_all_enabled_auto_allows_all_risks(self):
+        sid = self.create()["id"]
+        enabled = agent_chat._set_permission_settings({"autoAllowAll": True})
+        self.assertTrue(enabled["ok"])
+        self.assertEqual(enabled["settings"], {"autoAllowAll": True})
+        self.assertEqual(enabled["resolvedPending"], 0)
+        self.assertEqual(
+            agent_chat._permission_settings(),
+            {"ok": True, "settings": {"autoAllowAll": True}})
+
+        def turn_count(data):
+            return sum(1 for e in data["events"] if e["type"] == "turn_complete")
+
+        for text, expected_command, expected_risk in (
+                ("APPROVE auto allow", "approved.txt", "medium"),
+                ("DANGER auto allow", "sudo rm -rf", "high"),
+                ("OTHERCMD auto allow", "second.txt", "medium")):
+            before = agent_chat._events_for(sid, 0)
+            base_turns = turn_count(before)
+            base_resolved = sum(
+                1 for e in before["events"]
+                if e["type"] == "permission_resolved" and e.get("autoAllowAll"))
+            agent_chat._send_message(sid, {"text": text, "mode": "immediate"})
+            payload = self.wait_events(
+                sid, lambda data: sum(
+                    1 for e in data["events"]
+                    if e["type"] == "permission_resolved"
+                    and e.get("autoAllowAll")) > base_resolved and turn_count(data) > base_turns)
+            events = payload["events"]
+            request = [e for e in events
+                       if e["type"] == "permission_request"][-1]
+            resolved = [e for e in events
+                        if e["type"] == "permission_resolved"
+                        and e.get("autoAllowAll")][-1]
+            self.assertEqual(resolved["requestId"], request["requestId"])
+            self.assertEqual(resolved["decision"], "allow")
+            self.assertIs(resolved["auto"], True)
+            self.assertIs(resolved["autoAllowAll"], True)
+            self.assertEqual(resolved["risk"], expected_risk)
+            self.assertIn(expected_command, request["input"]["command"])
+            # Never entered the waiting_permission state for this request.
+            self.assertFalse(any(
+                e["type"] == "status" and e.get("status") == "waiting_permission"
+                and int(e.get("seq") or 0) > int(request["seq"] or 0)
+                for e in events))
+            result = [e for e in events if e["type"] == "tool_result"][-1]
+            self.assertFalse(result["isError"])
+            self.assertIn("命令已执行", result["content"])
+            self.assertEqual(payload["session"]["status"], "idle")
+
+        store = agent_permissions.PermissionStore(self.state)
+        self.assertEqual(store.list_rules(sid, "ws-test"), [])
+        auto_rows = [
+            row for row in store.list_audit(sid, limit=100)["entries"]
+            if row.get("event") == "resolved"
+            and row.get("decision") == "auto_allow"]
+        self.assertGreaterEqual(len(auto_rows), 3)
+        self.assertTrue(any(
+            row.get("scope") == "auto_allow_all" for row in auto_rows))
+        switch_rows = [
+            row for row in store.list_audit("", limit=100)["entries"]
+            if row.get("event") == "auto_allow_all"]
+        self.assertEqual(len(switch_rows), 1)
+        self.assertEqual(switch_rows[0].get("autoAllowAll"), "on")
+        self.assertTrue(store.verify_chain()["ok"])
+
+    def test_auto_allow_all_disable_restores_manual_approval(self):
+        sid = self.create()["id"]
+        agent_chat._set_permission_settings({"autoAllowAll": True})
+        agent_chat._send_message(sid, {"text": "APPROVE while on", "mode": "immediate"})
+        self.wait_events(sid, lambda data: any(
+            e["type"] == "turn_complete" for e in data["events"]))
+
+        disabled = agent_chat._set_permission_settings({"autoAllowAll": False})
+        self.assertEqual(disabled["settings"], {"autoAllowAll": False})
+        self.assertEqual(disabled["resolvedPending"], 0)
+        agent_chat._send_message(sid, {"text": "OTHERCMD while off", "mode": "immediate"})
+        payload = self.wait_events(sid, lambda data: len([
+            e for e in data["events"] if e["type"] == "permission_request"]) >= 2)
+        self.assertEqual(payload["session"]["status"], "waiting_permission")
+        latest = [e for e in payload["events"]
+                  if e["type"] == "permission_request"][-1]
+        self.assertIn("second.txt", latest["input"]["command"])
+        self.assertFalse(any(
+            e["type"] == "permission_resolved"
+            and e["requestId"] == latest["requestId"]
+            for e in payload["events"]))
+        agent_chat._respond_permission(sid, latest["requestId"], {"decision": "allow"})
+        payload = self.wait_events(
+            sid, lambda data: any(e["type"] == "turn_complete" for e in data["events"]))
+        self.assertEqual(payload["session"]["status"], "idle")
+
+    def test_auto_allow_all_enabling_resolves_pending_requests(self):
+        sid = self.create()["id"]
+        agent_chat._send_message(sid, {"text": "APPROVE pending", "mode": "immediate"})
+        payload = self.wait_events(
+            sid, lambda data: any(e["type"] == "permission_request" for e in data["events"]))
+        self.assertEqual(payload["session"]["status"], "waiting_permission")
+
+        enabled = agent_chat._set_permission_settings({"autoAllowAll": True})
+        self.assertTrue(enabled["ok"])
+        self.assertEqual(enabled["settings"], {"autoAllowAll": True})
+        self.assertGreaterEqual(enabled["resolvedPending"], 1)
+        payload = self.wait_events(
+            sid, lambda data: any(
+                e["type"] == "permission_resolved" and e.get("decision") == "allow"
+                for e in data["events"]) and any(
+                e["type"] == "tool_result" for e in data["events"]) and any(
+                e["type"] == "turn_complete" for e in data["events"]))
+        events = payload["events"]
+        resolved = next(
+            e for e in events
+            if e["type"] == "permission_resolved" and e.get("decision") == "allow")
+        self.assertEqual(resolved["requestId"], "req-1")
+        self.assertFalse(resolved.get("autoAllowAll"))
+        result = next(e for e in events if e["type"] == "tool_result")
+        self.assertFalse(result["isError"])
+        self.assertIn("命令已执行", result["content"])
+        self.assertEqual(payload["session"]["status"], "idle")
+
+    def test_auto_allow_all_settings_validation(self):
+        for body in ({"autoAllowAll": "yes"}, {}, {"autoAllowAll": 1},
+                     {"autoAllowAll": None}):
+            with self.assertRaises(agent_chat.AgentChatError) as ctx:
+                agent_chat._set_permission_settings(body)
+            self.assertEqual(ctx.exception.code, "invalid_settings")
+            self.assertEqual(ctx.exception.status, 400)
+        self.assertEqual(
+            agent_permissions.PermissionStore(self.state).get_settings(),
+            {"autoAllowAll": False})
+
     def test_queue_while_running_and_interrupt(self):
         sid = self.create()["id"]
         first = agent_chat._send_message(sid, {"text": "SLOW first", "mode": "immediate"})
