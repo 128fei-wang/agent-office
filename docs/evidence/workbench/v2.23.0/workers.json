@@ -1,0 +1,59 @@
+{
+  "version": "2.23.0",
+  "sessionId": "ags-6aca9e97759b",
+  "source": "Agent Office workbench /agent-sessions/<id>/workers",
+  "note": "v2.23.0 权限总开关「自动允许」（默认关闭）：T2230-1 后端（存储/host 自动放行/API）、T2230-2 前端（权限面板总开关卡片/Composer 快捷开关/自动应答兜底）由 Claude Code Worker 并行完成，主线程复测 accept（mergedToBase=true）。首轮部署后真实入口复验发现旧版 host 进程重写 agent-permissions.json 会丢失内嵌 settings 导致总开关被重置，主线程修复为独立 agent-permissions-settings.json（425bbbe，+2 回归测试）并重跑全量单测与三轮发布门禁。",
+  "workers": [
+    {
+      "title": "T2230-1 · 后端权限总开关自动允许",
+      "dispatchId": "disp-208e498ca9c6",
+      "runId": "run-8ed5e20d8974",
+      "taskId": "otask-ddd7aace881f",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-20cebf07ac",
+      "baseBranch": "feature/v2.23.0-auto-allow-switch",
+      "diffStat": "5 files changed, +342 -0",
+      "changedFiles": [
+        "agent_chat.py",
+        "agent_chat_host.py",
+        "agent_permissions.py",
+        "tests/test_agent_chat.py",
+        "tests/test_agent_permissions.py"
+      ],
+      "error": "",
+      "createdAt": "2026-12-26T08:07:17Z",
+      "endedAt": "2026-12-26T08:09:59Z",
+      "elapsedMs": 161000
+    },
+    {
+      "title": "T2230-2 · 前端权限总开关自动允许",
+      "dispatchId": "disp-622c8a405ae8",
+      "runId": "run-c6b85fb4f1ca",
+      "taskId": "otask-eee40ca9a662",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-eeb3ab6fff",
+      "baseBranch": "feature/v2.23.0-auto-allow-switch",
+      "diffStat": "8 files changed, +777 -27",
+      "changedFiles": [
+        "web/src/api/client.ts",
+        "web/src/api/types.ts",
+        "web/src/components/mainsession/MainSessionView.test.tsx",
+        "web/src/components/mainsession/MainSessionView.tsx",
+        "web/src/components/mainsession/PermissionPolicyModal.test.tsx",
+        "web/src/components/mainsession/PermissionPolicyModal.tsx",
+        "web/src/components/mainsession/mainsession.css",
+        "web/src/components/mainsession/permissionPanels.css"
+      ],
+      "error": "",
+      "createdAt": "2026-12-26T08:07:23Z",
+      "endedAt": "2026-12-26T08:11:53Z",
+      "elapsedMs": 269000
+    }
+  ]
+}

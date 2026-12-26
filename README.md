@@ -14,7 +14,7 @@
 ![pnpm](https://img.shields.io/badge/package_manager-pnpm-f69220.svg)
 ![Python](https://img.shields.io/badge/python-3.9%2B-blue.svg)
 ![PRs welcome](https://img.shields.io/badge/PRs-welcome-ff69b4.svg)
-![Version](https://img.shields.io/badge/version-2.22.0-55d6c2.svg)
+![Version](https://img.shields.io/badge/version-2.23.0-55d6c2.svg)
 
 > **看见 AI 团队，把事做完。**<br>
 > 谁在干 · 干到哪 · 交付了什么，一眼看清。
@@ -35,8 +35,9 @@ Agent Office 是本地优先的多 Agent 编排工作台。协调者负责任务
 
 传统零构建演示页面仍保留，包括像素办公室、Trace Lab、Mission Control、Workbench 和星环大屏。它们仍可作为旧入口、书签、兼容页面和本地模拟使用；主产品则必须按下面的步骤安装依赖并构建 React 工作台，“零构建”不再符合当前默认入口的实际情况。
 
-## 近期更新（v1.93 → v2.22.0）
+## 近期更新（v1.93 → v2.23.0）
 
+- **权限总开关「自动允许」（v2.23.0）**：工作台不再被「需要你确认」弹窗打断——权限面板顶部总开关卡片 + 主会话 Composer 快捷开关，默认关闭；开启后主会话与后台 Agent 的工具权限请求直接自动放行（含高风险，UI 琥珀警示），关闭即恢复逐项确认；切换写入哈希审计链；总开关存于独立 `agent-permissions-settings.json`，不受旧版 host 进程重写影响。
 - **Observatory UI 重构（v2.22.0）**：苹果风格 · 星穹观测台——「星辰记录过去，而我推倒重演。」新四芒北极星品牌标；瓷白 / 深空极光星点画布；Liquid Glass 两层材质（玻璃只用于侧栏/顶栏/导航/Composer/命令面板/sheet，内容卡片实底高对比）；单行玻璃指挥顶栏（⌘K 搜索胶囊 + 墨黑主 CTA）；Apple 分段导航；两行星体侧栏；主会话编辑式大标题 + 琥珀星线审批决策卡 + 浮层玻璃输入框；工作树画廊卡片与玻璃 sheet；Spotlight 命令面板（品牌页脚）；全部弹窗与视图统一新语言；深色模式、390px 移动端与 reduced-motion 全适配。
 - **瘦身：旧 agent 日志归档（v2.21.0–v2.21.1）**：retention 新增旧日志归档——默认保留最新 120 个文件 / 14 天内日志，其余先打包为 `~/.agent-office/archive/logs-<时间>.tar.gz` 并校验成员数/名称/size 后才移除原文件（失败不动原文件；`logKeepFiles` / `logArchiveDays` 可配，`0/0` 关闭）；候选含数字轮转备份 `*.log.1` / `.log.2` 等；本机执行后 `code/logs` 507 MB → 63 MB（净省约 364 MB，旧日志可从归档恢复）。
 - **功能打磨（v2.20.0）**：命令面板查询同时命中命令与运行时，精确/前缀匹配的命令排在运行之前且不会被 50 条上限截断（输入 `T` 仍能看到「多仓 Task Folder」）；清理预览按后端返回的保留原因展示细分（「12 个会自动保留：含未合入提交 12」，未知归「其他原因」）；清理体积统计增加 50000 文件遍历上限；主会话修复既有 `exhaustive-deps` 警告，`pnpm lint` 达到 0 error / 0 warning。

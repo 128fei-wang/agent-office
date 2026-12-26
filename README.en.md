@@ -14,7 +14,7 @@
 ![pnpm](https://img.shields.io/badge/package_manager-pnpm-f69220.svg)
 ![Python](https://img.shields.io/badge/python-3.9%2B-blue.svg)
 ![PRs welcome](https://img.shields.io/badge/PRs-welcome-ff69b4.svg)
-![Version](https://img.shields.io/badge/version-2.22.0-55d6c2.svg)
+![Version](https://img.shields.io/badge/version-2.23.0-55d6c2.svg)
 
 > **See the AI team. Ship the work.**<br>
 > Who's on it · How far · What shipped.
@@ -35,8 +35,9 @@ The default `/` entry is the **React 18 + TypeScript + Vite 6 + pnpm + Zustand**
 
 The traditional zero-build demo pages remain available, including the pixel office, Trace Lab, Mission Control, Workbench and Star Ring. They still serve as legacy entries, bookmarks, compatibility pages and local simulations. The main product, however, requires installing dependencies and building the React workspace as described below; "zero build" is no longer an accurate description of the default entry.
 
-## Recent updates (v1.93 → v2.22.0)
+## Recent updates (v1.93 → v2.23.0)
 
+- **Permission master switch "Auto-allow" (v2.23.0)**: no more "needs your confirmation" popups interrupting the workbench — a toggle card at the top of the permissions panel plus a quick switch in the main-session composer, off by default; when on, tool permission requests from main and background agent sessions are auto-allowed (including high-risk tools, with an amber warning); when off, per-request confirmation resumes; every toggle is written to the hash-chained audit log; the switch lives in its own `agent-permissions-settings.json`, so older host processes rewriting the main permissions file cannot reset it.
 - **Observatory UI redesign (v2.22.0)**: Apple-grade "star observatory" workbench — *"Stars record the past; I push it to replay."* A four-point north-star brand mark; porcelain / deep-space canvas with faint aurora and static stars; two-layer Liquid Glass (glass only on sidebar, top bar, segmented nav, composer, command palette and sheets; content cards stay solid and high-contrast); single-row glass command bar (⌘K search pill + ink primary CTA); two-line star-orb run list; editorial session title, amber-rail approval card and floating glass composer; worktree gallery cards and glass sheet; Spotlight-style command palette with a brand footer; every dialog and view restyled with dark mode, 390px mobile and reduced-motion support.
 - **Slimming: old agent log archiving (v2.21.0–v2.21.1)**: retention now archives old per-run logs — by default the newest 120 files / 14 days stay, the rest are packed into `~/.agent-office/archive/logs-<stamp>.tar.gz`, verified (member count/names/sizes) and only then removed (any failure leaves originals intact; `logKeepFiles` / `logArchiveDays` configurable, `0/0` disables); numeric rotation backups (`*.log.1`, `.log.2`, ...) are included; on this machine `code/logs` went from 507 MB to 63 MB (about 364 MB saved, old logs recoverable from the archive).
 - **Polish (v2.20.0)**: when a command-palette query matches both commands and runs, exact/prefix commands now sort before runs and are never dropped by the 50-item cap (typing `T` still shows "多仓 Task Folder"); the cleanup preview breaks down retained runs by reason from the backend (`N 个会自动保留：含未合入提交 N`, unknown keys grouped as "其他原因"); reclaimable size traversal is capped at 50,000 files; the main session view fixes its `exhaustive-deps` warning, so `pnpm lint` is 0 error / 0 warning.

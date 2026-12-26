@@ -68,8 +68,8 @@
 - **API / 前端**：`GET/POST /agent-sessions/permissions/settings`（非布尔 400 `invalid_settings`；开启时清理等待中请求并返回 `resolvedPending`）；`PermissionPolicyModal` 总开关卡片（默认关闭、开启琥珀警示）+ `MainSessionView` Composer 快捷开关（同步、失败提示）+ 开启时前端自动 `allow` 兜底（去重）；CSS 仅用 `var(--ao-*)`。
 - **工作台作业**：T2230-1（`disp-208e498ca9c6` → `2bc6fc7`，5 文件 +342 -0）、T2230-2（`disp-622c8a405ae8` → `d996629`，8 文件 +777 -27）由 Claude Code Worker 并行完成并经主线程复测 accept。
 - **独立复验（2026-12-26，干净 worktree，修复提交 `425bbbe`）**：`python3 -m unittest discover -s tests` **1270 项 OK（504.731s）**；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564，work.html 14009 ≤ 14009）；`web/` 相对 `de70f3b` 无改动，`bash scripts/check-web.sh` 结果沿用（typecheck、131 个测试文件 / 1671 项 Vitest、lint OK、format:check、build、mock E2E + 20 套真实 bridge E2E，全绿）。
-- **发布门禁与部署**：待回填。
-- **尚未完成（如实列出）**：待回填。
+- **发布门禁与部署（2026-12-26）**：`release-gate.sh` 在修复提交 `7d59804` 的干净 worktree 上 `RELEASE GATE: PASS (2.23.0)` **3/3 轮**（约 35.3 分钟；Python 三轮 1270 项 OK 498.001s / 500.377s / 497.108s、45/45 浏览器自检页 37.3s / 37.2s / 36.3s、S8 bootId=a0b8f969；首轮门禁 `de70f3b` 亦 3/3 PASS，因下述缺陷修复后重跑，以修复提交为准）；`feature/v2.23.0-auto-allow-switch` 与 `fix/v2.23.0-auto-allow-settings-file` 合入 `dev`（`2c54544`），`sync-local.sh` 同步 2.23.0；真实入口 5173：初始 `GET /agent-sessions/permissions/settings` → `{"autoAllowAll": false}`、面板「已关闭」、Composer 快捷开关关；面板开启 → 「已开启」+ 琥珀警示（含高风险）、API `true`、`agent-permissions-settings.json`（0600）为 `true` 且旧 host 写回审计后仍为 `true`、快捷开关同步开；快捷关闭 → API/文件 `false`、面板回「已关闭」；开启瞬间等待中的高风险管理请求（会话 `ags-7fd124896ccb`，只读 `ls` 命令）被自动放行（审计 `auto_allow_all on` → `resolved allow/once` → `auto_allow_all off`）；最终总开关保持关闭；`verify_2140…2200` 符合、`final_sweep.sh` 全绿（full_walk 17/17 errors=0、ux_audit 13 界面 unnamed=0/overflow=0、perf tNav=77ms、重连后 bridge bootId=f49fff63e14872b6）；截图见 `docs/evidence/workbench/v2.23.0/`。
+- **尚未完成（如实列出）**：总开关覆盖主会话/后台 Agent 会话的工具权限请求（不覆盖 worker dispatch、发布门禁等其它审批）；开启时含高风险一律自动放行（用户授权语义，UI 有琥珀警示）；升级前已启动的旧版 host 进程对新请求仍按旧逻辑弹确认（前端总开关开启时对当前选中会话有自动 `allow` 兜底，本次真实入口验证中旧 host 会话即再次弹出下一条请求），重启会话/新会话后由新 host 直接自动放行且不弹窗；旧 host 写回 `agent-permissions.json` 不影响独立设置文件；未改动 `bridge.py` 与既有 `rules/audit` 数据；旧 `dev-*.html` 与兼容页未改；其它同 v2.22.0。
 
 ## 2.22.0 验收证据（2026-12-26）
 
