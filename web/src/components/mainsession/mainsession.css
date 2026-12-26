@@ -3572,3 +3572,10 @@
     width: 100%;
   }
 }
+
+/* ---- Observatory QA fix (v2.22.0) ----
+ * Thread is a scrolling flex column: cards with overflow:hidden would otherwise
+ * shrink below their content (auto min-size becomes 0) when the thread overflows. */
+.ao-main-session-thread > * {
+  flex-shrink: 0;
+}
