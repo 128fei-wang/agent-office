@@ -22,9 +22,50 @@ body {
   font-size: var(--ao-text-base);
   line-height: 1.5;
   color: var(--ao-text);
-  background: var(--ao-bg);
+  background: var(--ao-canvas);
+  background-attachment: fixed;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
+  font-synthesis: none;
+  letter-spacing: -0.005em;
+}
+
+::selection {
+  background: var(--ao-selection-bg);
+  color: var(--ao-selection-fg);
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--ao-border) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  border: 3px solid transparent;
+  border-radius: var(--ao-radius-pill);
+  background: var(--ao-border);
+  background-clip: padding-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--ao-faint);
+  background-clip: padding-box;
+}
+
+h1,
+h2,
+h3,
+h4 {
+  letter-spacing: -0.022em;
 }
 
 button,
@@ -98,7 +139,8 @@ pre {
   display: grid;
   grid-template-columns: var(--ao-sidebar-width) minmax(0, 1fr);
   overflow: hidden;
-  background: var(--ao-bg);
+  background: var(--ao-canvas);
+  background-attachment: fixed;
 }
 
 .ao-main {
@@ -245,6 +287,69 @@ pre {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+}
+
+/* ---- Observatory shared primitives (v2.22.0) ---- */
+.ao-glass {
+  background: var(--ao-glass-bg);
+  border: 1px solid var(--ao-glass-border);
+  box-shadow: var(--ao-glass-shadow);
+  -webkit-backdrop-filter: blur(var(--ao-glass-blur)) saturate(180%);
+  backdrop-filter: blur(var(--ao-glass-blur)) saturate(180%);
+}
+
+.ao-display {
+  font-family: var(--ao-font-display);
+  letter-spacing: -0.012em;
+}
+
+.ao-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 var(--ao-space-2);
+  border: 1px solid var(--ao-border-soft);
+  border-radius: var(--ao-radius-xs);
+  background: var(--ao-surface-muted);
+  color: var(--ao-muted);
+  font-family: var(--ao-font-sans);
+  font-size: var(--ao-text-xs);
+  font-weight: 600;
+  line-height: 1;
+}
+
+@keyframes ao-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes ao-sheet-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes ao-star-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.55;
+    transform: scale(0.86);
   }
 }
 
