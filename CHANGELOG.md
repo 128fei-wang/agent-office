@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.22.0] - 2026-12-26
+
+### Observatory UI 重构：苹果风格 · 星穹观测台（v2.22.0）
+
+- **设计基础（T1）**：`tokens.css` 全套新 token（保留全部旧名：圆角 9/13/20/28/pill、双层柔影、玻璃 `--ao-glass-*`、星象 `--ao-gold`/`--ao-gradient-accent`、墨黑 CTA `--ao-ink/--ao-on-ink/--ao-on-accent`、编辑衬线 `--ao-font-display`、弹簧动效 `--ao-ease-spring`）；`global.css` 瓷白/深空极光星点画布、选区、细滚动条、`.ao-glass/.ao-display/.ao-kbd` 与 sheet/星体动效；`theme.ts` 深色 theme-color `#07080c`。
+- **Shell（T2220-1）**：新 `BrandMark` 四芒北极星徽标；顶栏变 56px 单行玻璃指挥条（标题+状态星点，常用工具统一圆形图标钮、⌘K 搜索胶囊、墨黑「新建运行」主 CTA）；导航变 Apple 分段玻璃控件；侧栏玻璃材质 + 两行星体列表 + 选中行星线；状态栏半透明细条。
+- **主会话（T2220-2）**：编辑式大标题头部、quiet 工具栏（墨黑主按钮）；审批决策卡从橙框改为实底「任务控制卡」（琥珀星线 + 风险胶囊 + 代码块 + 强调允许/文字拒绝）；空气感对话与工具卡；浮层玻璃 Composer；空态品牌诗「星辰记录过去，而我推倒重演。」；修复审批卡在滚动 flex 列中被压缩（`flex-shrink: 0`）。
+- **工作树/面板（T2220-3）**：玻璃工作树 sheet + 画廊卡片（状态星线、hover 上浮、分段筛选、搜索 pill、墨黑「发起竞速」/「创建运行」）；Spotlight 玻璃命令面板（⌘K 键帽、分组、品牌页脚）；共享 Modal 浮影/模糊遮罩/sheet 入场动画；交付卡统一。
+- **浮层皮肤（T2220-4 / T2220-5）**：AI 同事、Needs You、邮箱、外部 Agent、主机、多仓、Issues、健康、Inspector；时间线、工作流、生态中心、历史、Live、归档、审阅、Stream、Gates、Threads、Queue、Retry、Goals、Checkpoints 统一实底卡片/玻璃功能层/编辑式标题/星点空态语言。
+- **开发作业**：T2220-1（`disp-ea492668918f` → `90f366c`）、T2220-2（`disp-bcae0798cc5f` → `c331acd`）、T2220-3（`disp-eb9dc5b38a4c` → `a4b476d`）、T2220-4（`disp-bda158683cef` → `0fbcaf2`）、T2220-5（`disp-767b6469c9f8` → `753ab99`）由 Claude Code Worker 并行完成，主线程复测 accept；主线程 QA 修复审批卡 flex 压缩（`2cc03e7`）。设计功课与计划：`docs/workbench/UI_REDESIGN_OBSERVATORY.md`。
+- **验证（2.22.0）**：在提交 `aedb681` 的干净 worktree 独立复验：`python3 -m unittest discover -s tests` **1261 项 OK（710.278s）**；`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1661 项 Vitest**、lint 0 error / 0 warning、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009）。首轮 check-web 发现 Worker 皮肤的 `text-transform: uppercase` 使 `innerText` 变为「外部 AGENT 结果」导致 external-agent E2E 失败 → 移除 14 处大写变换后全绿。
+
 ## [2.21.1] - 2026-12-25
 
 ### 瘦身 follow-up：旧日志归档纳入轮转备份 `*.log.N`（v2.21.1）

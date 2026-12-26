@@ -158,7 +158,12 @@ export function HostsPanel({ active, panelId, tabId }: HostsPanelProps) {
       ) : null}
 
       {!loading && loaded && !error && hosts.length === 0 ? (
-        <div className="ao-remote-state">还没有可用的主机记录。</div>
+        <div className="ao-remote-state">
+          <span className="ao-empty-star" aria-hidden="true">
+            ✦
+          </span>
+          <span>还没有可用的主机记录。</span>
+        </div>
       ) : null}
 
       {hosts.length > 0 ? (

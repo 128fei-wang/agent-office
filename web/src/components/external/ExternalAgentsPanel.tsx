@@ -517,7 +517,10 @@ export function ExternalAgentsPanel({
 
             {safeAgents.length === 0 ? (
               <p className="ao-external-empty" data-testid="external-agents-empty">
-                还没有外部 Agent 接入
+                <span className="ao-empty-star" aria-hidden="true">
+                  ✦
+                </span>
+                <span>还没有外部 Agent 接入</span>
               </p>
             ) : (
               <div className="ao-external-list">
@@ -663,7 +666,10 @@ export function ExternalAgentsPanel({
 
             {sortedTasks.length === 0 ? (
               <p className="ao-external-empty" data-testid="external-tasks-empty">
-                还没有任务
+                <span className="ao-empty-star" aria-hidden="true">
+                  ✦
+                </span>
+                <span>还没有任务</span>
               </p>
             ) : (
               <div className="ao-external-list">

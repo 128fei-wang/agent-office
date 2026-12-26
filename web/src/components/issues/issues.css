@@ -679,3 +679,411 @@
     width: 100%;
   }
 }
+
+/* ---- Observatory skin (v2.22.0) ---- */
+.ao-issues-header {
+  padding: 22px 24px 18px;
+  border-bottom: 1px solid var(--ao-border-soft);
+  background: transparent;
+}
+
+.ao-issues-heading h2 {
+  font-family: var(--ao-font-display);
+  font-size: 22px;
+  font-weight: 650;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+}
+
+.ao-issues-heading p {
+  margin-top: 6px;
+  color: var(--ao-muted);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.ao-issues-close {
+  width: 34px;
+  height: 34px;
+  border-color: transparent;
+  background: var(--ao-surface-muted);
+  color: var(--ao-muted);
+  transition:
+    background-color var(--ao-dur-fast) var(--ao-ease-spring),
+    color var(--ao-dur-fast) var(--ao-ease-spring),
+    transform var(--ao-dur-fast) var(--ao-ease-spring);
+}
+
+.ao-issues-close:hover:not(:disabled) {
+  border-color: transparent;
+  background: var(--ao-hover);
+  color: var(--ao-text);
+  transform: scale(1.04);
+}
+
+.ao-issues-body {
+  gap: 16px;
+  padding: 16px 24px 24px;
+}
+
+.ao-issues-filter {
+  gap: 12px;
+  padding: 14px;
+  border-color: var(--ao-border-soft);
+  border-radius: 16px;
+  background: var(--ao-surface);
+  box-shadow: var(--ao-shadow-sm);
+}
+
+.ao-issues-field label {
+  color: var(--ao-muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.ao-issues-field input,
+.ao-issues-field select,
+.ao-issues-field textarea {
+  min-height: 38px;
+  padding: 8px 12px;
+  border: 1px solid transparent;
+  border-radius: var(--ao-radius-md);
+  background: var(--ao-surface-muted);
+  font-size: 13px;
+  transition:
+    background-color var(--ao-dur-fast) var(--ao-ease-spring),
+    border-color var(--ao-dur-fast) var(--ao-ease-spring),
+    box-shadow var(--ao-dur-fast) var(--ao-ease-spring);
+}
+
+.ao-issues-field input:hover:not(:disabled),
+.ao-issues-field select:hover:not(:disabled),
+.ao-issues-field textarea:hover:not(:disabled) {
+  border-color: var(--ao-border-soft);
+}
+
+.ao-issues-field input:focus-visible,
+.ao-issues-field select:focus-visible,
+.ao-issues-field textarea:focus-visible {
+  outline: none;
+  border-color: var(--ao-accent-border);
+  background: var(--ao-surface);
+  box-shadow: var(--ao-focus-ring);
+}
+
+.ao-issues-primary {
+  min-height: 38px;
+  padding: 8px 18px;
+  border-color: transparent;
+  border-radius: var(--ao-radius-pill);
+  background: var(--ao-ink);
+  color: var(--ao-on-ink);
+  font-size: 12.5px;
+  font-weight: 600;
+  box-shadow: var(--ao-shadow-sm);
+  transition:
+    background-color var(--ao-dur-fast) var(--ao-ease-spring),
+    transform var(--ao-dur-fast) var(--ao-ease-spring),
+    box-shadow var(--ao-dur-fast) var(--ao-ease-spring);
+}
+
+.ao-issues-primary:hover:not(:disabled) {
+  background: var(--ao-ink);
+  transform: translateY(-1px);
+  box-shadow: var(--ao-shadow-md);
+}
+
+.ao-issues-primary:active:not(:disabled) {
+  transform: translateY(0);
+  box-shadow: var(--ao-shadow-sm);
+}
+
+.ao-issues-workspace {
+  gap: 16px;
+}
+
+.ao-issues-list-pane,
+.ao-issues-detail-pane {
+  gap: 12px;
+  padding: 16px;
+  border-color: var(--ao-border-soft);
+  border-radius: 18px;
+  background: var(--ao-surface);
+  box-shadow: var(--ao-shadow-sm);
+}
+
+.ao-issues-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 28px 16px;
+  border: 1px dashed var(--ao-border);
+  border-radius: 16px;
+  background: var(--ao-surface-muted);
+  color: var(--ao-muted);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.ao-issues-state .ao-empty-star {
+  display: inline-flex;
+  color: var(--ao-gold);
+  font-size: 18px;
+  line-height: 1;
+  text-shadow: 0 0 12px color-mix(in srgb, var(--ao-gold) 45%, transparent);
+}
+
+.ao-issues-state > span:not(.ao-empty-star) {
+  color: var(--ao-text);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+.ao-issues-state.is-loading {
+  border-style: solid;
+  border-color: transparent;
+  background: var(--ao-accent-soft);
+  color: var(--ao-accent);
+}
+
+.ao-issues-state.is-error {
+  display: block;
+  border: 1px solid var(--ao-danger-soft);
+  background: var(--ao-danger-soft);
+  color: var(--ao-danger);
+  text-align: left;
+}
+
+.ao-issues-page-hint {
+  padding: 10px 12px;
+  border-color: transparent;
+  border-radius: 12px;
+  background: var(--ao-warning-soft);
+  color: var(--ao-warning);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.ao-issues-inline-status {
+  color: var(--ao-muted);
+  font-size: 12px;
+}
+
+.ao-issues-list {
+  gap: 8px;
+}
+
+.ao-issues-item {
+  gap: 6px;
+  padding: 12px 14px;
+  border: 1px solid var(--ao-border-soft);
+  border-radius: 14px;
+  background: var(--ao-surface-raised);
+  box-shadow: var(--ao-shadow-sm);
+  transition:
+    transform var(--ao-dur-fast) var(--ao-ease-spring),
+    box-shadow var(--ao-dur-fast) var(--ao-ease-spring),
+    border-color var(--ao-dur-fast) var(--ao-ease-spring),
+    background-color var(--ao-dur-fast) var(--ao-ease-spring);
+}
+
+.ao-issues-item:hover:not(:disabled) {
+  border-color: var(--ao-border);
+  background: var(--ao-surface-raised);
+  transform: translateY(-1px);
+  box-shadow: var(--ao-shadow-card);
+}
+
+.ao-issues-item.is-selected {
+  border-color: var(--ao-accent-border);
+  background: color-mix(in srgb, var(--ao-accent) 7%, var(--ao-surface-raised));
+  box-shadow:
+    var(--ao-shadow-card),
+    inset 3px 0 0 var(--ao-accent);
+}
+
+.ao-issues-item > strong {
+  color: var(--ao-text);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.ao-issues-number {
+  color: var(--ao-muted);
+  font-family: var(--ao-font-mono);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.ao-issues-state-tag {
+  min-height: 22px;
+  padding: 0 9px;
+  border-color: transparent;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.ao-issues-state-tag.is-open {
+  border-color: transparent;
+  background: var(--ao-success-soft);
+  color: var(--ao-success);
+}
+
+.ao-issues-state-tag.is-closed {
+  border-color: transparent;
+  background: var(--ao-purple-soft);
+  color: var(--ao-purple);
+}
+
+.ao-issues-item-excerpt {
+  color: var(--ao-muted);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.ao-issues-label {
+  min-height: 22px;
+  padding: 0 9px;
+  border-color: transparent;
+  background: var(--ao-surface-muted);
+  color: var(--ao-text-2);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.ao-issues-detail-title {
+  font-family: var(--ao-font-display);
+  font-size: 20px;
+  font-weight: 650;
+  line-height: 1.3;
+  letter-spacing: -0.02em;
+}
+
+.ao-issues-detail-head strong {
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 1.45;
+}
+
+.ao-issues-detail-meta {
+  color: var(--ao-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.ao-issues-link {
+  min-height: 32px;
+  padding: 0 12px;
+  border-color: var(--ao-accent-border);
+  border-radius: var(--ao-radius-pill);
+  background: var(--ao-accent-soft);
+  color: var(--ao-accent);
+  font-size: 11.5px;
+  font-weight: 600;
+  transition:
+    background-color var(--ao-dur-fast) var(--ao-ease-spring),
+    color var(--ao-dur-fast) var(--ao-ease-spring);
+}
+
+.ao-issues-link:hover {
+  background: var(--ao-selected);
+  color: var(--ao-accent-hover);
+}
+
+.ao-issues-untrusted {
+  padding: 12px 14px;
+  border-color: transparent;
+  border-radius: 12px;
+  background: var(--ao-warning-soft);
+  color: var(--ao-warning);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.ao-issues-excerpt {
+  padding: 12px 14px;
+  border-color: var(--ao-border-soft);
+  border-radius: 12px;
+  background: var(--ao-code-bg);
+  color: var(--ao-text-2);
+  font-size: 12px;
+  line-height: 1.65;
+}
+
+.ao-issues-existing-link {
+  padding: 10px 12px;
+  border-color: var(--ao-accent-border);
+  border-radius: 12px;
+  background: var(--ao-accent-soft);
+  font-size: 12.5px;
+}
+
+.ao-issues-create-form {
+  gap: 12px;
+  padding-top: 14px;
+  border-top-color: var(--ao-border-soft);
+}
+
+.ao-issues-confirm {
+  border-color: var(--ao-border-soft);
+  border-radius: 12px;
+  background: var(--ao-surface-muted);
+  font-size: 12.5px;
+}
+
+.ao-issues-success {
+  padding: 12px 14px;
+  border-color: transparent;
+  border-radius: 12px;
+  background: var(--ao-success-soft);
+  color: var(--ao-success);
+  font-size: 12.5px;
+}
+
+@media (max-width: 640px) {
+  .ao-issues-header {
+    padding: 16px 12px 12px;
+  }
+
+  .ao-issues-heading h2 {
+    font-size: 20px;
+  }
+
+  .ao-issues-close {
+    width: 44px;
+    height: 44px;
+  }
+
+  .ao-issues-body {
+    gap: 12px;
+    padding: 12px;
+  }
+
+  .ao-issues-filter {
+    padding: 12px;
+  }
+
+  .ao-issues-list-pane,
+  .ao-issues-detail-pane {
+    padding: 12px;
+  }
+
+  .ao-issues-field input,
+  .ao-issues-field select,
+  .ao-issues-field textarea,
+  .ao-issues-primary,
+  .ao-issues-item,
+  .ao-issues-link {
+    min-height: 44px;
+  }
+
+  .ao-issues-detail-title {
+    font-size: 18px;
+  }
+}

@@ -658,3 +658,290 @@
     flex: 1 1 100%;
   }
 }
+
+/* ---- Observatory skin (v2.22.0) ---- */
+
+.ao-thread-panel {
+  gap: 12px;
+  padding: 16px;
+  border-color: var(--ao-border-soft);
+  border-left: 3px solid var(--ao-accent);
+  border-radius: var(--ao-radius-md);
+  background: var(--ao-surface-raised);
+  box-shadow: var(--ao-shadow-card);
+}
+
+.ao-thread-eyebrow {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--ao-muted);
+}
+
+.ao-thread-title-row h3 {
+  font-family: var(--ao-font-display);
+  font-size: 20px;
+  font-weight: 650;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+}
+
+.ao-thread-id {
+  font-family: var(--ao-font-mono);
+  font-size: 11px;
+  color: var(--ao-faint);
+}
+
+.ao-thread-chip {
+  padding: 2px 9px;
+  border-color: transparent;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.ao-thread-chip.is-accent,
+.ao-thread-chip.is-status-running,
+.ao-thread-chip.is-status-starting,
+.ao-thread-chip.is-status-dispatched {
+  border-color: color-mix(in srgb, var(--ao-accent) 22%, transparent);
+}
+
+.ao-thread-chip.is-status-completed,
+.ao-thread-chip.is-status-done {
+  border-color: color-mix(in srgb, var(--ao-success) 22%, transparent);
+}
+
+.ao-thread-chip.is-status-failed {
+  border-color: color-mix(in srgb, var(--ao-danger) 22%, transparent);
+}
+
+.ao-thread-close {
+  min-height: 32px;
+  padding: 0 12px;
+  border-color: var(--ao-border-soft);
+  border-radius: var(--ao-radius-pill);
+  background: var(--ao-surface);
+  transition:
+    background-color var(--ao-dur-fast) var(--ao-ease-spring),
+    border-color var(--ao-dur-fast) var(--ao-ease-spring),
+    color var(--ao-dur-fast) var(--ao-ease-spring);
+}
+
+.ao-thread-close:hover {
+  border-color: var(--ao-border);
+  background: var(--ao-hover);
+  color: var(--ao-text);
+}
+
+.ao-thread-stop,
+.ao-thread-stop-confirm-button,
+.ao-thread-stop-cancel {
+  min-height: 34px;
+  padding: 0 14px;
+  border-radius: var(--ao-radius-pill);
+  transition:
+    background-color var(--ao-dur-fast) var(--ao-ease-spring),
+    border-color var(--ao-dur-fast) var(--ao-ease-spring),
+    color var(--ao-dur-fast) var(--ao-ease-spring);
+}
+
+.ao-thread-stop {
+  border-color: color-mix(in srgb, var(--ao-danger) 24%, transparent);
+  background: var(--ao-danger-soft);
+  color: var(--ao-danger);
+}
+
+.ao-thread-stop:hover:not(:disabled) {
+  border-color: var(--ao-danger);
+  background: color-mix(in srgb, var(--ao-danger) 16%, transparent);
+  color: var(--ao-danger);
+}
+
+.ao-thread-stop-confirm {
+  gap: 10px;
+  padding: 10px 12px;
+  border-color: color-mix(in srgb, var(--ao-danger) 30%, transparent);
+  border-radius: var(--ao-radius-md);
+  background: var(--ao-danger-soft);
+}
+
+.ao-thread-stop-confirm-button {
+  border-color: var(--ao-danger);
+  background: var(--ao-danger);
+  color: var(--ao-on-accent);
+}
+
+.ao-thread-stop-confirm-button:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--ao-danger) 86%, var(--ao-ink));
+  background: color-mix(in srgb, var(--ao-danger) 86%, var(--ao-ink));
+  color: var(--ao-on-accent);
+}
+
+.ao-thread-stop-cancel {
+  border-color: var(--ao-border-soft);
+  background: var(--ao-surface);
+  color: var(--ao-text-2);
+}
+
+.ao-thread-stop-cancel:hover:not(:disabled) {
+  border-color: var(--ao-border);
+  background: var(--ao-hover);
+  color: var(--ao-text);
+}
+
+.ao-thread-stop-feedback {
+  border-radius: var(--ao-radius-md);
+}
+
+.ao-thread-stop-feedback.is-success {
+  border-color: color-mix(in srgb, var(--ao-success) 24%, transparent);
+}
+
+.ao-thread-stop-feedback.is-error {
+  border-color: color-mix(in srgb, var(--ao-danger) 24%, transparent);
+}
+
+.ao-thread-stop-info {
+  border-color: var(--ao-border-soft);
+  border-radius: var(--ao-radius-md);
+  background: var(--ao-surface-muted);
+}
+
+.ao-thread-proof {
+  border-color: var(--ao-border-soft);
+  border-radius: var(--ao-radius-md);
+  background: var(--ao-surface);
+}
+
+.ao-thread-effective-permission {
+  border-color: var(--ao-border-soft);
+  border-radius: var(--ao-radius-md);
+  background: var(--ao-code-bg);
+}
+
+.ao-thread-timeline {
+  gap: 10px;
+}
+
+.ao-thread-meta {
+  font-family: var(--ao-font-mono);
+  font-size: 11px;
+  color: var(--ao-faint);
+}
+
+.ao-thread-empty {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--ao-muted);
+}
+
+.ao-thread-empty::before {
+  content: '✦' / '';
+  margin-right: 6px;
+  color: var(--ao-gold);
+}
+
+.ao-thread-tool,
+.ao-thread-log {
+  border-color: var(--ao-border-soft);
+  border-radius: var(--ao-radius-md);
+  background: var(--ao-code-bg);
+}
+
+.ao-thread-tool summary,
+.ao-thread-log summary {
+  padding: 10px 12px;
+  border-radius: var(--ao-radius-md);
+  transition: background-color var(--ao-dur-fast) var(--ao-ease-spring);
+}
+
+.ao-thread-tool summary:hover,
+.ao-thread-log summary:hover {
+  background: var(--ao-hover);
+}
+
+.ao-thread-command,
+.ao-thread-output,
+.ao-thread-log pre {
+  border-color: var(--ao-border-soft);
+  border-radius: var(--ao-radius-sm);
+  background: var(--ao-surface);
+}
+
+.ao-thread-followup {
+  gap: 10px;
+  border-top-color: var(--ao-border-soft);
+}
+
+.ao-thread-mode {
+  min-height: 32px;
+  padding: 0 12px;
+  border-color: var(--ao-border-soft);
+  border-radius: var(--ao-radius-pill);
+  background: var(--ao-surface);
+  transition:
+    background-color var(--ao-dur-fast) var(--ao-ease-spring),
+    border-color var(--ao-dur-fast) var(--ao-ease-spring),
+    color var(--ao-dur-fast) var(--ao-ease-spring);
+}
+
+.ao-thread-mode.is-active {
+  border-color: var(--ao-accent-border);
+  background: var(--ao-selected);
+  color: var(--ao-accent);
+  font-weight: 600;
+}
+
+.ao-thread-followup textarea {
+  border-color: var(--ao-border-soft);
+  border-radius: var(--ao-radius-md);
+  background: var(--ao-surface-muted);
+  transition:
+    border-color var(--ao-dur-fast) var(--ao-ease-spring),
+    box-shadow var(--ao-dur-fast) var(--ao-ease-spring),
+    background-color var(--ao-dur-fast) var(--ao-ease-spring);
+}
+
+.ao-thread-followup textarea:focus {
+  border-color: var(--ao-accent-border);
+  background: var(--ao-surface);
+  box-shadow: var(--ao-focus-ring);
+  outline: none;
+}
+
+.ao-thread-send {
+  min-height: 34px;
+  padding: 0 16px;
+  border-color: var(--ao-ink);
+  border-radius: var(--ao-radius-pill);
+  background: var(--ao-ink);
+  color: var(--ao-on-ink);
+  font-weight: 600;
+  transition:
+    background-color var(--ao-dur-fast) var(--ao-ease-spring),
+    border-color var(--ao-dur-fast) var(--ao-ease-spring),
+    color var(--ao-dur-fast) var(--ao-ease-spring),
+    transform var(--ao-dur-fast) var(--ao-ease-spring);
+}
+
+.ao-thread-send:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--ao-ink) 88%, var(--ao-accent));
+  background: color-mix(in srgb, var(--ao-ink) 88%, var(--ao-accent));
+  color: var(--ao-on-ink);
+}
+
+@media (max-width: 640px) {
+  .ao-thread-panel {
+    padding: var(--ao-space-3);
+  }
+
+  .ao-thread-close,
+  .ao-thread-mode,
+  .ao-thread-stop,
+  .ao-thread-stop-confirm-button,
+  .ao-thread-stop-cancel,
+  .ao-thread-send {
+    min-height: 44px;
+  }
+}

@@ -816,7 +816,12 @@ export function MailboxModal(props: MailboxModalProps) {
               })}
             </div>
           ) : (
-            <div className="ao-mailbox-empty is-compact">还没有活动 Run。</div>
+            <div className="ao-mailbox-empty is-compact">
+              <span className="ao-empty-star" aria-hidden="true">
+                ✦
+              </span>
+              还没有活动 Run。
+            </div>
           )}
         </section>
 
@@ -1050,12 +1055,18 @@ export function MailboxModal(props: MailboxModalProps) {
 
             {showNoRun ? (
               <div className="ao-mailbox-empty" data-testid="mailbox-empty">
-                请选择一个 Run 后查看邮箱。
+                <span className="ao-empty-star" aria-hidden="true">
+                  ✦
+                </span>
+                <span>请选择一个 Run 后查看邮箱。</span>
               </div>
             ) : null}
 
             {showMailboxEmpty ? (
               <div className="ao-mailbox-empty" data-testid="mailbox-empty">
+                <span className="ao-empty-star" aria-hidden="true">
+                  ✦
+                </span>
                 <span>
                   {filteredEmpty ? '当前筛选没有邮箱消息。' : '这个 Run 还没有邮箱消息。'}
                 </span>

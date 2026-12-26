@@ -1356,6 +1356,9 @@ export function SessionStream(props: SessionStreamProps) {
     return (
       <div className="ao-stream" data-testid="session-stream">
         <div className="ao-stream-state" role="status">
+          <span className="ao-stream-state-star" aria-hidden="true">
+            ✦
+          </span>
           <strong>还没有选中的运行</strong>
           <p>请选择一个运行，或使用“新建运行”创建任务。</p>
           <button type="button" className="ao-stream-retry" disabled={loading} onClick={onRetry}>
@@ -1719,6 +1722,9 @@ export function SessionStream(props: SessionStreamProps) {
 
       {!hasContent ? (
         <div className="ao-stream-state" data-testid="stream-empty">
+          <span className="ao-stream-state-star" aria-hidden="true">
+            ✦
+          </span>
           <p role="status">当前运行还没有会话内容。</p>
           <button
             type="button"

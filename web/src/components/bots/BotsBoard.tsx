@@ -536,6 +536,9 @@ export function BotsBoard({ open, onClose, onStartChat, editorComponent }: BotsB
                   </div>
                 ) : bots.length ? (
                   <p className="ao-bots-muted ao-bots-list-empty" data-testid="bots-list-empty">
+                    <span className="ao-empty-star" aria-hidden="true">
+                      ✦
+                    </span>
                     没有匹配的同事
                   </p>
                 ) : null}
@@ -742,9 +745,15 @@ export function BotsBoard({ open, onClose, onStartChat, editorComponent }: BotsB
                   </div>
                 ) : (
                   <div className="ao-bots-empty" data-testid="bots-empty">
+                    <span className="ao-empty-star" aria-hidden="true">
+                      ✦
+                    </span>
                     {bots.length === 0 ? (
                       <>
                         <p>还没有 AI 同事，点击「新建同事」开始</p>
+                        <p className="ao-empty-poem" aria-hidden="true">
+                          星辰记录过去，而我推倒重演。
+                        </p>
                         <button
                           type="button"
                           className="ao-bots-button is-primary"

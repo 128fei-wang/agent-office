@@ -321,6 +321,9 @@ export function AcceptanceReview({
 
       {visibleItems.length === 0 ? (
         <div className="ao-acceptance__empty" data-testid="acceptance-empty" role="status">
+          <span className="ao-acceptance__star" aria-hidden="true">
+            ✦
+          </span>
           暂无待验收任务
         </div>
       ) : (

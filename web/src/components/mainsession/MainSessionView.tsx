@@ -1357,6 +1357,9 @@ export function MainSessionView({
                 data-testid="main-session-onboarding"
               >
                 <div className="ao-main-session-onboarding__intro">
+                  <p className="ao-main-session-tagline" aria-hidden="true">
+                    星辰记录过去，而我推倒重演。
+                  </p>
                   <span className="ao-main-session-eyebrow">主 Agent 会话</span>
                   <h1 id={onboardingTitleId}>创建主会话</h1>
                   <p>选择工作区和本机 Agent，直接在当前工作区开展开发、测试与委派。</p>

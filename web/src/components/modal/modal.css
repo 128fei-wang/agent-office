@@ -8,8 +8,14 @@
   padding: var(--ao-space-4);
   overflow-x: hidden;
   overflow-y: auto;
-  background: var(--ao-backdrop);
+  /* Observatory glass backdrop: blurred dim layer + soft radial vignette. */
+  background:
+    radial-gradient(130% 100% at 50% 34%, transparent 46%, var(--ao-backdrop) 100%),
+    var(--ao-backdrop);
+  -webkit-backdrop-filter: blur(14px) saturate(140%);
+  backdrop-filter: blur(14px) saturate(140%);
   overscroll-behavior: contain;
+  animation: ao-fade-in var(--ao-dur-fast) var(--ao-ease-out);
 }
 
 .ao-modal-dialog {
@@ -20,17 +26,21 @@
   max-height: calc(100dvh - 32px);
   min-width: 0;
   overflow: hidden;
-  border: 1px solid var(--ao-border);
-  border-radius: var(--ao-radius-lg);
+  border: 1px solid var(--ao-border-soft);
+  border-radius: var(--ao-radius-xl);
   background: var(--ao-surface-raised);
   color: var(--ao-text);
-  box-shadow: var(--ao-shadow-lg);
+  box-shadow:
+    var(--ao-shadow-float),
+    inset 0 1px 0 var(--ao-glass-highlight);
   letter-spacing: 0;
   overflow-wrap: anywhere;
+  transform-origin: center;
+  animation: ao-sheet-in var(--ao-dur) var(--ao-ease-spring);
 }
 
 .ao-modal-dialog:focus-visible {
-  box-shadow: var(--ao-focus-ring), var(--ao-shadow-lg);
+  box-shadow: var(--ao-focus-ring), var(--ao-shadow-float);
 }
 
 .ao-modal--sm {
@@ -53,21 +63,31 @@
   flex: 0 0 auto;
   display: grid;
   place-items: center;
-  width: 32px;
-  height: 32px;
+  width: 34px;
+  height: 34px;
   padding: 0;
-  border: 1px solid transparent;
+  border: 0;
   border-radius: var(--ao-radius-pill);
   background: transparent;
   color: var(--ao-muted);
   font-size: var(--ao-text-lg);
   line-height: 1;
+  cursor: pointer;
+  transition:
+    transform var(--ao-dur) var(--ao-ease-spring),
+    background-color var(--ao-dur-fast) var(--ao-ease-out),
+    color var(--ao-dur-fast) var(--ao-ease-out);
 }
 
 .ao-modal-close:hover:not(:disabled) {
-  border-color: var(--ao-border);
   background: var(--ao-hover);
   color: var(--ao-text);
+  transform: rotate(90deg);
+}
+
+.ao-modal-close:focus-visible {
+  outline: none;
+  box-shadow: var(--ao-focus-ring);
 }
 
 @media (max-width: 640px) {
@@ -77,7 +97,7 @@
 
   .ao-modal-dialog {
     max-height: calc(100dvh - 24px);
-    border-radius: var(--ao-radius-md);
+    border-radius: var(--ao-radius-lg);
   }
 
   .ao-modal-close {

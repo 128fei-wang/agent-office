@@ -490,7 +490,7 @@ function DeliveryBody({
               {onRequestRework ? (
                 <button
                   type="button"
-                  className="ao-delivery-card__button"
+                  className="ao-delivery-card__button is-danger"
                   data-testid="delivery-request-rework"
                   disabled={reworkDisabled}
                   aria-busy={reworking || undefined}

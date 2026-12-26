@@ -6,7 +6,7 @@ export const THEME_STORAGE_KEY = 'agent-office.theme';
 // Mirrors --ao-bg in tokens.css for the browser chrome theme-color metadata.
 export const THEME_COLORS: Record<ResolvedTheme, string> = {
   light: '#f5f5f7',
-  dark: '#16171a'
+  dark: '#07080c'
 };
 
 const SYSTEM_DARK_QUERY = '(prefers-color-scheme: dark)';

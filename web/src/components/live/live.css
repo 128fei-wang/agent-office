@@ -575,3 +575,194 @@
     flex-wrap: wrap;
   }
 }
+
+/* ---- Observatory skin (v2.22.0) ---- */
+
+.ao-live-band {
+  border-bottom: 1px solid var(--ao-border-soft);
+  background: var(--ao-glass-bg);
+  -webkit-backdrop-filter: blur(var(--ao-glass-blur)) saturate(180%);
+  backdrop-filter: blur(var(--ao-glass-blur)) saturate(180%);
+}
+
+.ao-live-sync {
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+}
+
+.ao-live-sync[data-status='live'] .ao-live-dot {
+  box-shadow: 0 0 8px color-mix(in srgb, var(--ao-success) 60%, transparent);
+}
+
+.ao-live-sync[data-status='connecting'] .ao-live-dot,
+.ao-live-sync[data-status='reconnecting'] .ao-live-dot {
+  box-shadow: 0 0 8px color-mix(in srgb, var(--ao-warning) 60%, transparent);
+}
+
+.ao-live-sync[data-status='error'] .ao-live-dot {
+  box-shadow: 0 0 8px color-mix(in srgb, var(--ao-danger) 60%, transparent);
+}
+
+.ao-live-updated {
+  font-variant-numeric: tabular-nums;
+}
+
+.ao-live-divider {
+  background: var(--ao-border-soft);
+}
+
+.ao-live-label {
+  font-size: 11px;
+  color: var(--ao-muted);
+}
+
+.ao-live-value {
+  font-size: 12px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.ao-live-timer-value {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ao-live-progress-track {
+  border-radius: var(--ao-radius-pill);
+  background: var(--ao-surface-muted);
+  box-shadow: inset 0 0 0 1px var(--ao-border-soft);
+}
+
+.ao-live-progress-counts {
+  font-size: 11px;
+  color: var(--ao-text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.ao-live-current {
+  font-size: 11px;
+}
+
+.ao-live-current.is-accent .ao-live-current-dot {
+  box-shadow: 0 0 8px color-mix(in srgb, var(--ao-accent) 60%, transparent);
+}
+
+.ao-live-ticker-label {
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+}
+
+.ao-live-ticker-time {
+  font-family: var(--ao-font-mono);
+  font-size: 11px;
+  color: var(--ao-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.ao-live-toggle {
+  min-height: 30px;
+  padding: 0 12px;
+  border-color: var(--ao-border-soft);
+  border-radius: var(--ao-radius-pill);
+  background: var(--ao-surface);
+  color: var(--ao-text-2);
+  font-size: 11.5px;
+  transition:
+    background-color var(--ao-dur-fast) var(--ao-ease-spring),
+    border-color var(--ao-dur-fast) var(--ao-ease-spring),
+    color var(--ao-dur-fast) var(--ao-ease-spring);
+}
+
+.ao-live-toggle:hover {
+  border-color: var(--ao-border);
+  background: var(--ao-hover);
+  color: var(--ao-text);
+}
+
+.ao-live-toggle[aria-expanded='true'] {
+  border-color: var(--ao-accent-border);
+  background: var(--ao-selected);
+  color: var(--ao-accent);
+}
+
+.ao-live-badge {
+  border: 1px solid var(--ao-border-soft);
+  background: var(--ao-surface-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.ao-live-toggle[aria-expanded='true'] .ao-live-badge {
+  border-color: transparent;
+  background: var(--ao-surface);
+  color: var(--ao-accent);
+}
+
+.ao-live-activity-panel {
+  border-top-color: var(--ao-border-soft);
+}
+
+.ao-live-activity-head strong {
+  font-weight: 650;
+  letter-spacing: 0.01em;
+}
+
+.ao-live-activity-list {
+  gap: 4px;
+}
+
+.ao-live-activity-list.is-live {
+  border-radius: var(--ao-radius-md);
+  background: var(--ao-accent-soft);
+}
+
+.ao-live-activity-item {
+  padding: 6px 10px;
+  border: 1px solid var(--ao-border-soft);
+  border-radius: var(--ao-radius-sm);
+  background: var(--ao-surface);
+  transition:
+    background-color var(--ao-dur-fast) var(--ao-ease-spring),
+    border-color var(--ao-dur-fast) var(--ao-ease-spring);
+}
+
+.ao-live-activity-item:hover {
+  border-color: var(--ao-border);
+  background: var(--ao-hover);
+}
+
+.ao-live-activity-title {
+  font-weight: 650;
+}
+
+.ao-live-activity-duration {
+  font-family: var(--ao-font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ao-live-activity-time {
+  font-family: var(--ao-font-mono);
+  font-size: 11px;
+  color: var(--ao-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.ao-live-activity-empty::before {
+  content: '✦' / '';
+  margin-right: 5px;
+  color: var(--ao-gold);
+}
+
+.ao-live-empty-text {
+  font-size: 12px;
+  color: var(--ao-muted);
+}
+
+@media (max-width: 640px) {
+  .ao-live-toggle {
+    min-height: 40px;
+    padding: 0 var(--ao-space-3);
+  }
+}

@@ -409,7 +409,12 @@ export function WorkerPlacementPanel({ active, panelId, tabId }: WorkerPlacement
           </div>
         </div>
         {loaded && hosts.length === 0 && !loading ? (
-          <div className="ao-remote-state">暂无可用的 Worker 目标主机信息。</div>
+          <div className="ao-remote-state">
+            <span className="ao-empty-star" aria-hidden="true">
+              ✦
+            </span>
+            <span>暂无可用的 Worker 目标主机信息。</span>
+          </div>
         ) : null}
         {hosts.length > 0 ? (
           <>

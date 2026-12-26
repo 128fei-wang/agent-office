@@ -342,3 +342,182 @@
     min-height: 44px;
   }
 }
+
+/* ---- Observatory skin (v2.22.0) ---- */
+
+.ao-retry-card {
+  border-radius: var(--ao-radius-lg);
+}
+
+.ao-retry-header {
+  border-bottom-color: var(--ao-border-soft);
+}
+
+.ao-retry-kicker {
+  font-family: var(--ao-font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  color: var(--ao-muted);
+}
+
+.ao-retry-header h2 {
+  font-family: var(--ao-font-display);
+  font-size: 22px;
+  font-weight: 650;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+}
+
+.ao-retry-header p {
+  margin-top: 6px;
+  font-size: 12.5px;
+  color: var(--ao-muted);
+}
+
+.ao-retry-close {
+  border-radius: var(--ao-radius-pill);
+  transition:
+    background-color var(--ao-dur-fast) var(--ao-ease-spring),
+    border-color var(--ao-dur-fast) var(--ao-ease-spring),
+    color var(--ao-dur-fast) var(--ao-ease-spring);
+}
+
+.ao-retry-close:hover:not(:disabled) {
+  border-color: var(--ao-border-soft);
+  background: var(--ao-hover);
+}
+
+.ao-retry-body {
+  gap: var(--ao-space-4);
+}
+
+.ao-retry-summary {
+  gap: 10px;
+  padding: 14px;
+  border-color: var(--ao-border-soft);
+  border-radius: var(--ao-radius-md);
+  background: var(--ao-surface-muted);
+}
+
+.ao-retry-summary-head h3 {
+  font-size: 14px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.ao-retry-status {
+  padding: 2px 9px;
+  border-color: transparent;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.ao-retry-status.is-failed,
+.ao-retry-status.is-stopped {
+  border-color: color-mix(in srgb, var(--ao-danger) 24%, transparent);
+}
+
+.ao-retry-status.is-completed,
+.ao-retry-status.is-done {
+  border-color: color-mix(in srgb, var(--ao-success) 24%, transparent);
+}
+
+.ao-retry-identity code {
+  font-family: var(--ao-font-mono);
+  font-size: 11.5px;
+}
+
+.ao-retry-dispatch-error,
+.ao-retry-dispatch-summary {
+  border-top-color: var(--ao-border-soft);
+}
+
+.ao-retry-field label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ao-text-2);
+}
+
+.ao-retry-field input,
+.ao-retry-field select,
+.ao-retry-field textarea {
+  border-color: var(--ao-border-soft);
+  border-radius: var(--ao-radius-md);
+  background: var(--ao-surface-muted);
+  transition:
+    border-color var(--ao-dur-fast) var(--ao-ease-spring),
+    box-shadow var(--ao-dur-fast) var(--ao-ease-spring),
+    background-color var(--ao-dur-fast) var(--ao-ease-spring);
+}
+
+.ao-retry-field input:focus,
+.ao-retry-field select:focus,
+.ao-retry-field textarea:focus {
+  border-color: var(--ao-accent-border);
+  background: var(--ao-surface);
+  box-shadow: var(--ao-focus-ring);
+  outline: none;
+}
+
+.ao-retry-field input:disabled,
+.ao-retry-field select:disabled,
+.ao-retry-field textarea:disabled {
+  background: var(--ao-surface-muted);
+  color: var(--ao-muted);
+}
+
+.ao-retry-hint {
+  font-size: 11.5px;
+  color: var(--ao-muted);
+}
+
+.ao-retry-error {
+  border-color: color-mix(in srgb, var(--ao-danger) 24%, transparent);
+  border-radius: var(--ao-radius-md);
+}
+
+.ao-retry-actions {
+  border-top-color: var(--ao-border-soft);
+  background: var(--ao-surface-muted);
+}
+
+.ao-retry-button {
+  min-height: 34px;
+  padding: 0 16px;
+  border-color: var(--ao-border-soft);
+  border-radius: var(--ao-radius-pill);
+  background: var(--ao-surface);
+  color: var(--ao-text-2);
+  font-weight: 600;
+  transition:
+    background-color var(--ao-dur-fast) var(--ao-ease-spring),
+    border-color var(--ao-dur-fast) var(--ao-ease-spring),
+    color var(--ao-dur-fast) var(--ao-ease-spring),
+    transform var(--ao-dur-fast) var(--ao-ease-spring);
+}
+
+.ao-retry-button:hover:not(:disabled) {
+  border-color: var(--ao-border);
+  background: var(--ao-hover);
+  color: var(--ao-text);
+}
+
+.ao-retry-button.is-primary {
+  border-color: var(--ao-ink);
+  background: var(--ao-ink);
+  color: var(--ao-on-ink);
+}
+
+.ao-retry-button.is-primary:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--ao-ink) 88%, var(--ao-accent));
+  background: color-mix(in srgb, var(--ao-ink) 88%, var(--ao-accent));
+  color: var(--ao-on-ink);
+}
+
+@media (max-width: 640px) {
+  .ao-retry-actions .ao-retry-button {
+    min-height: 44px;
+  }
+}

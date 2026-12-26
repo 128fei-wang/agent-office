@@ -136,8 +136,39 @@ function HealthSectionView({ baseId, sectionKey, section }: HealthSectionViewPro
         </p>
       ) : null}
 
+      {counts ? (
+        <div className="ao-health-metrics" aria-hidden="true">
+          <div className="ao-health-metric">
+            <strong>{counts.total}</strong>
+            <span>检查项</span>
+          </div>
+          <div className="ao-health-metric is-ok">
+            <strong>{counts.ok}</strong>
+            <span>通过</span>
+          </div>
+          <div className="ao-health-metric is-warn">
+            <strong>{counts.warn}</strong>
+            <span>提醒</span>
+          </div>
+          <div className="ao-health-metric is-error">
+            <strong>{counts.error}</strong>
+            <span>错误</span>
+          </div>
+          <div className="ao-health-metric is-muted">
+            <strong>{counts.skip}</strong>
+            <span>跳过</span>
+          </div>
+          {counts.unknown > 0 ? (
+            <div className="ao-health-metric is-warn">
+              <strong>{counts.unknown}</strong>
+              <span>未知</span>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
       {countText ? (
-        <p className="ao-health-counts" data-testid="health-section-counts">
+        <p className="ao-health-counts ao-visually-hidden" data-testid="health-section-counts">
           {countText}
         </p>
       ) : null}
@@ -152,7 +183,10 @@ function HealthSectionView({ baseId, sectionKey, section }: HealthSectionViewPro
           ))
         ) : (
           <p className="ao-health-section-empty" data-testid="health-section-empty">
-            无检查项
+            <span className="ao-empty-star" aria-hidden="true">
+              ✦
+            </span>
+            <span>无检查项</span>
           </p>
         )}
       </div>
@@ -317,7 +351,10 @@ export function HealthPanel({
 
           {!busy && !normalizedReport && !errorText ? (
             <div className="ao-health-state" data-testid="health-empty">
-              暂无健康检查结果，点击刷新开始检查
+              <span className="ao-empty-star" aria-hidden="true">
+                ✦
+              </span>
+              <span>暂无健康检查结果，点击刷新开始检查</span>
             </div>
           ) : null}
 

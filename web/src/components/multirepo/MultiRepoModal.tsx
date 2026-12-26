@@ -1412,7 +1412,10 @@ export function MultiRepoModal({ open, onClose }: MultiRepoModalProps) {
 
               {!showProjectsLoading && !projectsError && projects.length === 0 ? (
                 <div className="ao-multi-state" data-testid="multi-repo-projects-empty">
-                  暂无多仓项目，输入父目录扫描创建
+                  <span className="ao-empty-star" aria-hidden="true">
+                    ✦
+                  </span>
+                  <span>暂无多仓项目，输入父目录扫描创建</span>
                 </div>
               ) : null}
 
@@ -1649,7 +1652,10 @@ export function MultiRepoModal({ open, onClose }: MultiRepoModalProps) {
 
                   {!foldersLoading && !foldersError && taskFolders.length === 0 ? (
                     <div className="ao-multi-state" data-testid="multi-repo-task-folders-empty">
-                      暂无 Task Folder，输入分支名创建第一个
+                      <span className="ao-empty-star" aria-hidden="true">
+                        ✦
+                      </span>
+                      <span>暂无 Task Folder，输入分支名创建第一个</span>
                     </div>
                   ) : null}
 
@@ -1714,7 +1720,12 @@ export function MultiRepoModal({ open, onClose }: MultiRepoModalProps) {
               </div>
 
               {!selectedFolder ? (
-                <div className="ao-multi-state">选择一个 Task Folder 查看成员状态与操作。</div>
+                <div className="ao-multi-state">
+                  <span className="ao-empty-star" aria-hidden="true">
+                    ✦
+                  </span>
+                  <span>选择一个 Task Folder 查看成员状态与操作。</span>
+                </div>
               ) : (
                 <>
                   <div className="ao-multi-inspect-head">
