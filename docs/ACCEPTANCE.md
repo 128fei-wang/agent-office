@@ -65,7 +65,7 @@
 - **设计基础**：`tokens.css` 新 token（保留旧名）；`global.css` 画布/极光/星点/glass/kbd/motion；`theme.ts` 深色 `#07080c`；组件 CSS 零新增硬编码颜色（`var(--ao-*)` 全量）。
 - **表面重构**：T2220-1 Shell（`BrandMark`、单行玻璃顶栏、分段导航、玻璃侧栏、状态栏）；T2220-2 主会话 + Composer（编辑式头部、星体审批卡、浮层 Composer、品牌诗；QA 修复审批卡 flex 压缩）；T2220-3 工作树看板、Spotlight 命令面板、新建运行、共享 Modal、交付卡；T2220-4/5 浮层皮肤 A/B（bots/needsyou/mailbox/external/remote/multirepo/issues/health/inspector 与 timeline/workflows/ecosystem/history/live/runarchive/review/stream/gates/threads/queue/retry/goals/checkpoints）。
 - **工作台作业**：T2220-1（`disp-ea492668918f` → `90f366c`，7 文件 +1382 -4）、T2220-2（`disp-bcae0798cc5f` → `c331acd`，7 文件 +2541 -2）、T2220-3（`disp-eb9dc5b38a4c` → `a4b476d`，7 文件 +573 -261）、T2220-4（`disp-bda158683cef` → `0fbcaf2`，24 文件 +4394 -20）、T2220-5（`disp-767b6469c9f8` → `753ab99`，19 文件 +4075 -1）由 Claude Code Worker 并行完成并经主线程复测 accept；主线程 QA 修复 `2cc03e7`（审批卡 `flex-shrink: 0`）。
-- **独立复验（2026-12-26）**：待回填。
+- **独立复验（2026-12-26，提交 `aedb681` 的干净 worktree）**：`python3 -m unittest discover -s tests` **1261 项 OK（710.278s）**；`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1661 项 Vitest**、lint 0 error / 0 warning、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009）。首轮 check-web 抓到 `text-transform: uppercase` 导致 `innerText` 大小写变化（external-agent E2E「外部 Agent 结果」）→ 移除皮肤段 14 处大写变换后全绿；另一次 writes E2E 等待超时为环境时序 flake，清理残留进程后重跑全绿。
 - **发布门禁与部署**：待回填。
 - **尚未完成（如实列出）**：待回填。
 

@@ -10,7 +10,7 @@
 - **工作树/面板（T2220-3）**：玻璃工作树 sheet + 画廊卡片（状态星线、hover 上浮、分段筛选、搜索 pill、墨黑「发起竞速」/「创建运行」）；Spotlight 玻璃命令面板（⌘K 键帽、分组、品牌页脚）；共享 Modal 浮影/模糊遮罩/sheet 入场动画；交付卡统一。
 - **浮层皮肤（T2220-4 / T2220-5）**：AI 同事、Needs You、邮箱、外部 Agent、主机、多仓、Issues、健康、Inspector；时间线、工作流、生态中心、历史、Live、归档、审阅、Stream、Gates、Threads、Queue、Retry、Goals、Checkpoints 统一实底卡片/玻璃功能层/编辑式标题/星点空态语言。
 - **开发作业**：T2220-1（`disp-ea492668918f` → `90f366c`）、T2220-2（`disp-bcae0798cc5f` → `c331acd`）、T2220-3（`disp-eb9dc5b38a4c` → `a4b476d`）、T2220-4（`disp-bda158683cef` → `0fbcaf2`）、T2220-5（`disp-767b6469c9f8` → `753ab99`）由 Claude Code Worker 并行完成，主线程复测 accept；主线程 QA 修复审批卡 flex 压缩（`2cc03e7`）。设计功课与计划：`docs/workbench/UI_REDESIGN_OBSERVATORY.md`。
-- **验证（2.22.0）**：待回填。
+- **验证（2.22.0）**：在提交 `aedb681` 的干净 worktree 独立复验：`python3 -m unittest discover -s tests` **1261 项 OK（710.278s）**；`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1661 项 Vitest**、lint 0 error / 0 warning、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009）。首轮 check-web 发现 Worker 皮肤的 `text-transform: uppercase` 使 `innerText` 变为「外部 AGENT 结果」导致 external-agent E2E 失败 → 移除 14 处大写变换后全绿。
 
 ## [2.21.1] - 2026-12-25
 

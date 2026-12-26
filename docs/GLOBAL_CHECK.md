@@ -663,10 +663,10 @@ bash scripts/deep-check.sh
 
 ## 2.22.0（2026-12-26）
 
-最近一次本机结果（2026-12-26，2.22.0）：Python 全量待回填；前端待回填；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在干净 worktree 执行。
+最近一次本机结果（2026-12-26，2.22.0）：Python 全量 1261 项 OK；前端 131 文件 / 1661 项 Vitest + 20 套真实 bridge E2E 通过、lint 0 warning；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在提交 `aedb681` 的干净 worktree 执行。
 - 新增（2.22.0，Observatory UI 重构）：`tokens.css`/`global.css` 新设计系统（玻璃材质/星象/墨黑 CTA/编辑衬线/弹簧动效/深空画布）；`BrandMark` 北极星标；Shell（单行玻璃顶栏、分段导航、玻璃侧栏、状态栏）；主会话（编辑式头部、星体审批卡、浮层 Composer、品牌诗）；工作树看板/Spotlight 命令面板/共享 Modal/新建运行/交付卡；全部浮层与视图皮肤统一；`bridge.py` 未改动。
-- Python 全量（2026-12-26）：待回填。
-- 前端检查（2026-12-26）：待回填。
+- Python 全量（2026-12-26）：`python3 -m unittest discover -s tests` **1261 项 OK（710.278s）**。
+- 前端检查（2026-12-26）：`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1661 项 Vitest**、lint 0 error / 0 warning、format:check、build、mock E2E + **20 套真实 bridge E2E**）；首轮失败定位 `text-transform: uppercase` 改动 innerText 大小写 → 移除 14 处后全绿；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
 - 三轮发布门禁（2026-12-26）：待回填。
 - 部署与真实入口走查（2026-12-26）：待回填。
 - 2.22.0 尚未完成：待回填。
