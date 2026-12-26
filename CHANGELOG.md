@@ -10,7 +10,7 @@
 - **前端**：权限面板（`PermissionPolicyModal`）顶部新增「自动允许所有权限请求」总开关卡片（默认关闭；开启时琥珀警示「含高风险」）；主会话 Composer 底部新增「自动允许」快捷开关（与面板同步、开启琥珀高亮、失败内联提示）；总开关开启时前端对当前会话未解决权限请求做一次自动 `allow` 兜底（`requestId` 去重防循环）。
 - **测试**：`tests/test_agent_permissions.py` + `tests/test_agent_chat.py` 新增 7 项（默认关闭 / 开启自动放行含高风险 / 关闭恢复等待 / 开启清理等待中请求 / 非布尔校验 / 审计 / 持久化）；`tests.test_agent_permissions + test_agent_chat + test_agent_chat_v187 + test_needs_you` 41 项通过；`mainsession` 32 文件 / 375 项通过（+10）。
 - **开发作业**：T2230-1（`disp-208e498ca9c6` → `2bc6fc7`，5 文件 +342 -0）、T2230-2（`disp-622c8a405ae8` → `d996629`，8 文件 +777 -27）由 Claude Code Worker 并行完成，主线程复测 accept。
-- **验证（2.23.0）**：待回填。
+- **验证（2.23.0）**：干净 worktree 独立复验——`python3 -m unittest discover -s tests` **1268 项 OK（714.164s）**；`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1671 项 Vitest**、lint OK、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）；三轮发布门禁与部署见 `docs/ACCEPTANCE.md` / `docs/GLOBAL_CHECK.md`。
 
 ## [2.22.0] - 2026-12-26
 
