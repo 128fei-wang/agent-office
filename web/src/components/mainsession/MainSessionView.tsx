@@ -41,6 +41,7 @@ import type { HandoffNewSessionInput } from './handoffUtils';
 import { useMainSessionActivityStore } from './mainSessionActivityStore';
 import {
   buildSessionDiffOverview,
+  extractPermissionEntries,
   formatActionError,
   formatAgentAvailability,
   formatAgentReason,
@@ -109,6 +110,10 @@ function wrapperResult<T>(promise: Promise<T>): Promise<LoadResult<T>> {
     (value) => ({ ok: true, value }),
     (error: unknown) => ({ ok: false, error })
   );
+}
+
+function isFailedSettingsResponse(value: unknown): boolean {
+  return Boolean(value) && typeof value === 'object' && (value as { ok?: unknown }).ok === false;
 }
 
 function readStoredSelectedSessionId(): string {
@@ -212,6 +217,8 @@ export function MainSessionView({
   const resumeInFlightRef = useRef<Set<string>>(new Set());
   const interruptInFlightRef = useRef<Set<string>>(new Set());
   const permissionInFlightRef = useRef<Set<string>>(new Set());
+  const autoPermissionSubmittedRef = useRef<Set<string>>(new Set());
+  const autoAllowInFlightRef = useRef(false);
   const sendInFlightRef = useRef<Set<string>>(new Set());
   const pollGenerationRef = useRef(0);
   const pollTokenRef = useRef(0);
@@ -253,6 +260,9 @@ export function MainSessionView({
   const [localPermissionDecisions, setLocalPermissionDecisions] = useState<Record<string, string>>(
     {}
   );
+  const [autoAllowAll, setAutoAllowAll] = useState(false);
+  const [autoAllowBusy, setAutoAllowBusy] = useState(false);
+  const [autoAllowError, setAutoAllowError] = useState('');
   const [headerError, setHeaderError] = useState<HeaderErrorState | null>(null);
   const [dismissedSessionErrors, setDismissedSessionErrors] = useState<Record<string, boolean>>({});
   const [stopConfirming, setStopConfirming] = useState(false);
@@ -955,33 +965,91 @@ export function MainSessionView({
     setDiffLoading(false);
   }
 
-  async function respondPermission(
-    requestId: string,
-    decision: PermissionDecision,
-    scope?: string
-  ): Promise<void> {
-    const sessionId = selectedSessionId;
-    if (!sessionId) throw new Error('未选择会话');
-    const key = `${sessionId}:${requestId}`;
-    if (permissionInFlightRef.current.has(key)) return;
-    permissionInFlightRef.current.add(key);
+  const respondPermission = useCallback(
+    async (requestId: string, decision: PermissionDecision, scope?: string): Promise<void> => {
+      const sessionId = selectedSessionId;
+      if (!sessionId) throw new Error('未选择会话');
+      const key = `${sessionId}:${requestId}`;
+      if (permissionInFlightRef.current.has(key)) return;
+      permissionInFlightRef.current.add(key);
+      try {
+        const body: { decision: PermissionDecision; scope?: PermissionScope } = { decision };
+        if (scope === 'once' || scope === 'session' || scope === 'project' || scope === 'user') {
+          body.scope = scope;
+        }
+        const response = await api.respondAgentSessionPermission(sessionId, requestId, body);
+        if (!mountedRef.current) return;
+        if (response.session?.id) applySessionSummary(response.session);
+        if (selectedIdRef.current === sessionId) {
+          setLocalPermissionDecisions((previous) => ({
+            ...previous,
+            [requestId]: decision
+          }));
+          setHeaderError(null);
+        }
+      } finally {
+        permissionInFlightRef.current.delete(key);
+      }
+    },
+    [applySessionSummary, selectedSessionId]
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    async function loadPermissionSettings(): Promise<void> {
+      if (typeof api.getPermissionSettings !== 'function') return;
+      try {
+        const response = await api.getPermissionSettings();
+        if (cancelled || !mountedRef.current) return;
+        const settings = response?.settings;
+        setAutoAllowAll(Boolean(settings && settings.autoAllowAll === true));
+      } catch {
+        if (cancelled || !mountedRef.current) return;
+        setAutoAllowAll(false);
+      }
+    }
+    void loadPermissionSettings();
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedSessionId]);
+
+  useEffect(() => {
+    if (!autoAllowAll || !selectedSessionId) return;
+    const pending = extractPermissionEntries(events).filter(
+      (entry) => !entry.resolved && !autoPermissionSubmittedRef.current.has(entry.requestId)
+    );
+    for (const entry of pending) {
+      autoPermissionSubmittedRef.current.add(entry.requestId);
+      void respondPermission(entry.requestId, 'allow').catch(() => {});
+    }
+  }, [autoAllowAll, events, respondPermission, selectedSessionId]);
+
+  async function toggleAutoAllowAll(): Promise<void> {
+    if (autoAllowBusy || autoAllowInFlightRef.current) return;
+    if (typeof api.setPermissionSettings !== 'function') {
+      setAutoAllowError('切换失败，请重试');
+      return;
+    }
+    const next = !autoAllowAll;
+    autoAllowInFlightRef.current = true;
+    setAutoAllowBusy(true);
+    setAutoAllowError('');
     try {
-      const body: { decision: PermissionDecision; scope?: PermissionScope } = { decision };
-      if (scope === 'once' || scope === 'session' || scope === 'project' || scope === 'user') {
-        body.scope = scope;
-      }
-      const response = await api.respondAgentSessionPermission(sessionId, requestId, body);
+      const response = await api.setPermissionSettings({ autoAllowAll: next });
       if (!mountedRef.current) return;
-      if (response.session?.id) applySessionSummary(response.session);
-      if (selectedIdRef.current === sessionId) {
-        setLocalPermissionDecisions((previous) => ({
-          ...previous,
-          [requestId]: decision
-        }));
-        setHeaderError(null);
-      }
+      if (isFailedSettingsResponse(response)) throw new Error('permission settings failed');
+      const settings = response?.settings;
+      const value =
+        settings && typeof settings.autoAllowAll === 'boolean' ? settings.autoAllowAll : next;
+      setAutoAllowAll(value);
+      setAutoAllowError('');
+    } catch {
+      if (!mountedRef.current) return;
+      setAutoAllowError('切换失败，请重试');
     } finally {
-      permissionInFlightRef.current.delete(key);
+      autoAllowInFlightRef.current = false;
+      if (mountedRef.current) setAutoAllowBusy(false);
     }
   }
 
@@ -2064,6 +2132,30 @@ export function MainSessionView({
                               : '主 Agent 运行中，发送的消息会排队等待当前回合结束'}
                         </span>
                       ) : null}
+                      <span className={`ao-main-session-auto-allow${autoAllowAll ? ' is-on' : ''}`}>
+                        <span>自动允许</span>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={autoAllowAll}
+                          aria-label="自动允许所有权限请求"
+                          className={`ao-switch ao-switch--compact${autoAllowAll ? ' is-on' : ''}`}
+                          data-testid="main-session-auto-allow-switch"
+                          disabled={autoAllowBusy}
+                          onClick={() => void toggleAutoAllowAll()}
+                        >
+                          <span className="ao-switch__knob" aria-hidden="true" />
+                        </button>
+                      </span>
+                      {autoAllowError ? (
+                        <span
+                          className="ao-main-session-auto-allow__error"
+                          role="alert"
+                          data-testid="main-session-auto-allow-error"
+                        >
+                          {autoAllowError}
+                        </span>
+                      ) : null}
                       <span className="ao-main-session-composer__hint">
                         权限：{formatPermissionMode(selectedSession.permissionMode, true)} · 模型：
                         {selectedSession.model || '默认'}
@@ -2234,6 +2326,11 @@ export function MainSessionView({
           onClose={() => setPermissionsOpen(false)}
           sessionId={selectedSession.id}
           workspaceId={selectedSession.workspaceId}
+          autoAllowAll={autoAllowAll}
+          onAutoAllowAllChange={(value) => {
+            setAutoAllowAll(value);
+            setAutoAllowError('');
+          }}
         />
       ) : null}
       {selectedSession ? (
