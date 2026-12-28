@@ -51,6 +51,7 @@
 | 2026-12-26 | Observatory UI QA（5174 预览）：主会话审批卡「需要你确认」 | 卡片被压缩成 38px 高，正文/命令/按钮被 `overflow:hidden` 裁掉（滚动 flex 列中 `min-height` 归 0 被 shrink） | `.ao-main-session-thread > * { flex-shrink: 0 }` | 高 | v2.22.0（主线程 QA `2cc03e7`） | 已修复（卡片高度 38→338px，截图确认完整显示） | `wt/ui-v2/main-light.png` |
 | 2026-12-26 | Observatory UI 独立复验：`check-web.sh` external-agent E2E | Worker 皮肤给 Needs You 分组标题加 `text-transform: uppercase`，浏览器 `innerText` 变为「外部 AGENT 结果」与 E2E「外部 Agent 结果」不匹配 | 移除皮肤段 14 处 `text-transform: uppercase`，保留原始大小写 | 中 | v2.22.0（主线程 QA `aedb681`） | 已修复（check-web 20/20 真实 bridge E2E 全绿；门禁 3/3） | `wt/v2220-checkweb3.log`、`wt/v2220-gate.log` |
 | 2026-12-26 | 自动允许总开关首轮部署后真实入口验证（5173） | 开启总开关后旧版 host 进程（v2.22.0 内存代码，会话 `ags-7fd124896ccb`）写回权限审计时重写 `agent-permissions.json`，旧 `_load/_save` 丢失内嵌 `settings`，总开关被静默重置为关闭 | 总开关改存独立 `agent-permissions-settings.json`（0600），旧内嵌 `settings` 仅兼容回退；补 2 项回归测试 | 高 | v2.23.0（主线程修复 `425bbbe`） | 已修复（真实入口复验：开启后旧 host 写回审计仍为 `true`；关闭恢复 `false`；门禁 3/3） | `wt/func/verify_v2230.cjs`、`wt/v2230-gate2.log` |
+| 2026-12-28 | v2.24.0 部署后真实入口走查（5173，用户已手动开启自动允许） | 主会话视图对已退出旧会话历史里残留的未解决权限条目也发起自动 allow，宿主不在 → `POST …/permissions/<id>` 返回 503 控制台噪音（探测 `consoleErrors` 0→1） | 前端自动应答兜底仅对 `status === "waiting_permission"` 的当前会话生效，并加回归测试 | 中 | v2.24.0（主线程修复 `e18aee5`） | 已修复（重新部署后只读走查与 final_sweep 全部 `consoleErrors=0`；最终门禁 3/3） | `wt/func/verify_v2240.cjs`、`wt/v2240-gate6.log` |
 
 ## 开工前预判观察项（重点验证，未发生不记入上表）
 
