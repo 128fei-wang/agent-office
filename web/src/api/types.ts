@@ -2295,14 +2295,83 @@ export interface PermissionRuleResponse {
   rule?: PermissionRule;
 }
 
+export interface AgentPermissionForecastTool {
+  toolKey: string;
+  count: number;
+  highRisk: number;
+  allowed?: number;
+  denied?: number;
+  autoAllowed?: number;
+}
+
+export interface AgentPermissionForecastPredicted {
+  ifAutoAllowAll: { autoAllowed: number; autoAllowedHighRisk: number };
+  ifSafeOnly: { autoAllowed: number; stillAsk: number };
+}
+
+export interface AgentPermissionForecast {
+  windowDays: number;
+  scopeUsed: 'session' | 'all';
+  sampleSize: number;
+  confidence: 'none' | 'low' | 'medium' | 'high';
+  requests: number;
+  highRisk: number;
+  allowed: number;
+  denied: number;
+  autoAllowed: number;
+  autoAllowedHighRisk: number;
+  avgDecisionSeconds: number | null;
+  byTool: AgentPermissionForecastTool[];
+  predicted: AgentPermissionForecastPredicted;
+  generatedAt: string;
+}
+
+export interface AgentTrustReceiptTool {
+  toolKey: string;
+  count: number;
+  highRisk: number;
+}
+
+export interface AgentTrustReceipt {
+  startedAt: string;
+  endedAt: string;
+  durationSeconds: number;
+  predictedRequests: number;
+  predictedHighRisk: number;
+  actualAutoAllowed: number;
+  actualHighRisk: number;
+  byTool?: AgentTrustReceiptTool[];
+  reason: 'user' | 'expired';
+}
+
 export interface AgentPermissionSettings {
   autoAllowAll: boolean;
+  autoAllowHighRisk?: boolean;
+  trustUntil?: string | null;
+  trustRemainingSeconds?: number | null;
+  trustExpired?: boolean;
+  lastReceipt?: AgentTrustReceipt | null;
 }
 
 export interface AgentPermissionSettingsResponse {
   ok: boolean;
   settings: AgentPermissionSettings;
   resolvedPending?: number;
+  forecast?: AgentPermissionForecast | null;
+  receipt?: AgentTrustReceipt | null;
+}
+
+export interface AgentPermissionForecastResponse {
+  ok: boolean;
+  forecast: AgentPermissionForecast;
+}
+
+export interface AgentPermissionSettingsBody {
+  autoAllowAll: boolean;
+  autoAllowHighRisk?: boolean;
+  ttlMinutes?: number | null;
+  sessionId?: string;
+  windowDays?: number;
 }
 
 export interface PermissionAuditEntry {

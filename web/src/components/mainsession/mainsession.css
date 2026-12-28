@@ -3669,3 +3669,37 @@
   line-height: 1.4;
   overflow-wrap: anywhere;
 }
+
+.ao-main-session-trust-mode,
+.ao-main-session-trust-countdown,
+.ao-main-session-trust-notice,
+.ao-main-session-trust-receipt {
+  min-width: 0;
+  font-size: 11px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.ao-main-session-trust-mode {
+  padding: 1px 8px;
+  border-radius: var(--ao-radius-pill);
+  background: var(--ao-warning-soft);
+  color: var(--ao-warning);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.ao-main-session-trust-countdown {
+  color: var(--ao-accent);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.ao-main-session-trust-notice {
+  color: var(--ao-warning);
+  font-weight: 600;
+}
+
+.ao-main-session-trust-receipt {
+  color: var(--ao-muted);
+}

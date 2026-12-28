@@ -99,7 +99,9 @@ import type {
   WorkflowWebhookTokenResponse,
   Workspace,
   AgentEvent,
+  AgentPermissionForecastResponse,
   AgentPermissionResponseInput,
+  AgentPermissionSettingsBody,
   AgentPermissionSettingsResponse,
   AgentSessionAgentsResponse,
   AgentSessionDiffResponse,
@@ -1161,12 +1163,26 @@ export const api = {
     ),
   getPermissionSettings: () =>
     request<AgentPermissionSettingsResponse>('/agent-sessions/permissions/settings'),
-  setPermissionSettings: (body: { autoAllowAll: boolean }) =>
+  setPermissionSettings: (body: AgentPermissionSettingsBody) =>
     request<AgentPermissionSettingsResponse>('/agent-sessions/permissions/settings', {
       method: 'POST',
       body,
       timeoutMs: 15000
     }),
+  getPermissionForecast: (params: { sessionId?: string; windowDays?: number } = {}) => {
+    const query = new URLSearchParams();
+    if (params.sessionId) query.set('sessionId', params.sessionId);
+    if (typeof params.windowDays === 'number' && Number.isFinite(params.windowDays)) {
+      query.set('windowDays', String(params.windowDays));
+    }
+    const suffix = query.toString() ? `?${query.toString()}` : '';
+    return request<AgentPermissionForecastResponse>(
+      `/agent-sessions/permissions/forecast${suffix}`,
+      {
+        timeoutMs: 15000
+      }
+    );
+  },
   getAgentSessionAudit: (id: string, params: { limit?: number; cursor?: string } = {}) => {
     const query = new URLSearchParams();
     query.set('limit', String(params.limit ?? 50));
