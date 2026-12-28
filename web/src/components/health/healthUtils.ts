@@ -1,4 +1,5 @@
 import { formatTime } from '../../utils/format';
+import type { RetentionRunReport } from '../../api/types';
 
 export type HealthCheckStatus = 'ok' | 'warn' | 'error' | 'skip';
 
@@ -490,4 +491,122 @@ export function formatHealthDetails(details: unknown): string | null {
   } catch {
     return '详情无法序列化';
   }
+}
+
+const BYTE_UNITS = ['KB', 'MB', 'GB', 'TB'] as const;
+
+function nonNegativeNumber(value: unknown): number {
+  if (typeof value === 'number' && Number.isFinite(value)) return Math.max(0, value);
+  if (typeof value === 'string' && value.trim()) {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) return Math.max(0, parsed);
+  }
+  return 0;
+}
+
+export function formatBytes(value: unknown): string {
+  const bytes = nonNegativeNumber(value);
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  let scaled = bytes;
+  let unitIndex = -1;
+  do {
+    scaled /= 1024;
+    unitIndex += 1;
+  } while (scaled >= 1024 && unitIndex < BYTE_UNITS.length - 1);
+  const rounded = Math.round(scaled * 10) / 10;
+  const text = Number.isInteger(rounded) ? rounded.toFixed(0) : rounded.toFixed(1);
+  return `${text} ${BYTE_UNITS[unitIndex]}`;
+}
+
+function nestedGovernance(report: RetentionRunReport): Record<string, unknown> | null {
+  return asRecord(report.governance);
+}
+
+function nestedCount(
+  governance: Record<string, unknown> | null,
+  key: string,
+  field: 'wouldDelete' | 'deleted'
+): number | null {
+  if (!governance) return null;
+  const bucket = asRecord(governance[key]);
+  if (!bucket) return null;
+  const value = bucket[field];
+  if (field === 'deleted' && Array.isArray(value)) return value.length;
+  if (typeof value === 'number' && Number.isFinite(value)) return Math.max(0, value);
+  return null;
+}
+
+function pickNumber(...values: unknown[]): number {
+  for (const value of values) {
+    if (typeof value === 'number' && Number.isFinite(value)) return Math.max(0, value);
+  }
+  return 0;
+}
+
+function pickCount(
+  direct: unknown,
+  governance: Record<string, unknown> | null,
+  key: string,
+  field: 'wouldDelete' | 'deleted'
+): number {
+  if (typeof direct === 'number' && Number.isFinite(direct)) return Math.max(0, direct);
+  return nestedCount(governance, key, field) ?? 0;
+}
+
+function normalizeErrorList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((entry) => (typeof entry === 'string' ? entry.trim() : String(entry ?? '').trim()))
+    .filter(Boolean);
+}
+
+function reportErrors(report: RetentionRunReport, governance: Record<string, unknown> | null) {
+  const direct = normalizeErrorList(report.errors);
+  if (direct.length > 0) return direct;
+  return normalizeErrorList(governance?.errors);
+}
+
+export function summarizeGovernanceReport(report: RetentionRunReport | null | undefined): string {
+  if (!report || typeof report !== 'object') return '';
+  const governance = nestedGovernance(report);
+  const dryRun = report.dryRun === true;
+  const errors = reportErrors(report, governance);
+  let text: string;
+
+  if (dryRun) {
+    const bytes = pickNumber(report.governanceWouldFreeBytes, governance?.wouldFreeBytes);
+    const archives = pickCount(report.archivesWouldPrune, governance, 'archives', 'wouldDelete');
+    const backups = pickCount(report.backupsWouldPrune, governance, 'backups', 'wouldDelete');
+    const bridgeStates = pickCount(
+      report.bridgeStatesWouldPrune,
+      governance,
+      'bridgeStates',
+      'wouldDelete'
+    );
+    const wouldArchive = pickNumber(report.logsWouldArchive);
+    const rotated = pickNumber(report.logsRotated);
+    text = `预览：可释放 ${formatBytes(bytes)}（归档 ${archives}、备份 ${backups}、桥状态 ${bridgeStates}）；日志将归档 ${wouldArchive} 个 / 轮转 ${rotated} 个`;
+  } else {
+    const bytes = pickNumber(report.governanceFreedBytes, governance?.freedBytes);
+    const archives = pickCount(report.archivesPruned, governance, 'archives', 'deleted');
+    const backups = pickCount(report.backupsPruned, governance, 'backups', 'deleted');
+    const bridgeStates = pickCount(
+      report.bridgeStatesPruned,
+      governance,
+      'bridgeStates',
+      'deleted'
+    );
+    const databasesBucket = governance ? asRecord(governance.databases) : null;
+    const vacuumed = pickNumber(report.databasesVacuumed, databasesBucket?.vacuumed);
+    const before = pickNumber(report.databaseBytesBefore, databasesBucket?.bytesBefore);
+    const after = pickNumber(report.databaseBytesAfter, databasesBucket?.bytesAfter);
+    const archived = pickNumber(report.logsArchived);
+    const rotated = pickNumber(report.logsRotated);
+    text = `已释放 ${formatBytes(bytes)}（归档 ${archives}、备份 ${backups}、桥状态 ${bridgeStates}、数据库 VACUUM ${vacuumed}：${formatBytes(before)} → ${formatBytes(after)}）；日志归档 ${archived} 个、轮转 ${rotated} 个`;
+  }
+
+  if (errors.length > 0) {
+    text += `；错误：${errors.join('；')}`;
+  }
+  return text;
 }

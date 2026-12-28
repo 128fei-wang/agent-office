@@ -1,9 +1,16 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { api } from '../../api/client';
+import type {
+  RetentionRunReport,
+  RetentionStorageCategory,
+  RetentionStorageSnapshot
+} from '../../api/types';
 import { Modal } from '../modal/Modal';
 import {
   checkDisplayName,
   checkStatusLabel,
   countHealthSection,
+  formatBytes,
   formatExtraHealthCounts,
   formatGeneratedAt,
   formatHealthCounts,
@@ -14,6 +21,7 @@ import {
   overallStatus,
   sectionOverallStatus,
   sectionTitle,
+  summarizeGovernanceReport,
   type HealthCheck,
   type HealthPanelProps,
   type HealthSection
@@ -30,6 +38,76 @@ export type {
 } from './healthUtils';
 
 const REFRESH_REJECTED_MESSAGE = '请检查服务状态后重试。';
+const GOVERNANCE_LOAD_ERROR = '数据治理加载失败';
+const GOVERNANCE_ACTION_ERROR = '数据治理操作失败，请重试';
+const GOVERNANCE_DESCRIPTION =
+  '管理本机存储占用；执行前先预览，确认后才会删除归档 / 备份 / 临时状态并 VACUUM 数据库';
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function readNumber(value: unknown): number {
+  if (typeof value === 'number' && Number.isFinite(value)) return Math.max(0, value);
+  if (typeof value === 'string' && value.trim()) {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) return Math.max(0, parsed);
+  }
+  return 0;
+}
+
+function normalizeStorageCategory(value: unknown): RetentionStorageCategory | null {
+  const row = asRecord(value);
+  if (!row) return null;
+  const key = typeof row.key === 'string' ? row.key.trim() : '';
+  if (!key) return null;
+  const label = typeof row.label === 'string' && row.label.trim() ? row.label.trim() : key;
+  const hint = typeof row.hint === 'string' ? row.hint : '';
+  return {
+    key,
+    label,
+    bytes: readNumber(row.bytes),
+    files: readNumber(row.files),
+    count: readNumber(row.count),
+    actionable: row.actionable === true,
+    hint
+  };
+}
+
+function extractStorageSnapshot(payload: unknown): RetentionStorageSnapshot {
+  const root = asRecord(payload);
+  if (!root) throw new Error('invalid storage response');
+  const source = asRecord(root.storage) ?? root;
+  const categories = Array.isArray(source.categories)
+    ? source.categories
+        .map(normalizeStorageCategory)
+        .filter((item): item is RetentionStorageCategory => item !== null)
+    : [];
+  const totalBytes =
+    source.totalBytes !== undefined
+      ? readNumber(source.totalBytes)
+      : categories.reduce((sum, item) => sum + item.bytes, 0);
+  const totalFiles =
+    source.totalFiles !== undefined
+      ? readNumber(source.totalFiles)
+      : categories.reduce((sum, item) => sum + item.files, 0);
+  return {
+    generatedAt: typeof source.generatedAt === 'string' ? source.generatedAt : undefined,
+    totalBytes,
+    totalFiles,
+    categories
+  };
+}
+
+function extractRetentionReport(payload: unknown): RetentionRunReport {
+  const root = asRecord(payload);
+  if (!root) throw new Error('invalid retention response');
+  if (root.ok === false) throw new Error('retention failed');
+  const report = asRecord(root.report) ?? root;
+  return report as RetentionRunReport;
+}
 
 function statusTone(status: string): string {
   return normalizeCheckStatus(status);
@@ -194,6 +272,142 @@ function HealthSectionView({ baseId, sectionKey, section }: HealthSectionViewPro
   );
 }
 
+interface DataGovernanceSectionProps {
+  headingId: string;
+  snapshot: RetentionStorageSnapshot | null;
+  loading: boolean;
+  action: '' | 'preview' | 'run';
+  error: string;
+  reportText: string;
+  previewed: boolean;
+  onRefresh: () => void;
+  onPreview: () => void;
+  onRun: () => void;
+}
+
+function DataGovernanceSection({
+  headingId,
+  snapshot,
+  loading,
+  action,
+  error,
+  reportText,
+  previewed,
+  onRefresh,
+  onPreview,
+  onRun
+}: DataGovernanceSectionProps) {
+  const actionBusy = action !== '';
+  const refreshBusy = loading || actionBusy;
+  const categories = useMemo(() => {
+    if (!snapshot) return [];
+    return [...snapshot.categories].sort((left, right) => right.bytes - left.bytes);
+  }, [snapshot]);
+
+  return (
+    <section
+      className="ao-health-governance"
+      data-testid="data-governance"
+      aria-labelledby={headingId}
+    >
+      <header className="ao-health-governance-head">
+        <h3 id={headingId}>数据治理</h3>
+        <p className="ao-health-governance-desc">{GOVERNANCE_DESCRIPTION}</p>
+      </header>
+
+      {loading ? (
+        <div
+          className="ao-health-state ao-health-governance-state"
+          role="status"
+          data-testid="data-governance-loading"
+        >
+          正在读取存储占用…
+        </div>
+      ) : null}
+
+      {error ? (
+        <p className="ao-health-error" role="alert" data-testid="data-governance-error">
+          {error}
+        </p>
+      ) : null}
+
+      {snapshot ? (
+        <div className="ao-health-governance-summary">
+          <div className="ao-health-governance-total" data-testid="data-governance-total">
+            {formatBytes(snapshot.totalBytes)} · {snapshot.totalFiles} 个文件
+          </div>
+          <ul className="ao-health-governance-list">
+            {categories.map((category) => (
+              <li
+                key={category.key}
+                className="ao-health-governance-item"
+                data-testid={`data-governance-category-${category.key}`}
+              >
+                <div className="ao-health-governance-item-head">
+                  <strong className="ao-health-governance-item-label">{category.label}</strong>
+                  {category.actionable ? (
+                    <span className="ao-health-governance-tag">可治理</span>
+                  ) : null}
+                  <span className="ao-health-governance-item-bytes">
+                    {formatBytes(category.bytes)}
+                  </span>
+                  <span className="ao-health-governance-item-count">{category.count} 项</span>
+                </div>
+                {category.hint ? (
+                  <p className="ao-health-governance-hint">{category.hint}</p>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+
+      <div className="ao-health-governance-actions">
+        <button
+          type="button"
+          className="ao-health-refresh ao-health-governance-button"
+          data-testid="data-governance-refresh"
+          disabled={refreshBusy}
+          aria-busy={refreshBusy || undefined}
+          onClick={onRefresh}
+        >
+          刷新快照
+        </button>
+        <button
+          type="button"
+          className="ao-health-refresh ao-health-governance-button"
+          data-testid="data-governance-preview"
+          disabled={actionBusy}
+          aria-busy={actionBusy || undefined}
+          onClick={onPreview}
+        >
+          预览可释放空间
+        </button>
+        <button
+          type="button"
+          className="ao-health-refresh ao-health-governance-button is-danger"
+          data-testid="data-governance-run"
+          disabled={actionBusy || !previewed}
+          aria-busy={actionBusy || undefined}
+          onClick={onRun}
+        >
+          确认执行
+        </button>
+      </div>
+
+      {reportText ? (
+        <p
+          className="ao-health-governance-report"
+          role="status"
+          data-testid="data-governance-report"
+        >
+          {reportText}
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
 export function HealthPanel({
   open,
   loading = false,
@@ -205,12 +419,20 @@ export function HealthPanel({
   const baseId = useId();
   const titleId = `${baseId}-title`;
   const descriptionId = `${baseId}-description`;
+  const governanceHeadingId = `${baseId}-governance-heading`;
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const inFlightRef = useRef(false);
   const mountedRef = useRef(true);
   const openRef = useRef(open);
+  const governanceSeqRef = useRef(0);
   const [refreshing, setRefreshing] = useState(false);
   const [localRefreshError, setLocalRefreshError] = useState('');
+  const [storageSnapshot, setStorageSnapshot] = useState<RetentionStorageSnapshot | null>(null);
+  const [governanceLoading, setGovernanceLoading] = useState(false);
+  const [governanceError, setGovernanceError] = useState('');
+  const [governanceReportText, setGovernanceReportText] = useState('');
+  const [governanceAction, setGovernanceAction] = useState<'' | 'preview' | 'run'>('');
+  const [governancePreviewed, setGovernancePreviewed] = useState(false);
 
   openRef.current = open;
 
@@ -222,8 +444,74 @@ export function HealthPanel({
   }, []);
 
   useEffect(() => {
-    if (!open) setLocalRefreshError('');
+    if (!open) {
+      setLocalRefreshError('');
+      governanceSeqRef.current += 1;
+    }
   }, [open]);
+
+  const loadGovernance = useCallback(async (): Promise<void> => {
+    const seq = ++governanceSeqRef.current;
+    setGovernanceLoading(true);
+    setGovernanceError('');
+    try {
+      const storageRequest =
+        typeof api.getRetentionStorage === 'function'
+          ? Promise.resolve(api.getRetentionStorage())
+          : Promise.resolve(null);
+      const statusRequest =
+        typeof api.getRetentionStatus === 'function'
+          ? Promise.resolve(api.getRetentionStatus())
+          : Promise.resolve(null);
+      const [storageResponse] = await Promise.all([storageRequest, statusRequest]);
+      if (!mountedRef.current || seq !== governanceSeqRef.current) return;
+      if (storageResponse !== null && storageResponse !== undefined) {
+        setStorageSnapshot(extractStorageSnapshot(storageResponse));
+      }
+    } catch {
+      if (!mountedRef.current || seq !== governanceSeqRef.current) return;
+      setGovernanceError(GOVERNANCE_LOAD_ERROR);
+    } finally {
+      if (mountedRef.current && seq === governanceSeqRef.current) {
+        setGovernanceLoading(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    void loadGovernance();
+  }, [open, loadGovernance]);
+
+  async function handleGovernanceAction(kind: 'preview' | 'run'): Promise<void> {
+    if (governanceAction) return;
+    if (kind === 'run' && !governancePreviewed) return;
+    if (typeof api.runRetention !== 'function') {
+      setGovernanceError(GOVERNANCE_ACTION_ERROR);
+      return;
+    }
+    setGovernanceAction(kind);
+    setGovernanceError('');
+    try {
+      const body = kind === 'preview' ? { dryRun: true } : { dryRun: false, confirm: true };
+      const response = await api.runRetention(body);
+      if (!mountedRef.current || !openRef.current) return;
+      const report = extractRetentionReport(response);
+      setGovernanceReportText(summarizeGovernanceReport(report));
+      if (kind === 'preview') {
+        setGovernancePreviewed(true);
+      } else {
+        setGovernancePreviewed(false);
+        await loadGovernance();
+      }
+    } catch {
+      if (mountedRef.current && openRef.current) {
+        setGovernanceError(GOVERNANCE_ACTION_ERROR);
+      }
+    } finally {
+      if (mountedRef.current) setGovernanceAction('');
+    }
+  }
 
   const normalizedReport = useMemo(() => (report ? normalizeHealthReport(report) : null), [report]);
 
@@ -254,6 +542,7 @@ export function HealthPanel({
     inFlightRef.current = true;
     setRefreshing(true);
     setLocalRefreshError('');
+    void loadGovernance();
     try {
       await onRefresh();
     } catch {
@@ -372,6 +661,25 @@ export function HealthPanel({
               />
             </div>
           ) : null}
+
+          <DataGovernanceSection
+            headingId={governanceHeadingId}
+            snapshot={storageSnapshot}
+            loading={governanceLoading}
+            action={governanceAction}
+            error={governanceError}
+            reportText={governanceReportText}
+            previewed={governancePreviewed}
+            onRefresh={() => {
+              void loadGovernance();
+            }}
+            onPreview={() => {
+              void handleGovernanceAction('preview');
+            }}
+            onRun={() => {
+              void handleGovernanceAction('run');
+            }}
+          />
         </div>
       </div>
     </Modal>

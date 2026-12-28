@@ -1,8 +1,81 @@
 import { type ComponentProps } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { RetentionRunReport, RetentionStorageSnapshot } from '../../api/types';
 import { HealthPanel } from './HealthPanel';
 import { formatGeneratedAt, type HealthReport } from './healthUtils';
+
+const apiMocks = vi.hoisted(() => ({
+  getRetentionStorage: vi.fn(),
+  getRetentionStatus: vi.fn(),
+  runRetention: vi.fn()
+}));
+
+vi.mock('../../api/client', () => ({
+  api: apiMocks
+}));
+
+function makeStorage(overrides: Partial<RetentionStorageSnapshot> = {}): RetentionStorageSnapshot {
+  return {
+    generatedAt: '2026-12-28T08:00:00Z',
+    totalBytes: 2560,
+    totalFiles: 5,
+    categories: [
+      {
+        key: 'worktrees',
+        label: '工作树',
+        bytes: 2048,
+        files: 3,
+        count: 2,
+        actionable: false,
+        hint: '工作树由既有清理流程管理：在工作树看板 → 清理旧工作树 预览并释放'
+      },
+      {
+        key: 'logs',
+        label: '运行日志',
+        bytes: 512,
+        files: 2,
+        count: 2,
+        actionable: true,
+        hint: '归档 / 轮转旧日志'
+      }
+    ],
+    ...overrides
+  };
+}
+
+function makePreviewReport(overrides: Partial<RetentionRunReport> = {}): RetentionRunReport {
+  return {
+    ok: true,
+    dryRun: true,
+    governanceWouldFreeBytes: 2048,
+    archivesWouldPrune: 2,
+    backupsWouldPrune: 1,
+    bridgeStatesWouldPrune: 3,
+    logsWouldArchive: 4,
+    logsRotated: 5,
+    errors: [],
+    ...overrides
+  };
+}
+
+function makeRunReport(overrides: Partial<RetentionRunReport> = {}): RetentionRunReport {
+  return {
+    ok: true,
+    dryRun: false,
+    governanceFreedBytes: 1024,
+    archivesPruned: 1,
+    backupsPruned: 1,
+    bridgeStatesPruned: 1,
+    databasesVacuumed: 1,
+    databaseBytesBefore: 4096,
+    databaseBytesAfter: 2048,
+    logsArchived: 2,
+    logsRotated: 3,
+    errors: [],
+    ...overrides
+  };
+}
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -79,6 +152,13 @@ function renderPanel(overrides: Partial<ComponentProps<typeof HealthPanel>> = {}
   );
   return { ...view, onClose, onRefresh };
 }
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  apiMocks.getRetentionStorage.mockResolvedValue({ ok: true, storage: makeStorage() });
+  apiMocks.getRetentionStatus.mockResolvedValue({ ok: true, retention: { configured: true } });
+  apiMocks.runRetention.mockResolvedValue({ ok: true, report: makePreviewReport() });
+});
 
 afterEach(() => {
   cleanup();
@@ -368,5 +448,157 @@ describe('HealthPanel', () => {
     expect(onClose).toHaveBeenCalledTimes(2);
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(onClose).toHaveBeenCalledTimes(3);
+  });
+
+  it('渲染数据治理区：标题、说明、总量、按 bytes 降序的类目、可治理标记与 hint', async () => {
+    renderPanel();
+    expect(screen.getByRole('heading', { name: '数据治理' })).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        '管理本机存储占用；执行前先预览，确认后才会删除归档 / 备份 / 临时状态并 VACUUM 数据库'
+      )
+    ).toBeInTheDocument();
+
+    const total = await screen.findByTestId('data-governance-total');
+    expect(total).toHaveTextContent('2.5 KB · 5 个文件');
+    expect(apiMocks.getRetentionStorage).toHaveBeenCalled();
+    expect(apiMocks.getRetentionStatus).toHaveBeenCalled();
+
+    const worktrees = screen.getByTestId('data-governance-category-worktrees');
+    const logs = screen.getByTestId('data-governance-category-logs');
+    expect(worktrees).toHaveTextContent('工作树');
+    expect(worktrees).toHaveTextContent('2 KB');
+    expect(worktrees).toHaveTextContent('2');
+    expect(worktrees).toHaveTextContent('工作树看板 → 清理旧工作树');
+    expect(within(worktrees).queryByText('可治理')).not.toBeInTheDocument();
+    expect(logs).toHaveTextContent('运行日志');
+    expect(logs).toHaveTextContent('512 B');
+    expect(logs).toHaveTextContent('归档 / 轮转旧日志');
+    expect(within(logs).getByText('可治理')).toBeInTheDocument();
+
+    const items = screen.getAllByTestId(/^data-governance-category-/);
+    expect(items.map((item) => item.getAttribute('data-testid'))).toEqual([
+      'data-governance-category-worktrees',
+      'data-governance-category-logs'
+    ]);
+  });
+
+  it('预览调用 dryRun 且执行按钮仅在成功预览后启用，并展示报告', async () => {
+    renderPanel();
+    await screen.findByTestId('data-governance-total');
+    const runButton = screen.getByTestId('data-governance-run');
+    expect(runButton).toBeDisabled();
+
+    fireEvent.click(screen.getByTestId('data-governance-preview'));
+    await waitFor(() => expect(apiMocks.runRetention).toHaveBeenCalledWith({ dryRun: true }));
+    const report = await screen.findByTestId('data-governance-report');
+    expect(report).toHaveAttribute('role', 'status');
+    expect(report).toHaveTextContent(
+      '预览：可释放 2 KB（归档 2、备份 1、桥状态 3）；日志将归档 4 个 / 轮转 5 个'
+    );
+    expect(runButton).toBeEnabled();
+  });
+
+  it('执行按钮确认调用 dryRun=false 与 confirm=true，并在成功后重新加载快照与保留状态', async () => {
+    apiMocks.getRetentionStorage
+      .mockResolvedValueOnce({ ok: true, storage: makeStorage() })
+      .mockResolvedValueOnce({
+        ok: true,
+        storage: makeStorage({ totalBytes: 512, totalFiles: 1 })
+      });
+    apiMocks.runRetention
+      .mockResolvedValueOnce({ ok: true, report: makePreviewReport() })
+      .mockResolvedValueOnce({ ok: true, report: makeRunReport() });
+
+    renderPanel();
+    await screen.findByTestId('data-governance-total');
+    expect(apiMocks.getRetentionStorage).toHaveBeenCalledTimes(1);
+    expect(apiMocks.getRetentionStatus).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByTestId('data-governance-preview'));
+    await waitFor(() => expect(screen.getByTestId('data-governance-run')).toBeEnabled());
+
+    fireEvent.click(screen.getByTestId('data-governance-run'));
+    await waitFor(() =>
+      expect(apiMocks.runRetention).toHaveBeenLastCalledWith({ dryRun: false, confirm: true })
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId('data-governance-report')).toHaveTextContent(
+        '已释放 1 KB（归档 1、备份 1、桥状态 1、数据库 VACUUM 1：4 KB → 2 KB）；日志归档 2 个、轮转 3 个'
+      )
+    );
+    await waitFor(() => expect(apiMocks.getRetentionStorage).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(apiMocks.getRetentionStatus).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(screen.getByTestId('data-governance-total')).toHaveTextContent('512 B · 1 个文件')
+    );
+  });
+
+  it('运行中按钮禁用并暴露 aria-busy', async () => {
+    let resolvePreview!: (value: unknown) => void;
+    const pendingPreview = new Promise((resolve) => {
+      resolvePreview = resolve;
+    });
+    apiMocks.runRetention.mockReturnValueOnce(pendingPreview);
+
+    renderPanel();
+    await screen.findByTestId('data-governance-total');
+    const previewButton = screen.getByTestId('data-governance-preview');
+    const runButton = screen.getByTestId('data-governance-run');
+    const refreshButton = screen.getByTestId('data-governance-refresh');
+
+    fireEvent.click(previewButton);
+    expect(previewButton).toBeDisabled();
+    expect(previewButton).toHaveAttribute('aria-busy', 'true');
+    expect(runButton).toBeDisabled();
+    expect(refreshButton).toBeDisabled();
+
+    await act(async () => {
+      resolvePreview({ ok: true, report: makePreviewReport() });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(previewButton).toBeEnabled());
+    expect(previewButton).not.toHaveAttribute('aria-busy');
+  });
+
+  it('治理区加载失败只显示治理区错误，不影响健康报告', async () => {
+    apiMocks.getRetentionStorage.mockRejectedValue(new Error('storage down'));
+    renderPanel();
+    const alert = await screen.findByTestId('data-governance-error');
+    expect(alert).toHaveAttribute('role', 'alert');
+    expect(alert).toHaveTextContent('数据治理加载失败');
+    expect(screen.queryByTestId('health-error')).not.toBeInTheDocument();
+    expect(screen.getAllByTestId('health-check-item')).toHaveLength(6);
+    expect(screen.getByRole('heading', { name: '数据验证' })).toBeInTheDocument();
+  });
+
+  it('保留状态加载失败同样只影响治理区', async () => {
+    apiMocks.getRetentionStatus.mockRejectedValue(new Error('status down'));
+    renderPanel();
+    const alert = await screen.findByTestId('data-governance-error');
+    expect(alert).toHaveTextContent('数据治理加载失败');
+    expect(screen.getAllByTestId('health-check-item')).toHaveLength(6);
+  });
+
+  it('治理操作失败显示操作错误文案', async () => {
+    apiMocks.runRetention.mockRejectedValue(new Error('boom'));
+    renderPanel();
+    await screen.findByTestId('data-governance-total');
+    fireEvent.click(screen.getByTestId('data-governance-preview'));
+    const alert = await screen.findByTestId('data-governance-error');
+    expect(alert).toHaveAttribute('role', 'alert');
+    expect(alert).toHaveTextContent('数据治理操作失败，请重试');
+    expect(screen.getByTestId('data-governance-run')).toBeDisabled();
+  });
+
+  it('点击 health-refresh 时并行重新加载快照与保留状态', async () => {
+    renderPanel();
+    await screen.findByTestId('data-governance-total');
+    expect(apiMocks.getRetentionStorage).toHaveBeenCalledTimes(1);
+    expect(apiMocks.getRetentionStatus).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByTestId('health-refresh'));
+    await waitFor(() => expect(apiMocks.getRetentionStorage).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(apiMocks.getRetentionStatus).toHaveBeenCalledTimes(2));
   });
 });

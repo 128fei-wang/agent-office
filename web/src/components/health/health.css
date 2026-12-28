@@ -914,3 +914,162 @@
     flex: 1 1 auto;
   }
 }
+
+/* 数据治理区（v2.25.0） */
+.ao-health-governance {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ao-space-3);
+  min-width: 0;
+  padding: var(--ao-space-4);
+  border: 1px solid var(--ao-border-soft);
+  border-radius: var(--ao-radius-md);
+  background: var(--ao-surface);
+  box-shadow: var(--ao-shadow-sm);
+}
+
+.ao-health-governance-head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ao-space-1);
+  min-width: 0;
+}
+
+.ao-health-governance-head h3 {
+  margin: 0;
+  color: var(--ao-text);
+  font-size: var(--ao-text-base);
+  font-weight: 700;
+  line-height: 1.35;
+}
+
+.ao-health-governance-desc {
+  margin: 0;
+  color: var(--ao-muted);
+  font-size: var(--ao-text-sm);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.ao-health-governance-state {
+  padding: var(--ao-space-3);
+  border: 1px dashed var(--ao-border);
+  border-radius: var(--ao-radius-sm);
+  background: var(--ao-surface-muted);
+  color: var(--ao-muted);
+  font-size: var(--ao-text-sm);
+}
+
+.ao-health-governance-summary {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ao-space-3);
+  min-width: 0;
+}
+
+.ao-health-governance-total {
+  color: var(--ao-text);
+  font-size: var(--ao-text-base);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.ao-health-governance-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: var(--ao-space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ao-health-governance-item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ao-space-1);
+  min-width: 0;
+  padding: var(--ao-space-3);
+  border: 1px solid var(--ao-border-soft);
+  border-radius: var(--ao-radius-sm);
+  background: var(--ao-surface-muted);
+}
+
+.ao-health-governance-item-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--ao-space-2);
+  min-width: 0;
+}
+
+.ao-health-governance-item-label {
+  color: var(--ao-text);
+  font-size: var(--ao-text-sm);
+  font-weight: 650;
+}
+
+.ao-health-governance-tag {
+  display: inline-flex;
+  align-items: center;
+  min-height: 18px;
+  padding: 0 var(--ao-space-2);
+  border-radius: var(--ao-radius-pill);
+  background: var(--ao-success-soft);
+  color: var(--ao-success);
+  font-size: var(--ao-text-xs);
+  font-weight: 600;
+}
+
+.ao-health-governance-item-bytes {
+  margin-left: auto;
+  color: var(--ao-text);
+  font-size: var(--ao-text-sm);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.ao-health-governance-item-count {
+  color: var(--ao-muted);
+  font-size: var(--ao-text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.ao-health-governance-hint {
+  margin: 0;
+  color: var(--ao-muted);
+  font-size: var(--ao-text-xs);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.ao-health-governance-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ao-space-2);
+  min-width: 0;
+}
+
+.ao-health-governance-button {
+  flex: 0 1 auto;
+}
+
+.ao-health-governance-button.is-danger {
+  border-color: var(--ao-danger);
+  color: var(--ao-danger);
+}
+
+.ao-health-governance-button.is-danger:hover:not(:disabled) {
+  background: var(--ao-danger-soft);
+}
+
+.ao-health-governance-report {
+  margin: 0;
+  padding: var(--ao-space-3);
+  border: 1px solid var(--ao-border-soft);
+  border-radius: var(--ao-radius-sm);
+  background: var(--ao-surface-muted);
+  color: var(--ao-text);
+  font-size: var(--ao-text-sm);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
