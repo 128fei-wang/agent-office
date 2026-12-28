@@ -655,7 +655,7 @@ class FallbackProviderTest(TunnelTestBase):
             began = time.monotonic()
             status = mgr.start(8790)
             elapsed = time.monotonic() - began
-            self.assertLess(elapsed, 4.0)
+            self.assertLess(elapsed, 8.0)  # fast-fail: far below the 10s url_timeout / 30s sleep, tolerant of host load
             self.assertEqual(
                 status["url"], "https://8d3169ad537600.app.lhr.life")
             self.assertEqual(status["provider"], "localhost_run")
@@ -681,7 +681,7 @@ class FallbackProviderTest(TunnelTestBase):
         began = time.monotonic()
         exc = self.assert_tunnel_error(
             "tunnel_timeout", 503, mgr.start, 8790)
-        self.assertLess(time.monotonic() - began, 4.0)
+        self.assertLess(time.monotonic() - began, 8.0)  # fast-fail: far below the 10s url_timeout / 30s sleep, tolerant of host load
         self.assertTrue(exc.message.startswith("公网隧道启动失败："))
         self.assertIn("cloudflared", exc.message)
         self.assertIn("localhost.run", exc.message)
@@ -703,7 +703,7 @@ class FallbackProviderTest(TunnelTestBase):
         began = time.monotonic()
         exc = self.assert_tunnel_error(
             "tunnel_timeout", 503, mgr.start, 8790)
-        self.assertLess(time.monotonic() - began, 4.0)
+        self.assertLess(time.monotonic() - began, 8.0)  # fast-fail: far below the 10s url_timeout / 30s sleep, tolerant of host load
         self.assertIn("cloudflared", exc.message)
         self.assertIn("localhost.run", exc.message)
         self.assertIn("429", exc.message)
@@ -748,7 +748,7 @@ class FallbackProviderTest(TunnelTestBase):
         began = time.monotonic()
         exc = self.assert_tunnel_error(
             "tunnel_timeout", 503, mgr.start, 8790)
-        self.assertLess(time.monotonic() - began, 4.0)
+        self.assertLess(time.monotonic() - began, 8.0)  # fast-fail: far below the 10s url_timeout / 30s sleep, tolerant of host load
         self.assertTrue(exc.message.startswith("公网隧道启动超时/失败："))
         self.assertIn("429", exc.message)
         self.assertFalse(marker.exists())

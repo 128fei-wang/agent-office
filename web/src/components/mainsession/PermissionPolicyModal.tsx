@@ -1,14 +1,33 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { api } from '../../api/client';
+import type {
+  AgentPermissionForecast,
+  AgentPermissionSettings,
+  AgentPermissionSettingsBody,
+  AgentTrustReceipt
+} from '../../api/types';
 import { Modal } from '../modal/Modal';
 import type { PermissionRule } from './permissionPanelsUtils';
 import {
+  EMPTY_PERMISSION_SETTINGS,
   formatPermissionTime,
+  formatTrustCountdown,
   groupRulesByScope,
+  mergePermissionSettings,
+  normalizePermissionForecast,
   normalizePermissionRules,
   permissionActionLabel,
+  permissionForecastConfidenceLabel,
+  permissionForecastSummary,
+  permissionForecastToolLabel,
   permissionRiskLabel,
-  permissionScopeLabel
+  permissionScopeLabel,
+  permissionTrustReceiptText,
+  permissionTrustTtlMinutes,
+  toAgentPermissionSettings,
+  type MergePermissionSettingsOptions,
+  type PermissionSettingsState,
+  type PermissionTrustTtl
 } from './permissionPanelsUtils';
 import './permissionPanels.css';
 
@@ -16,7 +35,8 @@ interface PermissionPolicyApi {
   listPermissionRules(params: { sessionId?: string; workspaceId?: string }): Promise<unknown>;
   revokePermissionRule(ruleId: string): Promise<unknown>;
   getPermissionSettings?(): Promise<unknown>;
-  setPermissionSettings?(body: { autoAllowAll: boolean }): Promise<unknown>;
+  setPermissionSettings?(body: AgentPermissionSettingsBody): Promise<unknown>;
+  getPermissionForecast?(params?: { sessionId?: string; windowDays?: number }): Promise<unknown>;
 }
 
 const permissionPolicyApi = api as unknown as PermissionPolicyApi;
@@ -27,19 +47,32 @@ export interface PermissionPolicyModalProps {
   sessionId?: string;
   workspaceId?: string;
   autoAllowAll?: boolean;
+  autoAllowHighRisk?: boolean;
+  trustUntil?: string | null;
+  trustRemainingSeconds?: number | null;
+  lastReceipt?: AgentTrustReceipt | null;
+  trustExpired?: boolean;
   onAutoAllowAllChange?: (value: boolean) => void;
+  onSettingsChange?: (settings: AgentPermissionSettings) => void;
 }
 
 function isFailedResponse(value: unknown): boolean {
   return Boolean(value) && typeof value === 'object' && (value as { ok?: unknown }).ok === false;
 }
 
-function extractAutoAllowAll(value: unknown): boolean | null {
-  if (!value || typeof value !== 'object') return null;
-  const settings = (value as { settings?: unknown }).settings;
-  if (!settings || typeof settings !== 'object') return null;
-  const autoAllowAll = (settings as { autoAllowAll?: unknown }).autoAllowAll;
-  return typeof autoAllowAll === 'boolean' ? autoAllowAll : null;
+function extractSettingsObject(value: unknown): unknown {
+  if (!value || typeof value !== 'object') return undefined;
+  return (value as { settings?: unknown }).settings;
+}
+
+function extractForecastValue(value: unknown): unknown {
+  if (!value || typeof value !== 'object') return undefined;
+  return (value as { forecast?: unknown }).forecast;
+}
+
+function extractReceiptValue(value: unknown): unknown {
+  if (!value || typeof value !== 'object') return undefined;
+  return (value as { receipt?: unknown }).receipt;
 }
 
 export function PermissionPolicyModal({
@@ -48,7 +81,13 @@ export function PermissionPolicyModal({
   sessionId,
   workspaceId,
   autoAllowAll: autoAllowAllProp,
-  onAutoAllowAllChange
+  autoAllowHighRisk: autoAllowHighRiskProp,
+  trustUntil: trustUntilProp,
+  trustRemainingSeconds: trustRemainingSecondsProp,
+  lastReceipt: lastReceiptProp,
+  trustExpired: trustExpiredProp,
+  onAutoAllowAllChange,
+  onSettingsChange
 }: PermissionPolicyModalProps): JSX.Element | null {
   const baseId = useId();
   const titleId = `${baseId}-title`;
@@ -62,9 +101,18 @@ export function PermissionPolicyModal({
   const loadSequenceRef = useRef(0);
   const scopeGenerationRef = useRef(0);
   const settingsSequenceRef = useRef(0);
+  const forecastSequenceRef = useRef(0);
   const autoToggleInFlightRef = useRef(false);
   const autoAllowAllPropRef = useRef(autoAllowAllProp);
+  const autoAllowHighRiskPropRef = useRef(autoAllowHighRiskProp);
+  const trustUntilPropRef = useRef(trustUntilProp);
+  const trustRemainingSecondsPropRef = useRef(trustRemainingSecondsProp);
+  const lastReceiptPropRef = useRef(lastReceiptProp);
+  const trustExpiredPropRef = useRef(trustExpiredProp);
+  const onAutoAllowAllChangeRef = useRef(onAutoAllowAllChange);
+  const onSettingsChangeRef = useRef(onSettingsChange);
   const busyRuleIdsRef = useRef<Set<string>>(new Set<string>());
+  const expiryHandledRef = useRef('');
 
   const [rules, setRules] = useState<PermissionRule[]>([]);
   const [loading, setLoading] = useState(true);
@@ -73,14 +121,40 @@ export function PermissionPolicyModal({
   const [revokingIds, setRevokingIds] = useState<Set<string>>(() => new Set<string>());
   const [revokeErrors, setRevokeErrors] = useState<Record<string, string>>({});
   const [autoAllowAll, setAutoAllowAll] = useState(autoAllowAllProp === true);
+  const [autoAllowHighRisk, setAutoAllowHighRisk] = useState(autoAllowHighRiskProp !== false);
+  const [trustUntil, setTrustUntil] = useState<string | null>(trustUntilProp ?? null);
+  const [trustRemainingSeconds, setTrustRemainingSeconds] = useState<number | null>(
+    trustRemainingSecondsProp ?? null
+  );
+  const [trustExpired, setTrustExpired] = useState(trustExpiredProp === true);
+  const [lastReceipt, setLastReceipt] = useState<AgentTrustReceipt | null>(lastReceiptProp ?? null);
+  const [ttlChoice, setTtlChoice] = useState<PermissionTrustTtl>(0);
+  const [forecast, setForecast] = useState<AgentPermissionForecast | null>(null);
+  const [clockTick, setClockTick] = useState(() => Date.now());
   const [autoLoading, setAutoLoading] = useState(false);
   const [autoSaving, setAutoSaving] = useState(false);
   const [autoError, setAutoError] = useState('');
+  const settingsStateRef = useRef<PermissionSettingsState>({ ...EMPTY_PERMISSION_SETTINGS });
 
   openRef.current = open;
   sessionIdRef.current = sessionId;
   workspaceIdRef.current = workspaceId;
   autoAllowAllPropRef.current = autoAllowAllProp;
+  autoAllowHighRiskPropRef.current = autoAllowHighRiskProp;
+  trustUntilPropRef.current = trustUntilProp;
+  trustRemainingSecondsPropRef.current = trustRemainingSecondsProp;
+  lastReceiptPropRef.current = lastReceiptProp;
+  trustExpiredPropRef.current = trustExpiredProp;
+  onAutoAllowAllChangeRef.current = onAutoAllowAllChange;
+  onSettingsChangeRef.current = onSettingsChange;
+  settingsStateRef.current = {
+    autoAllowAll,
+    autoAllowHighRisk,
+    trustUntil,
+    trustRemainingSeconds,
+    trustExpired,
+    lastReceipt
+  };
 
   const isLiveLoad = useCallback(
     (token: number, targetSessionId?: string, targetWorkspaceId?: string): boolean => {
@@ -107,6 +181,43 @@ export function PermissionPolicyModal({
     },
     []
   );
+
+  const commitSettings = useCallback(
+    (next: PermissionSettingsState, options: { ttlChoice?: PermissionTrustTtl } = {}): void => {
+      settingsStateRef.current = next;
+      setAutoAllowAll(next.autoAllowAll);
+      setAutoAllowHighRisk(next.autoAllowHighRisk);
+      setTrustUntil(next.trustUntil);
+      setTrustRemainingSeconds(next.trustRemainingSeconds);
+      setTrustExpired(next.trustExpired);
+      setLastReceipt(next.lastReceipt);
+      if (next.trustUntil) {
+        setTtlChoice(permissionTrustTtlMinutes(next.trustUntil, next.trustRemainingSeconds));
+      } else if (options.ttlChoice !== undefined) {
+        setTtlChoice(options.ttlChoice);
+      } else if (!next.autoAllowAll) {
+        setTtlChoice(0);
+      }
+      onSettingsChangeRef.current?.(toAgentPermissionSettings(next));
+    },
+    []
+  );
+
+  const loadForecast = useCallback(async (targetSessionId?: string): Promise<void> => {
+    if (typeof permissionPolicyApi.getPermissionForecast !== 'function') return;
+    const token = ++forecastSequenceRef.current;
+    try {
+      const response = await permissionPolicyApi.getPermissionForecast({
+        sessionId: targetSessionId
+      });
+      if (!mountedRef.current || token !== forecastSequenceRef.current) return;
+      if (isFailedResponse(response)) return;
+      const normalized = normalizePermissionForecast(extractForecastValue(response));
+      if (normalized) setForecast(normalized);
+    } catch {
+      // 推演失败静默，不阻塞开关
+    }
+  }, []);
 
   const loadRules = useCallback(
     async (targetSessionId?: string, targetWorkspaceId?: string): Promise<void> => {
@@ -144,15 +255,44 @@ export function PermissionPolicyModal({
       const response = await permissionPolicyApi.getPermissionSettings();
       if (!mountedRef.current || token !== settingsSequenceRef.current) return;
       if (isFailedResponse(response)) return;
-      const value = extractAutoAllowAll(response);
-      setAutoAllowAll(value === true);
+      const next = mergePermissionSettings(
+        extractSettingsObject(response),
+        { ...EMPTY_PERMISSION_SETTINGS },
+        { receipt: extractReceiptValue(response) }
+      );
+      commitSettings(next, { ttlChoice: 0 });
     } catch {
       if (!mountedRef.current || token !== settingsSequenceRef.current) return;
+      settingsStateRef.current = { ...EMPTY_PERMISSION_SETTINGS };
       setAutoAllowAll(false);
+      setAutoAllowHighRisk(true);
+      setTrustUntil(null);
+      setTrustRemainingSeconds(null);
+      setTrustExpired(false);
+      setLastReceipt(null);
+      setTtlChoice(0);
     } finally {
       if (mountedRef.current && token === settingsSequenceRef.current) setAutoLoading(false);
     }
-  }, []);
+  }, [commitSettings]);
+
+  const refreshSettingsAfterExpiry = useCallback(async (): Promise<void> => {
+    if (typeof permissionPolicyApi.getPermissionSettings !== 'function') return;
+    const token = scopeGenerationRef.current;
+    try {
+      const response = await permissionPolicyApi.getPermissionSettings();
+      if (!mountedRef.current || !openRef.current || token !== scopeGenerationRef.current) return;
+      if (isFailedResponse(response)) return;
+      const next = mergePermissionSettings(
+        extractSettingsObject(response),
+        settingsStateRef.current,
+        { receipt: extractReceiptValue(response) }
+      );
+      commitSettings(next, { ttlChoice: 0 });
+    } catch {
+      // 到期后的设置刷新失败静默，保留本地到期提示
+    }
+  }, [commitSettings]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -162,6 +302,7 @@ export function PermissionPolicyModal({
       loadSequenceRef.current += 1;
       scopeGenerationRef.current += 1;
       settingsSequenceRef.current += 1;
+      forecastSequenceRef.current += 1;
       busyRuleIds.clear();
     };
   }, []);
@@ -171,24 +312,82 @@ export function PermissionPolicyModal({
   }, [autoAllowAllProp]);
 
   useEffect(() => {
+    if (autoAllowHighRiskProp !== undefined) setAutoAllowHighRisk(autoAllowHighRiskProp);
+  }, [autoAllowHighRiskProp]);
+
+  useEffect(() => {
+    if (trustUntilProp !== undefined) setTrustUntil(trustUntilProp);
+  }, [trustUntilProp]);
+
+  useEffect(() => {
+    if (trustRemainingSecondsProp !== undefined) {
+      setTrustRemainingSeconds(trustRemainingSecondsProp);
+    }
+  }, [trustRemainingSecondsProp]);
+
+  useEffect(() => {
+    if (lastReceiptProp !== undefined) setLastReceipt(lastReceiptProp);
+  }, [lastReceiptProp]);
+
+  useEffect(() => {
+    if (trustExpiredProp !== undefined) setTrustExpired(trustExpiredProp);
+  }, [trustExpiredProp]);
+
+  useEffect(() => {
     if (!open) return;
 
     loadSequenceRef.current += 1;
     scopeGenerationRef.current += 1;
     busyRuleIdsRef.current.clear();
     autoToggleInFlightRef.current = false;
+    expiryHandledRef.current = '';
+    forecastSequenceRef.current += 1;
     setRules([]);
     setLoading(true);
     setLoadError('');
     setNotice('');
     setRevokingIds(new Set<string>());
     setRevokeErrors({});
+    setForecast(null);
+    setClockTick(Date.now());
     const controlledAutoAllow = autoAllowAllPropRef.current !== undefined;
-    setAutoAllowAll(autoAllowAllPropRef.current === true);
+    if (controlledAutoAllow) {
+      const initialAutoAllow = autoAllowAllPropRef.current === true;
+      const initialHighRisk = autoAllowHighRiskPropRef.current !== false;
+      const initialUntil = trustUntilPropRef.current ?? null;
+      const initialRemaining = trustRemainingSecondsPropRef.current ?? null;
+      const initialExpired = trustExpiredPropRef.current === true;
+      const initialReceipt = lastReceiptPropRef.current ?? null;
+      settingsStateRef.current = {
+        autoAllowAll: initialAutoAllow,
+        autoAllowHighRisk: initialHighRisk,
+        trustUntil: initialUntil,
+        trustRemainingSeconds: initialRemaining,
+        trustExpired: initialExpired,
+        lastReceipt: initialReceipt
+      };
+      setAutoAllowAll(initialAutoAllow);
+      setAutoAllowHighRisk(initialHighRisk);
+      setTrustUntil(initialUntil);
+      setTrustRemainingSeconds(initialRemaining);
+      setTrustExpired(initialExpired);
+      setLastReceipt(initialReceipt);
+      setTtlChoice(initialUntil ? permissionTrustTtlMinutes(initialUntil, initialRemaining) : 0);
+    } else {
+      settingsStateRef.current = { ...EMPTY_PERMISSION_SETTINGS };
+      setAutoAllowAll(false);
+      setAutoAllowHighRisk(true);
+      setTrustUntil(null);
+      setTrustRemainingSeconds(null);
+      setTrustExpired(false);
+      setLastReceipt(null);
+      setTtlChoice(0);
+    }
     setAutoError('');
     setAutoSaving(false);
     setAutoLoading(!controlledAutoAllow);
     if (!controlledAutoAllow) void loadSettings();
+    void loadForecast(sessionId);
     void loadRules(sessionId, workspaceId);
 
     const busyRuleIds = busyRuleIdsRef.current;
@@ -196,42 +395,96 @@ export function PermissionPolicyModal({
       loadSequenceRef.current += 1;
       scopeGenerationRef.current += 1;
       settingsSequenceRef.current += 1;
+      forecastSequenceRef.current += 1;
       busyRuleIds.clear();
     };
-  }, [loadRules, loadSettings, open, sessionId, workspaceId]);
+  }, [loadForecast, loadRules, loadSettings, open, sessionId, workspaceId]);
 
   const groups = useMemo(() => groupRulesByScope(rules), [rules]);
+
+  const trustUntilMs = trustUntil ? Date.parse(trustUntil) : Number.NaN;
+  const hasTrustUntil = Boolean(trustUntil) && Number.isFinite(trustUntilMs);
+  const liveRemaining =
+    autoAllowAll && hasTrustUntil
+      ? Math.max(0, Math.floor((trustUntilMs - clockTick) / 1000))
+      : null;
+  const displayedTtl: PermissionTrustTtl =
+    autoAllowAll && hasTrustUntil
+      ? permissionTrustTtlMinutes(trustUntil, liveRemaining)
+      : ttlChoice;
+
+  useEffect(() => {
+    if (!autoAllowAll || !hasTrustUntil) return;
+    setClockTick(Date.now());
+    const timer = window.setInterval(() => setClockTick(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [autoAllowAll, hasTrustUntil, trustUntil]);
+
+  useEffect(() => {
+    if (!autoAllowAll || !hasTrustUntil || liveRemaining === null || liveRemaining > 0) return;
+    const key = trustUntil || '';
+    if (!key || expiryHandledRef.current === key) return;
+    expiryHandledRef.current = key;
+    const next: PermissionSettingsState = {
+      ...settingsStateRef.current,
+      autoAllowAll: false,
+      trustUntil: null,
+      trustRemainingSeconds: 0,
+      trustExpired: true
+    };
+    commitSettings(next, { ttlChoice: 0 });
+    onAutoAllowAllChangeRef.current?.(false);
+    void refreshSettingsAfterExpiry();
+  }, [
+    autoAllowAll,
+    hasTrustUntil,
+    liveRemaining,
+    trustUntil,
+    commitSettings,
+    refreshSettingsAfterExpiry
+  ]);
 
   function handleClose(): void {
     loadSequenceRef.current += 1;
     scopeGenerationRef.current += 1;
     settingsSequenceRef.current += 1;
+    forecastSequenceRef.current += 1;
     busyRuleIdsRef.current.clear();
     autoToggleInFlightRef.current = false;
     onClose();
   }
 
-  async function toggleAutoAllow(): Promise<void> {
+  async function persistAutoSettings(
+    body: AgentPermissionSettingsBody,
+    mergeOptions: MergePermissionSettingsOptions,
+    options: { ttlChoice?: PermissionTrustTtl; changeAuto?: boolean } = {}
+  ): Promise<void> {
     if (autoLoading || autoSaving || autoToggleInFlightRef.current) return;
     if (typeof permissionPolicyApi.setPermissionSettings !== 'function') {
       setAutoError('切换失败，请重试');
       return;
     }
-    const next = !autoAllowAll;
     const token = scopeGenerationRef.current;
     autoToggleInFlightRef.current = true;
     setAutoSaving(true);
     setAutoError('');
-
     try {
-      const response = await permissionPolicyApi.setPermissionSettings({ autoAllowAll: next });
+      const response = await permissionPolicyApi.setPermissionSettings(body);
       if (!mountedRef.current || token !== scopeGenerationRef.current) return;
       if (isFailedResponse(response)) throw new Error('permission settings failed');
-      const value = extractAutoAllowAll(response);
-      const resolved = value === null ? next : value;
-      setAutoAllowAll(resolved);
+      const next = mergePermissionSettings(
+        extractSettingsObject(response),
+        settingsStateRef.current,
+        {
+          ...mergeOptions,
+          receipt: extractReceiptValue(response)
+        }
+      );
+      const responseForecast = normalizePermissionForecast(extractForecastValue(response));
+      if (responseForecast) setForecast(responseForecast);
+      commitSettings(next, { ttlChoice: options.ttlChoice });
       setAutoError('');
-      onAutoAllowAllChange?.(resolved);
+      if (options.changeAuto) onAutoAllowAllChangeRef.current?.(next.autoAllowAll);
     } catch {
       if (!mountedRef.current || token !== scopeGenerationRef.current) return;
       setAutoError('切换失败，请重试');
@@ -241,6 +494,76 @@ export function PermissionPolicyModal({
         setAutoSaving(false);
       }
     }
+  }
+
+  function toggleAutoAllow(): void {
+    if (autoAllowAll) {
+      void persistAutoSettings(
+        { autoAllowAll: false },
+        { autoAllowAll: false, trustExpired: false, trustUntil: null },
+        { ttlChoice: 0, changeAuto: true }
+      );
+      return;
+    }
+    const allowHighRisk = autoAllowHighRisk !== false;
+    const ttl = ttlChoice;
+    const body: AgentPermissionSettingsBody = {
+      autoAllowAll: true,
+      autoAllowHighRisk: allowHighRisk,
+      ttlMinutes: ttl,
+      ...(sessionId ? { sessionId } : {})
+    };
+    void persistAutoSettings(
+      body,
+      {
+        autoAllowAll: true,
+        autoAllowHighRisk: allowHighRisk,
+        trustExpired: false,
+        trustUntil: ttl === 0 ? null : undefined
+      },
+      { ttlChoice: ttl, changeAuto: true }
+    );
+  }
+
+  function selectScope(allowHighRisk: boolean): void {
+    const current = autoAllowHighRisk !== false;
+    if (current === allowHighRisk) return;
+    if (!autoAllowAll) {
+      setAutoAllowHighRisk(allowHighRisk);
+      return;
+    }
+    const body: AgentPermissionSettingsBody = {
+      autoAllowAll: true,
+      autoAllowHighRisk: allowHighRisk,
+      ...(sessionId ? { sessionId } : {})
+    };
+    void persistAutoSettings(
+      body,
+      { autoAllowAll: true, autoAllowHighRisk: allowHighRisk, trustExpired: false },
+      { changeAuto: false }
+    );
+  }
+
+  function selectTtl(next: PermissionTrustTtl): void {
+    if (!autoAllowAll) {
+      setTtlChoice(next);
+      return;
+    }
+    if (displayedTtl === next) return;
+    const body: AgentPermissionSettingsBody = {
+      autoAllowAll: true,
+      ttlMinutes: next,
+      ...(sessionId ? { sessionId } : {})
+    };
+    void persistAutoSettings(
+      body,
+      {
+        autoAllowAll: true,
+        trustExpired: false,
+        trustUntil: next === 0 ? null : undefined
+      },
+      { ttlChoice: next, changeAuto: false }
+    );
   }
 
   async function handleRevoke(ruleId: string): Promise<void> {
@@ -299,6 +622,7 @@ export function PermissionPolicyModal({
 
   const hasRules = rules.length > 0;
   const busy = loading || revokingIds.size > 0;
+  const allowHighRiskActive = autoAllowHighRisk !== false;
 
   return (
     <Modal
@@ -355,8 +679,32 @@ export function PermissionPolicyModal({
                 的「需要你确认」会直接自动放行，不再弹出等待确认；关闭后恢复逐项确认。
               </p>
               {autoAllowAll ? (
-                <p className="ao-permission-auto__warn" role="status">
-                  已开启：所有工具请求（含高风险）都会自动放行，请仅在信任的本地任务期间使用。
+                <p
+                  className="ao-permission-auto__warn"
+                  role="status"
+                  data-testid="permission-auto-allow-warning"
+                >
+                  {allowHighRiskActive
+                    ? '已开启：所有工具请求（含高风险）都会自动放行，请仅在信任的本地任务期间使用。'
+                    : '已开启：低 / 中风险工具请求自动放行，高风险仍需你确认。'}
+                </p>
+              ) : null}
+              {autoAllowAll && hasTrustUntil && liveRemaining !== null && liveRemaining > 0 ? (
+                <p
+                  className="ao-permission-auto__countdown"
+                  role="status"
+                  data-testid="permission-auto-allow-countdown"
+                >
+                  信任剩余 {formatTrustCountdown(liveRemaining)}（到期自动恢复逐项确认）
+                </p>
+              ) : null}
+              {trustExpired ? (
+                <p
+                  className="ao-permission-auto__expired"
+                  role="status"
+                  data-testid="permission-auto-allow-expired"
+                >
+                  上次信任已到期，已恢复逐项确认。
                 </p>
               ) : null}
               {autoError ? (
@@ -381,12 +729,140 @@ export function PermissionPolicyModal({
                 className={`ao-switch${autoAllowAll ? ' is-on' : ''}`}
                 data-testid="permission-auto-allow-switch"
                 disabled={autoLoading || autoSaving}
-                onClick={() => void toggleAutoAllow()}
+                onClick={toggleAutoAllow}
               >
                 <span className="ao-switch__knob" aria-hidden="true" />
               </button>
             </div>
           </section>
+
+          <section
+            className="ao-permission-trust"
+            aria-label="信任阶梯"
+            data-testid="permission-trust-ladder"
+          >
+            {autoAllowAll ? (
+              <div className="ao-permission-trust__row">
+                <span className="ao-permission-trust__label">放行档位</span>
+                <div className="ao-permission-segmented" role="group" aria-label="自动放行档位">
+                  <button
+                    type="button"
+                    className={`ao-permission-segmented__button${
+                      allowHighRiskActive ? ' is-active' : ''
+                    }`}
+                    aria-pressed={allowHighRiskActive}
+                    data-testid="permission-auto-allow-scope-all"
+                    disabled={autoLoading || autoSaving}
+                    onClick={() => selectScope(true)}
+                  >
+                    全部（含高风险）
+                  </button>
+                  <button
+                    type="button"
+                    className={`ao-permission-segmented__button${
+                      !allowHighRiskActive ? ' is-active' : ''
+                    }`}
+                    aria-pressed={!allowHighRiskActive}
+                    data-testid="permission-auto-allow-scope-safe"
+                    disabled={autoLoading || autoSaving}
+                    onClick={() => selectScope(false)}
+                  >
+                    仅低 / 中风险
+                  </button>
+                </div>
+              </div>
+            ) : null}
+            <div className="ao-permission-trust__row">
+              <span className="ao-permission-trust__label">信任时限</span>
+              <div className="ao-permission-segmented" role="group" aria-label="信任时限">
+                <button
+                  type="button"
+                  className={`ao-permission-segmented__button${
+                    displayedTtl === 0 ? ' is-active' : ''
+                  }`}
+                  aria-pressed={displayedTtl === 0}
+                  data-testid="permission-auto-allow-ttl-none"
+                  disabled={autoLoading || autoSaving}
+                  onClick={() => selectTtl(0)}
+                >
+                  不限时
+                </button>
+                <button
+                  type="button"
+                  className={`ao-permission-segmented__button${
+                    displayedTtl === 30 ? ' is-active' : ''
+                  }`}
+                  aria-pressed={displayedTtl === 30}
+                  data-testid="permission-auto-allow-ttl-30"
+                  disabled={autoLoading || autoSaving}
+                  onClick={() => selectTtl(30)}
+                >
+                  30 分钟
+                </button>
+                <button
+                  type="button"
+                  className={`ao-permission-segmented__button${
+                    displayedTtl === 60 ? ' is-active' : ''
+                  }`}
+                  aria-pressed={displayedTtl === 60}
+                  data-testid="permission-auto-allow-ttl-60"
+                  disabled={autoLoading || autoSaving}
+                  onClick={() => selectTtl(60)}
+                >
+                  1 小时
+                </button>
+              </div>
+            </div>
+          </section>
+
+          <section
+            className="ao-permission-forecast"
+            data-testid="permission-forecast"
+            aria-label="权限推演"
+          >
+            <span className="ao-permission-eyebrow">开启前预览</span>
+            <h3>推演</h3>
+            {forecast ? (
+              <>
+                <p
+                  className="ao-permission-forecast__summary"
+                  data-testid="permission-forecast-summary"
+                >
+                  {permissionForecastSummary(forecast, allowHighRiskActive)}
+                </p>
+                <p
+                  className="ao-permission-forecast__confidence"
+                  data-testid="permission-forecast-confidence"
+                >
+                  置信度：{permissionForecastConfidenceLabel(forecast.confidence)}
+                </p>
+                {forecast.byTool.length > 0 ? (
+                  <ul className="ao-permission-forecast__tools">
+                    {forecast.byTool.slice(0, 5).map((tool, index) => (
+                      <li key={`${tool.toolKey}-${index}`} data-testid="permission-forecast-tool">
+                        {permissionForecastToolLabel(tool)}
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+              </>
+            ) : (
+              <p className="ao-permission-forecast__summary" role="status">
+                正在推演…
+              </p>
+            )}
+          </section>
+
+          {lastReceipt ? (
+            <section
+              className="ao-permission-receipt"
+              data-testid="permission-trust-receipt"
+              aria-label="上次信任回执"
+            >
+              <span className="ao-permission-eyebrow">信任回执</span>
+              <p>{permissionTrustReceiptText(lastReceipt)}</p>
+            </section>
+          ) : null}
 
           {loading ? (
             <div

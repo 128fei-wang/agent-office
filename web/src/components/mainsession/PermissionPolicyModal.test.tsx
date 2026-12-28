@@ -3,6 +3,11 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type {
+  AgentPermissionForecast,
+  AgentPermissionSettingsBody,
+  AgentTrustReceipt
+} from '../../api/types';
 import type { PermissionRule } from './permissionPanelsUtils';
 import { PermissionPolicyModal } from './PermissionPolicyModal';
 
@@ -10,7 +15,8 @@ const apiMocks = vi.hoisted(() => ({
   listPermissionRules: vi.fn(),
   revokePermissionRule: vi.fn(),
   getPermissionSettings: vi.fn(),
-  setPermissionSettings: vi.fn()
+  setPermissionSettings: vi.fn(),
+  getPermissionForecast: vi.fn()
 }));
 
 vi.mock('../../api/client', () => ({
@@ -30,6 +36,52 @@ function makeRule(overrides: Partial<PermissionRule> = {}): PermissionRule {
     version: 1,
     ...overrides
   };
+}
+
+function makeForecast(overrides: Partial<AgentPermissionForecast> = {}): AgentPermissionForecast {
+  return {
+    windowDays: 7,
+    scopeUsed: 'session',
+    sampleSize: 0,
+    confidence: 'none',
+    requests: 0,
+    highRisk: 0,
+    allowed: 0,
+    denied: 0,
+    autoAllowed: 0,
+    autoAllowedHighRisk: 0,
+    avgDecisionSeconds: null,
+    byTool: [],
+    predicted: {
+      ifAutoAllowAll: { autoAllowed: 0, autoAllowedHighRisk: 0 },
+      ifSafeOnly: { autoAllowed: 0, stillAsk: 0 }
+    },
+    generatedAt: '2026-12-28T10:00:00Z',
+    ...overrides
+  };
+}
+
+function makeReceipt(overrides: Partial<AgentTrustReceipt> = {}): AgentTrustReceipt {
+  return {
+    startedAt: '2026-12-28T10:00:00Z',
+    endedAt: '2026-12-28T10:12:00Z',
+    durationSeconds: 720,
+    predictedRequests: 3,
+    predictedHighRisk: 1,
+    actualAutoAllowed: 2,
+    actualHighRisk: 1,
+    byTool: [{ toolKey: 'Bash', count: 2, highRisk: 1 }],
+    reason: 'user',
+    ...overrides
+  };
+}
+
+async function flushMicrotasks(rounds = 8): Promise<void> {
+  await act(async () => {
+    for (let index = 0; index < rounds; index += 1) {
+      await Promise.resolve();
+    }
+  });
 }
 
 function deferred<T>() {
@@ -64,14 +116,40 @@ beforeEach(() => {
     ok: true,
     settings: { autoAllowAll: false }
   });
-  apiMocks.setPermissionSettings.mockResolvedValue({
-    ok: true,
-    settings: { autoAllowAll: true }
+  apiMocks.getPermissionForecast.mockResolvedValue({ ok: true, forecast: makeForecast() });
+  apiMocks.setPermissionSettings.mockImplementation((body: AgentPermissionSettingsBody) => {
+    if (!body.autoAllowAll) {
+      return Promise.resolve({
+        ok: true,
+        settings: {
+          autoAllowAll: false,
+          autoAllowHighRisk: body.autoAllowHighRisk !== false,
+          trustUntil: null,
+          trustRemainingSeconds: null,
+          trustExpired: false,
+          lastReceipt: null
+        }
+      });
+    }
+    const ttl = typeof body.ttlMinutes === 'number' ? body.ttlMinutes : 0;
+    const trustUntil = ttl > 0 ? new Date(Date.now() + ttl * 60000).toISOString() : null;
+    return Promise.resolve({
+      ok: true,
+      settings: {
+        autoAllowAll: true,
+        autoAllowHighRisk: body.autoAllowHighRisk !== false,
+        trustUntil,
+        trustRemainingSeconds: ttl > 0 ? ttl * 60 : null,
+        trustExpired: false,
+        lastReceipt: null
+      }
+    });
   });
 });
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   document.body.innerHTML = '';
   document.body.style.overflow = '';
   document.body.style.paddingRight = '';
@@ -299,7 +377,12 @@ describe('PermissionPolicyModal', () => {
     await waitFor(() => expect(toggle).toBeEnabled());
 
     fireEvent.click(toggle);
-    expect(apiMocks.setPermissionSettings).toHaveBeenCalledWith({ autoAllowAll: true });
+    expect(apiMocks.setPermissionSettings).toHaveBeenCalledWith({
+      autoAllowAll: true,
+      autoAllowHighRisk: true,
+      ttlMinutes: 0,
+      sessionId: 'sess-1'
+    });
     expect(toggle).toBeDisabled();
 
     await act(async () => {
@@ -370,6 +453,294 @@ describe('PermissionPolicyModal', () => {
     );
     await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'false'));
     expect(screen.queryByText(/已开启：所有工具请求/)).not.toBeInTheDocument();
+  });
+
+  it('打开时加载推演并展示摘要、置信度与工具分布，切到安全档时文案随档位变化', async () => {
+    apiMocks.getPermissionForecast.mockResolvedValue({
+      ok: true,
+      forecast: makeForecast({
+        scopeUsed: 'session',
+        sampleSize: 5,
+        confidence: 'medium',
+        requests: 5,
+        highRisk: 2,
+        allowed: 4,
+        denied: 1,
+        autoAllowed: 1,
+        autoAllowedHighRisk: 0,
+        avgDecisionSeconds: 12.5,
+        byTool: [
+          { toolKey: 'Bash', count: 3, highRisk: 2, allowed: 2, denied: 1, autoAllowed: 1 },
+          { toolKey: 'Edit', count: 2, highRisk: 0, allowed: 2, denied: 0, autoAllowed: 0 }
+        ],
+        predicted: {
+          ifAutoAllowAll: { autoAllowed: 5, autoAllowedHighRisk: 2 },
+          ifSafeOnly: { autoAllowed: 3, stillAsk: 2 }
+        }
+      })
+    });
+    renderModal();
+    await screen.findByTestId('permission-forecast');
+    expect(apiMocks.getPermissionForecast).toHaveBeenCalledWith({ sessionId: 'sess-1' });
+    const summary = await screen.findByTestId('permission-forecast-summary');
+    expect(summary).toHaveTextContent(
+      '按过去 7 天（本会话）5 次请求推演：开启后约自动放行 5 次，其中高风险 2 次；过去人工平均等待 12.5 秒。'
+    );
+    expect(screen.getByTestId('permission-forecast-confidence')).toHaveTextContent('置信度：中');
+    expect(
+      screen.getAllByTestId('permission-forecast-tool').map((node) => node.textContent)
+    ).toEqual(['Bash ×3（高风险 2）', 'Edit ×2（高风险 0）']);
+
+    apiMocks.getPermissionForecast.mockClear();
+    const toggle = screen.getByTestId('permission-auto-allow-switch');
+    await waitFor(() => expect(toggle).toBeEnabled());
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'true'));
+    expect(summary).toHaveTextContent('开启后约自动放行 5 次，其中高风险 2 次');
+
+    fireEvent.click(screen.getByTestId('permission-auto-allow-scope-safe'));
+    await waitFor(() =>
+      expect(screen.getByTestId('permission-auto-allow-scope-safe')).toHaveAttribute(
+        'aria-pressed',
+        'true'
+      )
+    );
+    expect(apiMocks.setPermissionSettings).toHaveBeenCalledWith({
+      autoAllowAll: true,
+      autoAllowHighRisk: false,
+      sessionId: 'sess-1'
+    });
+    const safeCall = apiMocks.setPermissionSettings.mock.calls.at(-1)?.[0];
+    expect(safeCall).not.toHaveProperty('ttlMinutes');
+    expect(screen.getByTestId('permission-auto-allow-warning')).toHaveTextContent(
+      '已开启：低 / 中风险工具请求自动放行，高风险仍需你确认。'
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId('permission-forecast-summary')).toHaveTextContent(
+        '按过去 7 天（本会话）5 次请求推演：仅低 / 中风险约自动放行 3 次，仍有 2 次高风险需你确认；过去人工平均等待 12.5 秒。'
+      )
+    );
+    expect(apiMocks.getPermissionForecast).not.toHaveBeenCalled();
+  });
+
+  it('sampleSize 为 0 时推演展示无样本文案与无样本置信度', async () => {
+    renderModal();
+    const summary = await screen.findByTestId('permission-forecast-summary');
+    expect(summary).toHaveTextContent('过去 7 天暂无权限请求记录，暂无可推演的样本。');
+    expect(screen.getByTestId('permission-forecast-confidence')).toHaveTextContent(
+      '置信度：无样本'
+    );
+    expect(screen.queryByTestId('permission-forecast-tool')).not.toBeInTheDocument();
+  });
+
+  it('推演请求失败静默，不影响总开关开启', async () => {
+    apiMocks.getPermissionForecast.mockRejectedValueOnce(new Error('forecast unavailable'));
+    renderModal();
+    const toggle = await screen.findByTestId('permission-auto-allow-switch');
+    await waitFor(() => expect(toggle).toBeEnabled());
+    expect(screen.queryByTestId('permission-auto-allow-error')).not.toBeInTheDocument();
+    expect(screen.getByTestId('permission-forecast')).toBeInTheDocument();
+
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'true'));
+    expect(screen.queryByTestId('permission-auto-allow-error')).not.toBeInTheDocument();
+  });
+
+  it('关闭状态下选择 30 分钟只记录待用选择，开启时 body 带 ttlMinutes:30', async () => {
+    renderModal();
+    const toggle = await screen.findByTestId('permission-auto-allow-switch');
+    await waitFor(() => expect(toggle).toBeEnabled());
+
+    const ttl30 = screen.getByTestId('permission-auto-allow-ttl-30');
+    fireEvent.click(ttl30);
+    expect(apiMocks.setPermissionSettings).not.toHaveBeenCalled();
+    expect(ttl30).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('permission-auto-allow-ttl-none')).toHaveAttribute(
+      'aria-pressed',
+      'false'
+    );
+
+    fireEvent.click(toggle);
+    await waitFor(() =>
+      expect(apiMocks.setPermissionSettings).toHaveBeenCalledWith({
+        autoAllowAll: true,
+        autoAllowHighRisk: true,
+        ttlMinutes: 30,
+        sessionId: 'sess-1'
+      })
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId('permission-auto-allow-countdown')).toHaveTextContent(
+        /信任剩余 \d{2}:\d{2}（到期自动恢复逐项确认）/
+      )
+    );
+  });
+
+  it('开启状态下切换时限会以当前 autoAllowAll 提交 ttlMinutes', async () => {
+    renderModal();
+    const toggle = await screen.findByTestId('permission-auto-allow-switch');
+    await waitFor(() => expect(toggle).toBeEnabled());
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'true'));
+    apiMocks.setPermissionSettings.mockClear();
+
+    fireEvent.click(screen.getByTestId('permission-auto-allow-ttl-60'));
+    await waitFor(() =>
+      expect(apiMocks.setPermissionSettings).toHaveBeenCalledWith({
+        autoAllowAll: true,
+        ttlMinutes: 60,
+        sessionId: 'sess-1'
+      })
+    );
+    const call = apiMocks.setPermissionSettings.mock.calls.at(-1)?.[0];
+    expect(call).not.toHaveProperty('autoAllowHighRisk');
+    expect(screen.getByTestId('permission-auto-allow-ttl-60')).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+  });
+
+  it('信任倒计时按秒递减，到期后自动关闭、刷新设置并通知父组件', async () => {
+    vi.useFakeTimers();
+    const now = new Date('2026-12-28T10:00:00Z');
+    vi.setSystemTime(now);
+    const receipt = makeReceipt({ reason: 'expired', durationSeconds: 3 });
+    apiMocks.getPermissionSettings
+      .mockResolvedValueOnce({
+        ok: true,
+        settings: {
+          autoAllowAll: true,
+          autoAllowHighRisk: true,
+          trustUntil: '2026-12-28T10:00:03Z',
+          trustRemainingSeconds: 3,
+          trustExpired: false,
+          lastReceipt: null
+        }
+      })
+      .mockResolvedValue({
+        ok: true,
+        settings: {
+          autoAllowAll: false,
+          autoAllowHighRisk: true,
+          trustUntil: null,
+          trustRemainingSeconds: 0,
+          trustExpired: true,
+          lastReceipt: receipt
+        }
+      });
+    const onAutoAllowAllChange = vi.fn();
+    const onSettingsChange = vi.fn();
+    renderModal({ onAutoAllowAllChange, onSettingsChange });
+    await flushMicrotasks(8);
+
+    const countdown = screen.getByTestId('permission-auto-allow-countdown');
+    expect(countdown).toHaveTextContent('信任剩余 00:03（到期自动恢复逐项确认）');
+    expect(screen.getByTestId('permission-auto-allow-ttl-30')).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+
+    await act(async () => {
+      vi.advanceTimersByTime(1000);
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId('permission-auto-allow-countdown')).toHaveTextContent(
+      '信任剩余 00:02（到期自动恢复逐项确认）'
+    );
+
+    await act(async () => {
+      vi.advanceTimersByTime(2000);
+      await Promise.resolve();
+    });
+    await flushMicrotasks(8);
+
+    expect(screen.getByTestId('permission-auto-allow-switch')).toHaveAttribute(
+      'aria-checked',
+      'false'
+    );
+    expect(screen.getByTestId('permission-auto-allow-state')).toHaveTextContent('已关闭');
+    expect(screen.queryByTestId('permission-auto-allow-countdown')).not.toBeInTheDocument();
+    expect(screen.getByTestId('permission-auto-allow-expired')).toHaveTextContent(
+      '上次信任已到期，已恢复逐项确认。'
+    );
+    expect(onAutoAllowAllChange).toHaveBeenCalledWith(false);
+    expect(apiMocks.getPermissionSettings).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId('permission-trust-receipt')).toHaveTextContent(
+      '信任到期自动收回 · 上次信任回执：推演 3 次（高风险 1）· 实际自动放行 2 次（高风险 1）· 持续 3 秒'
+    );
+    expect(onSettingsChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        autoAllowAll: false,
+        trustExpired: true,
+        lastReceipt: expect.objectContaining({ reason: 'expired' })
+      })
+    );
+  });
+
+  it('关闭响应带 receipt 时展示信任回执并同步 lastReceipt', async () => {
+    const receipt = makeReceipt();
+    apiMocks.setPermissionSettings
+      .mockResolvedValueOnce({
+        ok: true,
+        settings: {
+          autoAllowAll: true,
+          autoAllowHighRisk: true,
+          trustUntil: null,
+          trustExpired: false,
+          lastReceipt: null
+        }
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        settings: { autoAllowAll: false, lastReceipt: receipt },
+        receipt
+      });
+    const onSettingsChange = vi.fn();
+    renderModal({ onSettingsChange });
+    const toggle = await screen.findByTestId('permission-auto-allow-switch');
+    await waitFor(() => expect(toggle).toBeEnabled());
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'true'));
+
+    fireEvent.click(toggle);
+    const card = await screen.findByTestId('permission-trust-receipt');
+    expect(card).toHaveTextContent(
+      '上次信任回执：推演 3 次（高风险 1）· 实际自动放行 2 次（高风险 1）· 持续 12 分钟'
+    );
+    expect(onSettingsChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        autoAllowAll: false,
+        lastReceipt: expect.objectContaining({
+          predictedRequests: 3,
+          actualAutoAllowed: 2
+        })
+      })
+    );
+  });
+
+  it('设置加载时 lastReceipt 为到期回执会显示回执卡片并带到期前缀', async () => {
+    const receipt = makeReceipt({ reason: 'expired', durationSeconds: 3720 });
+    apiMocks.getPermissionSettings.mockResolvedValue({
+      ok: true,
+      settings: {
+        autoAllowAll: false,
+        autoAllowHighRisk: false,
+        trustUntil: null,
+        trustRemainingSeconds: 0,
+        trustExpired: true,
+        lastReceipt: receipt
+      }
+    });
+    renderModal();
+    const card = await screen.findByTestId('permission-trust-receipt');
+    expect(card).toHaveTextContent(
+      '信任到期自动收回 · 上次信任回执：推演 3 次（高风险 1）· 实际自动放行 2 次（高风险 1）· 持续 1 小时 2 分钟'
+    );
+    expect(screen.getByTestId('permission-auto-allow-expired')).toBeInTheDocument();
+    expect(screen.getByTestId('permission-auto-allow-switch')).toHaveAttribute(
+      'aria-checked',
+      'false'
+    );
   });
 
   it('390px 响应式与颜色约束仅由共享 token 样式完成', () => {

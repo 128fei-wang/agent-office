@@ -12,10 +12,12 @@ import { api } from '../../api/client';
 import type {
   AgentEvent,
   AgentPermissionMode,
+  AgentPermissionSettings,
   AgentRuntimeInfo,
   AgentSessionDiff,
   AgentSessionSummary,
   AgentSessionWorkResponse,
+  AgentTrustReceipt,
   CreateAgentSessionInput,
   DispatchAgentSessionWorkerResponse,
   PermissionScope,
@@ -28,6 +30,7 @@ import { MainSessionChangesPanel } from './MainSessionChangesPanel';
 import MainSessionList from './MainSessionList';
 import { MainSessionWorkPanel } from './MainSessionWorkPanel';
 import { PermissionPolicyModal } from './PermissionPolicyModal';
+import { formatTrustCountdown, permissionTrustReceiptText } from './permissionPanelsUtils';
 import { PermissionAuditPanel } from './PermissionAuditPanel';
 import { MainSessionWorkerBar } from './MainSessionWorkerBar';
 import { WorkerDetailDrawer } from './WorkerDetailDrawer';
@@ -219,6 +222,7 @@ export function MainSessionView({
   const permissionInFlightRef = useRef<Set<string>>(new Set());
   const autoPermissionSubmittedRef = useRef<Set<string>>(new Set());
   const autoAllowInFlightRef = useRef(false);
+  const trustExpiryRef = useRef('');
   const sendInFlightRef = useRef<Set<string>>(new Set());
   const pollGenerationRef = useRef(0);
   const pollTokenRef = useRef(0);
@@ -261,6 +265,12 @@ export function MainSessionView({
     {}
   );
   const [autoAllowAll, setAutoAllowAll] = useState(false);
+  const [autoAllowHighRisk, setAutoAllowHighRisk] = useState(true);
+  const [trustUntil, setTrustUntil] = useState<string | null>(null);
+  const [trustRemainingSeconds, setTrustRemainingSeconds] = useState<number | null>(null);
+  const [lastReceipt, setLastReceipt] = useState<AgentTrustReceipt | null>(null);
+  const [trustNotice, setTrustNotice] = useState('');
+  const [trustClock, setTrustClock] = useState(() => Date.now());
   const [autoAllowBusy, setAutoAllowBusy] = useState(false);
   const [autoAllowError, setAutoAllowError] = useState('');
   const [headerError, setHeaderError] = useState<HeaderErrorState | null>(null);
@@ -994,36 +1004,140 @@ export function MainSessionView({
     [applySessionSummary, selectedSessionId]
   );
 
+  const applyPermissionSettings = useCallback((settings: AgentPermissionSettings): void => {
+    if (!settings || typeof settings !== 'object') return;
+    const expired = settings.trustExpired === true;
+    const nextAuto = expired ? false : settings.autoAllowAll === true;
+    setAutoAllowAll(nextAuto);
+    if (typeof settings.autoAllowHighRisk === 'boolean') {
+      setAutoAllowHighRisk(settings.autoAllowHighRisk);
+    }
+    const nextTrustUntil =
+      expired || typeof settings.trustUntil !== 'string' || !settings.trustUntil
+        ? null
+        : settings.trustUntil;
+    setTrustUntil(nextTrustUntil);
+    if (nextTrustUntil) trustExpiryRef.current = '';
+    setTrustRemainingSeconds(
+      expired
+        ? 0
+        : typeof settings.trustRemainingSeconds === 'number' &&
+            Number.isFinite(settings.trustRemainingSeconds)
+          ? Math.max(0, Math.floor(settings.trustRemainingSeconds))
+          : null
+    );
+    if (settings.lastReceipt !== undefined) {
+      setLastReceipt(
+        settings.lastReceipt && typeof settings.lastReceipt === 'object'
+          ? settings.lastReceipt
+          : null
+      );
+    }
+    if (expired) {
+      setTrustNotice('信任已到期，已恢复逐项确认');
+    } else if (nextAuto) {
+      setTrustNotice('');
+    }
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
+    setTrustNotice('');
+    setTrustUntil(null);
+    setTrustRemainingSeconds(null);
+    setLastReceipt(null);
+    setAutoAllowHighRisk(true);
+    trustExpiryRef.current = '';
     async function loadPermissionSettings(): Promise<void> {
       if (typeof api.getPermissionSettings !== 'function') return;
       try {
         const response = await api.getPermissionSettings();
         if (cancelled || !mountedRef.current) return;
+        if (isFailedSettingsResponse(response)) {
+          setAutoAllowAll(false);
+          return;
+        }
         const settings = response?.settings;
-        setAutoAllowAll(Boolean(settings && settings.autoAllowAll === true));
+        if (!settings) {
+          setAutoAllowAll(false);
+          return;
+        }
+        applyPermissionSettings(settings);
       } catch {
         if (cancelled || !mountedRef.current) return;
         setAutoAllowAll(false);
+        setAutoAllowHighRisk(true);
+        setTrustUntil(null);
+        setTrustRemainingSeconds(null);
+        trustExpiryRef.current = '';
       }
     }
     void loadPermissionSettings();
     return () => {
       cancelled = true;
     };
-  }, [selectedSessionId]);
+  }, [selectedSessionId, applyPermissionSettings]);
 
   useEffect(() => {
     if (!autoAllowAll || !selectedSessionId) return;
-    const pending = extractPermissionEntries(events).filter(
-      (entry) => !entry.resolved && !autoPermissionSubmittedRef.current.has(entry.requestId)
-    );
+    const skipHighRisk = autoAllowHighRisk === false;
+    const pending = extractPermissionEntries(events).filter((entry) => {
+      if (entry.resolved || autoPermissionSubmittedRef.current.has(entry.requestId)) return false;
+      if (skipHighRisk && entry.request.risk === 'high') return false;
+      return true;
+    });
     for (const entry of pending) {
       autoPermissionSubmittedRef.current.add(entry.requestId);
       void respondPermission(entry.requestId, 'allow').catch(() => {});
     }
-  }, [autoAllowAll, events, respondPermission, selectedSessionId]);
+  }, [autoAllowAll, autoAllowHighRisk, events, respondPermission, selectedSessionId]);
+
+  const trustUntilMs = trustUntil ? Date.parse(trustUntil) : Number.NaN;
+  const hasTrustUntil = Boolean(trustUntil) && Number.isFinite(trustUntilMs);
+  const trustRemainingLive = hasTrustUntil
+    ? Math.max(0, Math.floor((trustUntilMs - trustClock) / 1000))
+    : trustRemainingSeconds;
+
+  useEffect(() => {
+    if (!autoAllowAll || !hasTrustUntil) return;
+    setTrustClock(Date.now());
+    const timer = window.setInterval(() => setTrustClock(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [autoAllowAll, hasTrustUntil, trustUntil]);
+
+  const refreshPermissionSettingsAfterExpiry = useCallback(async (): Promise<void> => {
+    if (typeof api.getPermissionSettings !== 'function') return;
+    try {
+      const response = await api.getPermissionSettings();
+      if (!mountedRef.current) return;
+      if (isFailedSettingsResponse(response)) return;
+      const settings = response?.settings;
+      if (!settings) return;
+      applyPermissionSettings(settings);
+    } catch {
+      // 到期后的设置刷新失败静默
+    }
+  }, [applyPermissionSettings]);
+
+  useEffect(() => {
+    if (!autoAllowAll || !hasTrustUntil || trustRemainingLive === null || trustRemainingLive > 0) {
+      return;
+    }
+    const key = trustUntil || '';
+    if (!key || trustExpiryRef.current === key) return;
+    trustExpiryRef.current = key;
+    setAutoAllowAll(false);
+    setTrustUntil(null);
+    setTrustRemainingSeconds(0);
+    setTrustNotice('信任已到期，已恢复逐项确认');
+    void refreshPermissionSettingsAfterExpiry();
+  }, [
+    autoAllowAll,
+    hasTrustUntil,
+    trustRemainingLive,
+    trustUntil,
+    refreshPermissionSettingsAfterExpiry
+  ]);
 
   async function toggleAutoAllowAll(): Promise<void> {
     if (autoAllowBusy || autoAllowInFlightRef.current) return;
@@ -1035,6 +1149,7 @@ export function MainSessionView({
     autoAllowInFlightRef.current = true;
     setAutoAllowBusy(true);
     setAutoAllowError('');
+    setTrustNotice('');
     try {
       const response = await api.setPermissionSettings({ autoAllowAll: next });
       if (!mountedRef.current) return;
@@ -1042,7 +1157,15 @@ export function MainSessionView({
       const settings = response?.settings;
       const value =
         settings && typeof settings.autoAllowAll === 'boolean' ? settings.autoAllowAll : next;
-      setAutoAllowAll(value);
+      const receipt =
+        response?.receipt && typeof response.receipt === 'object' ? response.receipt : null;
+      const merged: AgentPermissionSettings = {
+        ...(settings || {}),
+        autoAllowAll: value,
+        ...(receipt && settings?.lastReceipt === undefined ? { lastReceipt: receipt } : {})
+      };
+      applyPermissionSettings(merged);
+      if (receipt) setLastReceipt(receipt);
       setAutoAllowError('');
     } catch {
       if (!mountedRef.current) return;
@@ -2156,6 +2279,49 @@ export function MainSessionView({
                           {autoAllowError}
                         </span>
                       ) : null}
+                      {autoAllowAll ? (
+                        <span
+                          className="ao-main-session-trust-mode"
+                          data-testid="main-session-trust-mode"
+                        >
+                          {autoAllowHighRisk === false ? '仅低 / 中风险' : '含高风险'}
+                        </span>
+                      ) : null}
+                      {autoAllowAll &&
+                      hasTrustUntil &&
+                      trustRemainingLive !== null &&
+                      trustRemainingLive > 0 ? (
+                        <span
+                          className="ao-main-session-trust-countdown"
+                          data-testid="main-session-trust-countdown"
+                          title={`信任剩余 ${formatTrustCountdown(
+                            trustRemainingLive
+                          )}（到期自动恢复逐项确认）`}
+                          aria-label={`信任剩余 ${formatTrustCountdown(
+                            trustRemainingLive
+                          )}（到期自动恢复逐项确认）`}
+                        >
+                          信任剩余 {formatTrustCountdown(trustRemainingLive)}
+                        </span>
+                      ) : null}
+                      {trustNotice ? (
+                        <span
+                          className="ao-main-session-trust-notice"
+                          role="status"
+                          data-testid="main-session-trust-notice"
+                        >
+                          {trustNotice}
+                        </span>
+                      ) : null}
+                      {!autoAllowAll && lastReceipt ? (
+                        <span
+                          className="ao-main-session-trust-receipt"
+                          role="status"
+                          data-testid="main-session-trust-receipt"
+                        >
+                          {permissionTrustReceiptText(lastReceipt, { compact: true })}
+                        </span>
+                      ) : null}
                       <span className="ao-main-session-composer__hint">
                         权限：{formatPermissionMode(selectedSession.permissionMode, true)} · 模型：
                         {selectedSession.model || '默认'}
@@ -2327,10 +2493,15 @@ export function MainSessionView({
           sessionId={selectedSession.id}
           workspaceId={selectedSession.workspaceId}
           autoAllowAll={autoAllowAll}
+          autoAllowHighRisk={autoAllowHighRisk}
+          trustUntil={trustUntil}
+          trustRemainingSeconds={trustRemainingSeconds}
+          lastReceipt={lastReceipt}
           onAutoAllowAllChange={(value) => {
             setAutoAllowAll(value);
             setAutoAllowError('');
           }}
+          onSettingsChange={applyPermissionSettings}
         />
       ) : null}
       {selectedSession ? (

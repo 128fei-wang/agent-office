@@ -60,6 +60,17 @@
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
 
+## 2.24.0 验收证据（2026-12-28）
+
+- **信任阶梯**：设置 v2（`autoAllowAll` 默认 `false`、`autoAllowHighRisk` 默认 `true`、`trustUntil`、`lastReceipt`；独立 `agent-permissions-settings.json` 0600）；安全档 `autoAllowHighRisk=false` 仅自动放行低/中风险，高风险仍人工确认；限时信任 `ttlMinutes` 1..1440 到期生效为关闭，`expire_trust_if_due` 自动结算并写 `auto_allow_all off(reason=expired)` 审计。
+- **推演与回执**：`permission_forecast`（窗口/范围回退/按工具/人工平均等待/置信度/两种策略预测）；回执对照推演 vs 实际（`predictedRequests/HighRisk`、`actualAutoAllowed/HighRisk`、`byTool`、`durationSeconds`、`reason`），持久化 `lastReceipt`。
+- **API / Host**：`GET /agent-sessions/permissions/settings`、`GET /agent-sessions/permissions/forecast`、`POST /agent-sessions/permissions/settings`（严格校验 400 `invalid_settings`；开启按策略清理等待中请求）；Host `_auto_allow_policy` 门控（安全档高风险走人工确认）；`bridge.py` 未改动。
+- **前端**：`PermissionPolicyModal` 信任阶梯（三档、三时限、倒计时、到期提示、推演卡片、回执卡片）；`MainSessionView` Composer 快捷开关 + 信任徽标/倒计时/到期提示/回执 + 安全档自动应答过滤；CSS 仅用 `var(--ao-*)`；保留 v2.23.0 全部 testid。
+- **工作台作业**：T2240-1（`disp-a1d35ff97838` → `3a23802`，5 文件 +1591 -66）、T2240-2（`disp-0baf8ea641c6` → `819c5ea`，10 文件 +2128 -41）由 Claude Code Worker 并行完成并经主线程复测 accept。
+- **独立复验（2026-12-28，干净 worktree，提交 `9f77c42`）**：`python3 -m unittest discover -s tests` **1286 项 OK（704.665s）**；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564，work.html 14009 ≤ 14009）；`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1690 项 Vitest**（+19）、lint OK、format:check、build、mock E2E + **20 套真实 bridge E2E**、EXIT=0；第 1 次失败为新功能 E2E 的 Goal 状态 UI 时序竞态 `已暂停`≠`进行中`，第 2 次为黄金流程全部断言通过后 teardown `fs.rmSync` 报 `ENOTEMPTY`，均与权限改动无关，第 3 次全绿）；Worker 复测：后端 59 项 OK（`test_agent_permissions+test_agent_chat+test_agent_chat_v187+test_needs_you`）、前端 `mainsession` 32 文件 / 394 项 OK。主线程测试稳定性修复（不改产品代码）：`bf04022`（新增测试实时时钟 `episodeSeconds` 跨秒边界断言 0→1）、`824512d`（`test_tunnel` 4 个 `url_timeout=10` fast-fail 上界 4.0→8.0s，仍远小于 10s 超时/30s 脚本 sleep）。
+- **发布门禁与部署**：待回填。
+- **尚未完成（如实列出）**：待回填。
+
 ## 2.23.0 验收证据（2026-12-26）
 
 - **总开关存储**：独立文件 `agent-permissions-settings.json`（0600，`{"version": 1, "autoAllowAll": false}`，默认 `false`；旧版内嵌 `settings` 仅在专用文件缺失时兼容读取）；`PermissionStore.get_settings/auto_allow_all/set_auto_allow_all` + 向 `agent-permissions.json` 审计链追加 `auto_allow_all`（仅变更时）；旧 `rules/audit` 结构兼容。

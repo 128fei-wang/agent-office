@@ -1,5 +1,19 @@
 # Changelog
 
+## [2.24.0] - 2026-12-28
+
+### 信任阶梯 + 推演（v2.24.0）
+
+- **信任阶梯**：总开关升级三档——关闭 / 仅低·中风险（`autoAllowHighRisk=false`，高风险仍人工确认）/ 全部（含高风险，默认）；支持限时信任（`ttlMinutes` 0/30/60…1..1440；到期生效为关闭并自动结算）。
+- **设置 v2**：`agent-permissions-settings.json` `{"version":2,"autoAllowAll":false,"autoAllowHighRisk":true,"trustUntil":null,"lastReceipt":null}`（独立文件设计保留；字段容错回退；专用文件缺失时兼容旧内嵌 `settings.autoAllowAll`）。`PermissionStore` 新增/升级 `get_settings(now)`、`auto_allow_policy(now)`、`auto_allow_all(now)`、`set_auto_allow_all(..., allow_high_risk, ttl_minutes, forecast, now)`、`expire_trust_if_due(now)`、`permission_forecast(session_id, window_days, now)`。
+- **推演**：`permission_forecast` 从审计只读聚合（窗口 1..90 天默认 7；会话样本 ≥3 用本会话否则全部；请求/高风险/允许/拒绝/自动放行、按工具分布、人工平均等待秒、置信度、全部档与安全档两种预测）。
+- **信任回执**：开启时把推演写入 `auto_allow_all on` 审计（`riskScope`、`trustUntil`、`forecastRequests/forecastHighRisk`、变更时 `updated`）；手动关闭或到期结算写 `auto_allow_all off` 审计（`reason=user|expired`、`actualAutoAllowed/actualHighRisk/episodeSeconds`）并持久化 `lastReceipt`（`predicted*`/`actual*`/`byTool`/`durationSeconds`）；哈希审计链保持通过。
+- **API**：`GET /agent-sessions/permissions/settings`（先 `expire_trust_if_due`；6 字段设置视图）；`GET /agent-sessions/permissions/forecast?sessionId=&windowDays=`；`POST /agent-sessions/permissions/settings` 扩展 body（`autoAllowHighRisk?`、`ttlMinutes?` 0..1440、`sessionId?`、`windowDays?`；非布尔/越界 → 400 `invalid_settings`），开启时按策略清理等待中请求（安全档跳过高风险），返回 `settings/resolvedPending/forecast/receipt`。
+- **Host**：`_auto_allow_policy()` 每次请求现读 `enabled && (allowHighRisk || risk != "high")`；安全档下高风险请求走既有规则/人工确认。
+- **前端**：权限面板「信任阶梯」卡片（关闭/仅低中风险/全部含高风险、不限时/30 分钟/1 小时、倒计时、到期提示、推演卡片 `permission-forecast*`、信任回执 `permission-trust-receipt`）；主会话 Composer 快捷开关 + 信任徽标 `main-session-trust-mode`、倒计时 `main-session-trust-countdown`、到期提示 `main-session-trust-notice`、回执 `main-session-trust-receipt`；自动应答兜底在安全档跳过高风险。
+- **开发作业**：T2240-1（`disp-a1d35ff97838` → `3a23802`，5 文件 +1591 -66）、T2240-2（`disp-0baf8ea641c6` → `819c5ea`，10 文件 +2128 -41）由 Claude Code Worker 并行完成，主线程复测 accept。
+- **验证（2.24.0）**：干净 worktree 独立复验（提交 `9f77c42`）——`python3 -m unittest discover -s tests` **1286 项 OK（704.665s）**（较 v2.23.0 +16）；`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1690 项 Vitest**（+19）、lint OK、format:check、build、mock E2E + **20 套真实 bridge E2E**；前两次运行分别遇 Goal UI 状态时序竞态与黄金流程全部断言通过后的临时目录清理 `ENOTEMPTY`，均与本次权限改动无关，第三次全绿）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）；三轮发布门禁在最终提交 `824512d` 上 `RELEASE GATE: PASS (2.24.0)` **3/3**（约 50.0 分钟；此前三次分别因既有 `test_tunnel` fast-fail 负载时序 flake 与新增测试实时时钟跨秒断言失败 → 主线程测试稳定性修复 `bf04022`/`824512d`，不改产品代码）；部署与真实入口走查见 `docs/ACCEPTANCE.md` / `docs/GLOBAL_CHECK.md`。
+
 ## [2.23.0] - 2026-12-26
 
 ### 权限总开关「自动允许」（默认关闭）（v2.23.0）

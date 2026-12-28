@@ -1044,9 +1044,49 @@ def _permission_rules(session_id: str = "", workspace_id: str = "") -> Dict[str,
         session_id=session_id, workspace_id=workspace_id)}
 
 
+def _window_days(value: Any, default: int = 7) -> int:
+    if isinstance(value, bool):
+        return default
+    if isinstance(value, int):
+        days = value
+    elif isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return default
+        try:
+            days = int(text)
+        except ValueError:
+            return default
+    else:
+        return default
+    return max(1, min(90, days))
+
+
 def _permission_settings() -> Dict[str, Any]:
     store = _permission_store()
-    return {"ok": True, "settings": store.get_settings()}
+    receipt = store.expire_trust_if_due()
+    settings = store.get_settings()
+    if isinstance(receipt, dict):
+        # Report the just-expired state on this read; the persisted view is
+        # now closed with lastReceipt attached.
+        settings = dict(settings)
+        settings.update({
+            "autoAllowAll": False,
+            "trustUntil": None,
+            "trustRemainingSeconds": 0,
+            "trustExpired": True,
+            "lastReceipt": receipt,
+        })
+    return {"ok": True, "settings": settings}
+
+
+def _permission_forecast(session_id: str = "",
+                         window_days: Any = 7) -> Dict[str, Any]:
+    days = _window_days(window_days)
+    store = _permission_store()
+    forecast = store.permission_forecast(
+        session_id=str(session_id or ""), window_days=days)
+    return {"ok": True, "forecast": forecast}
 
 
 def _set_permission_settings(body: Dict[str, Any]) -> Dict[str, Any]:
@@ -1055,10 +1095,45 @@ def _set_permission_settings(body: Dict[str, Any]) -> Dict[str, Any]:
     if "autoAllowAll" not in payload or not isinstance(value, bool):
         raise AgentChatError("autoAllowAll 必须是布尔值", "invalid_settings", 400)
     enabled = bool(value)
+    allow_high_risk: Optional[bool] = None
+    if "autoAllowHighRisk" in payload:
+        raw_high = payload.get("autoAllowHighRisk")
+        if not isinstance(raw_high, bool):
+            raise AgentChatError(
+                "autoAllowHighRisk 必须是布尔值", "invalid_settings", 400)
+        allow_high_risk = bool(raw_high)
+    ttl_minutes: Optional[int] = None
+    if "ttlMinutes" in payload and payload.get("ttlMinutes") is not None:
+        raw_ttl = payload.get("ttlMinutes")
+        if (isinstance(raw_ttl, bool) or
+                not isinstance(raw_ttl, int) or
+                not (0 <= raw_ttl <= 1440)):
+            raise AgentChatError(
+                "ttlMinutes 必须是 0–1440 的整数", "invalid_settings", 400)
+        ttl_minutes = int(raw_ttl)
+    session_id = str(payload.get("sessionId") or "").strip()
+    window_days = _window_days(
+        payload.get("windowDays") if "windowDays" in payload else 7)
+
     store = _permission_store()
-    settings = store.set_auto_allow_all(enabled, actor="user")
-    resolved = 0
+    forecast: Optional[Dict[str, Any]] = None
+    forecast_args: Optional[Dict[str, int]] = None
     if enabled:
+        forecast = store.permission_forecast(
+            session_id=session_id, window_days=window_days)
+        forecast_args = {
+            "requests": int(forecast.get("requests") or 0),
+            "highRisk": int(forecast.get("highRisk") or 0),
+        }
+    result = store.set_auto_allow_all(
+        enabled, actor="user", allow_high_risk=allow_high_risk,
+        ttl_minutes=(ttl_minutes if enabled else None),
+        forecast=forecast_args)
+    settings = result.get("settings") if isinstance(
+        result.get("settings"), dict) else {}
+    resolved = 0
+    if enabled and settings.get("autoAllowAll"):
+        allow_high = settings.get("autoAllowHighRisk") is not False
         try:
             records = _pending_session_records()
         except Exception:
@@ -1066,8 +1141,8 @@ def _set_permission_settings(body: Dict[str, Any]) -> Dict[str, Any]:
         for record in records:
             if not isinstance(record, dict):
                 continue
-            session_id = str(record.get("id") or "")
-            if not session_id:
+            session_id_value = str(record.get("id") or "")
+            if not session_id_value:
                 continue
             try:
                 pending_items = _pending_permissions_for_session(record)
@@ -1079,14 +1154,23 @@ def _set_permission_settings(body: Dict[str, Any]) -> Dict[str, Any]:
                 request_id = str(item.get("requestId") or "")
                 if not request_id:
                     continue
+                if (not allow_high and
+                        str(item.get("risk") or "") == "high"):
+                    continue
                 try:
                     _respond_permission(
-                        session_id, request_id,
+                        session_id_value, request_id,
                         {"decision": "allow", "scope": "once"})
                     resolved += 1
                 except Exception:
                     continue
-    return {"ok": True, "settings": settings, "resolvedPending": resolved}
+    return {
+        "ok": True,
+        "settings": settings,
+        "resolvedPending": resolved,
+        "receipt": result.get("receipt"),
+        "forecast": forecast if enabled else None,
+    }
 
 
 def _revoke_permission_rule(rule_id: str) -> Dict[str, Any]:
@@ -2010,6 +2094,20 @@ def handle_http(handler: Any, method: str, path: str, qs: Optional[Dict[str, Any
                 return
             if len(parts) == 3 and parts[1] == "permissions" and parts[2] == "settings":
                 send(_permission_settings())
+                return
+            if len(parts) == 3 and parts[1] == "permissions" and parts[2] == "forecast":
+                params = qs or {}
+                raw_session = params.get("sessionId")
+                if isinstance(raw_session, list):
+                    session_id = str(raw_session[0] or "") if raw_session else ""
+                else:
+                    session_id = str(raw_session or "")
+                raw_days = params.get("windowDays")
+                if isinstance(raw_days, list):
+                    window_raw = raw_days[0] if raw_days else None
+                else:
+                    window_raw = raw_days
+                send(_permission_forecast(session_id, window_raw))
                 return
             if len(parts) == 3 and parts[2] == "context":
                 send(_session_context_get(parts[1]))

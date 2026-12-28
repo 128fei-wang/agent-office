@@ -1,15 +1,26 @@
 import { describe, expect, it } from 'vitest';
 import {
+  EMPTY_PERMISSION_SETTINGS,
   filterAuditEntries,
+  formatPermissionDuration,
   formatPermissionTime,
+  formatTrustCountdown,
   groupRulesByScope,
+  mergePermissionSettings,
   normalizeAuditEntries,
+  normalizePermissionForecast,
   normalizePermissionRules,
   permissionActionLabel,
   permissionDecisionLabel,
   permissionEventLabel,
+  permissionForecastConfidenceLabel,
+  permissionForecastSummary,
+  permissionForecastToolLabel,
   permissionRiskLabel,
   permissionScopeLabel,
+  permissionTrustReceiptText,
+  permissionTrustTtlMinutes,
+  trustRemainingSecondsFor,
   type PermissionAuditEntry,
   type PermissionRule
 } from './permissionPanelsUtils';
@@ -329,5 +340,223 @@ describe('filterAuditEntries', () => {
     expect(filtered).not.toBe(entries);
     expect(filtered.map((entry) => entry.auditId)).toEqual(snapshot);
     expect(filterAuditEntries(entries, 'unknown-filter')).toHaveLength(entries.length);
+  });
+});
+
+describe('信任阶梯辅助函数', () => {
+  it('格式化信任持续时长', () => {
+    expect(formatPermissionDuration(0)).toBe('0 秒');
+    expect(formatPermissionDuration(59)).toBe('59 秒');
+    expect(formatPermissionDuration(60)).toBe('1 分钟');
+    expect(formatPermissionDuration(720)).toBe('12 分钟');
+    expect(formatPermissionDuration(3599)).toBe('59 分钟');
+    expect(formatPermissionDuration(3600)).toBe('1 小时 0 分钟');
+    expect(formatPermissionDuration(3720)).toBe('1 小时 2 分钟');
+    expect(formatPermissionDuration(-5)).toBe('0 秒');
+  });
+
+  it('格式化倒计时 mm:ss', () => {
+    expect(formatTrustCountdown(0)).toBe('00:00');
+    expect(formatTrustCountdown(9)).toBe('00:09');
+    expect(formatTrustCountdown(60)).toBe('01:00');
+    expect(formatTrustCountdown(1800)).toBe('30:00');
+    expect(formatTrustCountdown(3599)).toBe('59:59');
+    expect(formatTrustCountdown(-3)).toBe('00:00');
+  });
+
+  it('按 trustUntil 与剩余秒数推导 TTL 档位', () => {
+    const now = Date.parse('2026-12-28T10:00:00Z');
+    expect(trustRemainingSecondsFor('2026-12-28T10:00:30Z', now)).toBe(30);
+    expect(trustRemainingSecondsFor('2026-12-28T09:59:00Z', now)).toBe(0);
+    expect(trustRemainingSecondsFor('not-a-date', now)).toBeNull();
+    expect(trustRemainingSecondsFor(null, now)).toBeNull();
+
+    expect(permissionTrustTtlMinutes(null, null, now)).toBe(0);
+    expect(permissionTrustTtlMinutes('2026-12-28T10:00:30Z', 1800, now)).toBe(30);
+    expect(permissionTrustTtlMinutes('2026-12-28T10:00:30Z', 1801, now)).toBe(60);
+    expect(permissionTrustTtlMinutes('2026-12-28T10:00:00Z', 0, now)).toBe(0);
+    expect(permissionTrustTtlMinutes('2026-12-28T10:30:00Z', null, now)).toBe(30);
+    expect(permissionTrustTtlMinutes('2026-12-28T11:00:00Z', null, now)).toBe(60);
+  });
+
+  it('生成信任回执文案（完整、紧凑与到期前缀）', () => {
+    const receipt = {
+      startedAt: '2026-12-28T10:00:00Z',
+      endedAt: '2026-12-28T10:12:00Z',
+      durationSeconds: 720,
+      predictedRequests: 3,
+      predictedHighRisk: 1,
+      actualAutoAllowed: 2,
+      actualHighRisk: 1,
+      byTool: [{ toolKey: 'Bash', count: 2, highRisk: 1 }],
+      reason: 'user' as const
+    };
+    expect(permissionTrustReceiptText(receipt)).toBe(
+      '上次信任回执：推演 3 次（高风险 1）· 实际自动放行 2 次（高风险 1）· 持续 12 分钟'
+    );
+    expect(permissionTrustReceiptText(receipt, { compact: true })).toBe(
+      '上次信任回执：推演 3（高风险 1）· 实际放行 2（高风险 1）'
+    );
+    expect(permissionTrustReceiptText({ ...receipt, reason: 'expired' })).toBe(
+      '信任到期自动收回 · 上次信任回执：推演 3 次（高风险 1）· 实际自动放行 2 次（高风险 1）· 持续 12 分钟'
+    );
+    expect(permissionTrustReceiptText(null)).toBe('');
+  });
+
+  it('生成推演摘要、置信度与工具分布文案', () => {
+    const forecast = {
+      windowDays: 7,
+      scopeUsed: 'session' as const,
+      sampleSize: 5,
+      confidence: 'medium' as const,
+      requests: 5,
+      highRisk: 2,
+      allowed: 4,
+      denied: 1,
+      autoAllowed: 1,
+      autoAllowedHighRisk: 0,
+      avgDecisionSeconds: 12.5,
+      byTool: [{ toolKey: 'Bash', count: 3, highRisk: 2 }],
+      predicted: {
+        ifAutoAllowAll: { autoAllowed: 5, autoAllowedHighRisk: 2 },
+        ifSafeOnly: { autoAllowed: 3, stillAsk: 2 }
+      },
+      generatedAt: '2026-12-28T10:00:00Z'
+    };
+    expect(permissionForecastSummary(forecast, true)).toBe(
+      '按过去 7 天（本会话）5 次请求推演：开启后约自动放行 5 次，其中高风险 2 次；过去人工平均等待 12.5 秒。'
+    );
+    expect(permissionForecastSummary(forecast, false)).toBe(
+      '按过去 7 天（本会话）5 次请求推演：仅低 / 中风险约自动放行 3 次，仍有 2 次高风险需你确认；过去人工平均等待 12.5 秒。'
+    );
+    expect(
+      permissionForecastSummary({ ...forecast, sampleSize: 0, confidence: 'none' }, true)
+    ).toBe('过去 7 天暂无权限请求记录，暂无可推演的样本。');
+    expect(
+      permissionForecastSummary({ ...forecast, scopeUsed: 'all', avgDecisionSeconds: null }, true)
+    ).toBe('按过去 7 天（全部会话）5 次请求推演：开启后约自动放行 5 次，其中高风险 2 次。');
+
+    expect(permissionForecastConfidenceLabel('none')).toBe('无样本');
+    expect(permissionForecastConfidenceLabel('low')).toBe('低');
+    expect(permissionForecastConfidenceLabel('medium')).toBe('中');
+    expect(permissionForecastConfidenceLabel('high')).toBe('高');
+    expect(permissionForecastConfidenceLabel('unknown')).toBe('无样本');
+    expect(permissionForecastToolLabel({ toolKey: 'Bash', count: 3, highRisk: 2 })).toBe(
+      'Bash ×3（高风险 2）'
+    );
+    expect(permissionForecastToolLabel({ count: 1 })).toBe('unknown ×1（高风险 0）');
+  });
+
+  it('归一化推演响应并容错缺失字段', () => {
+    expect(normalizePermissionForecast(null)).toBeNull();
+    const forecast = normalizePermissionForecast({
+      windowDays: '7',
+      scopeUsed: 'session',
+      sampleSize: 5,
+      confidence: 'MEDIUM',
+      requests: 5,
+      highRisk: 2,
+      avgDecisionSeconds: 12.5,
+      byTool: [{ toolKey: ' Bash ', count: '3', highRisk: 2 }],
+      predicted: {
+        ifAutoAllowAll: { autoAllowed: 5, autoAllowedHighRisk: 2 },
+        ifSafeOnly: { autoAllowed: 3, stillAsk: 2 }
+      }
+    });
+    expect(forecast).toMatchObject({
+      windowDays: 7,
+      scopeUsed: 'session',
+      sampleSize: 5,
+      confidence: 'medium',
+      requests: 5,
+      highRisk: 2,
+      avgDecisionSeconds: 12.5,
+      byTool: [{ toolKey: 'Bash', count: 3, highRisk: 2, allowed: 0, denied: 0, autoAllowed: 0 }],
+      predicted: {
+        ifAutoAllowAll: { autoAllowed: 5, autoAllowedHighRisk: 2 },
+        ifSafeOnly: { autoAllowed: 3, stillAsk: 2 }
+      }
+    });
+    expect(normalizePermissionForecast({})).toMatchObject({
+      windowDays: 7,
+      scopeUsed: 'all',
+      sampleSize: 0,
+      confidence: 'none',
+      byTool: []
+    });
+  });
+
+  it('合并设置视图，处理过期、关闭与回执', () => {
+    const initial = mergePermissionSettings(
+      {
+        autoAllowAll: true,
+        autoAllowHighRisk: false,
+        trustUntil: '2026-12-28T10:30:00Z',
+        trustRemainingSeconds: 1800,
+        trustExpired: false,
+        lastReceipt: null
+      },
+      { ...EMPTY_PERMISSION_SETTINGS },
+      {}
+    );
+    expect(initial).toMatchObject({
+      autoAllowAll: true,
+      autoAllowHighRisk: false,
+      trustUntil: '2026-12-28T10:30:00Z',
+      trustRemainingSeconds: 1800,
+      trustExpired: false,
+      lastReceipt: null
+    });
+
+    const closed = mergePermissionSettings({ autoAllowAll: false }, initial, {
+      autoAllowAll: false,
+      trustExpired: false,
+      trustUntil: null,
+      receipt: {
+        startedAt: '2026-12-28T10:00:00Z',
+        endedAt: '2026-12-28T10:12:00Z',
+        durationSeconds: 720,
+        predictedRequests: 3,
+        predictedHighRisk: 1,
+        actualAutoAllowed: 2,
+        actualHighRisk: 1,
+        reason: 'user'
+      }
+    });
+    expect(closed).toMatchObject({
+      autoAllowAll: false,
+      autoAllowHighRisk: false,
+      trustUntil: null,
+      trustRemainingSeconds: null,
+      trustExpired: false
+    });
+    expect(closed.lastReceipt).toMatchObject({ actualAutoAllowed: 2, reason: 'user' });
+
+    const expired = mergePermissionSettings(
+      {
+        autoAllowAll: false,
+        trustExpired: true,
+        trustUntil: null,
+        trustRemainingSeconds: 0,
+        lastReceipt: {
+          startedAt: '2026-12-28T09:00:00Z',
+          endedAt: '2026-12-28T09:30:00Z',
+          durationSeconds: 1800,
+          predictedRequests: 1,
+          predictedHighRisk: 0,
+          actualAutoAllowed: 1,
+          actualHighRisk: 0,
+          reason: 'expired'
+        }
+      },
+      initial
+    );
+    expect(expired).toMatchObject({
+      autoAllowAll: false,
+      trustUntil: null,
+      trustRemainingSeconds: 0,
+      trustExpired: true
+    });
+    expect(expired.lastReceipt?.reason).toBe('expired');
   });
 });

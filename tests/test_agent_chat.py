@@ -522,11 +522,23 @@ class AgentChatUnitTest(unittest.TestCase):
         self.assertEqual(auto_events[0]["ruleId"], rules[0]["id"])
         self.assertEqual(payload["session"]["status"], "idle")
 
+    def settings_view(self, **overrides):
+        view = {
+            "autoAllowAll": False,
+            "autoAllowHighRisk": True,
+            "trustUntil": None,
+            "trustRemainingSeconds": None,
+            "trustExpired": False,
+            "lastReceipt": None,
+        }
+        view.update(overrides)
+        return view
+
     def test_auto_allow_all_default_off_still_waits(self):
         sid = self.create()["id"]
         self.assertEqual(
             agent_chat._permission_settings(),
-            {"ok": True, "settings": {"autoAllowAll": False}})
+            {"ok": True, "settings": self.settings_view()})
         agent_chat._send_message(sid, {"text": "APPROVE default", "mode": "immediate"})
         payload = self.wait_events(
             sid, lambda data: any(e["type"] == "permission_request" for e in data["events"]))
@@ -541,11 +553,16 @@ class AgentChatUnitTest(unittest.TestCase):
         sid = self.create()["id"]
         enabled = agent_chat._set_permission_settings({"autoAllowAll": True})
         self.assertTrue(enabled["ok"])
-        self.assertEqual(enabled["settings"], {"autoAllowAll": True})
+        self.assertEqual(
+            enabled["settings"], self.settings_view(autoAllowAll=True))
         self.assertEqual(enabled["resolvedPending"], 0)
+        self.assertIsNone(enabled["receipt"])
+        self.assertIsInstance(enabled["forecast"], dict)
+        self.assertEqual(enabled["forecast"]["windowDays"], 7)
+        self.assertEqual(enabled["forecast"]["requests"], 0)
         self.assertEqual(
             agent_chat._permission_settings(),
-            {"ok": True, "settings": {"autoAllowAll": True}})
+            {"ok": True, "settings": self.settings_view(autoAllowAll=True)})
 
         def turn_count(data):
             return sum(1 for e in data["events"] if e["type"] == "turn_complete")
@@ -601,6 +618,9 @@ class AgentChatUnitTest(unittest.TestCase):
             if row.get("event") == "auto_allow_all"]
         self.assertEqual(len(switch_rows), 1)
         self.assertEqual(switch_rows[0].get("autoAllowAll"), "on")
+        self.assertEqual(switch_rows[0].get("riskScope"), "all")
+        self.assertEqual(switch_rows[0].get("forecastRequests"), 0)
+        self.assertEqual(switch_rows[0].get("forecastHighRisk"), 0)
         self.assertTrue(store.verify_chain()["ok"])
 
     def test_auto_allow_all_disable_restores_manual_approval(self):
@@ -611,8 +631,13 @@ class AgentChatUnitTest(unittest.TestCase):
             e["type"] == "turn_complete" for e in data["events"]))
 
         disabled = agent_chat._set_permission_settings({"autoAllowAll": False})
-        self.assertEqual(disabled["settings"], {"autoAllowAll": False})
+        receipt = disabled["receipt"]
+        self.assertIsInstance(receipt, dict)
+        self.assertEqual(receipt["reason"], "user")
+        self.assertEqual(disabled["settings"], self.settings_view(
+            lastReceipt=receipt))
         self.assertEqual(disabled["resolvedPending"], 0)
+        self.assertIsNone(disabled["forecast"])
         agent_chat._send_message(sid, {"text": "OTHERCMD while off", "mode": "immediate"})
         payload = self.wait_events(sid, lambda data: len([
             e for e in data["events"] if e["type"] == "permission_request"]) >= 2)
@@ -638,7 +663,10 @@ class AgentChatUnitTest(unittest.TestCase):
 
         enabled = agent_chat._set_permission_settings({"autoAllowAll": True})
         self.assertTrue(enabled["ok"])
-        self.assertEqual(enabled["settings"], {"autoAllowAll": True})
+        self.assertEqual(
+            enabled["settings"], self.settings_view(autoAllowAll=True))
+        self.assertIsNone(enabled["receipt"])
+        self.assertIsInstance(enabled["forecast"], dict)
         self.assertGreaterEqual(enabled["resolvedPending"], 1)
         payload = self.wait_events(
             sid, lambda data: any(
@@ -658,15 +686,360 @@ class AgentChatUnitTest(unittest.TestCase):
         self.assertEqual(payload["session"]["status"], "idle")
 
     def test_auto_allow_all_settings_validation(self):
-        for body in ({"autoAllowAll": "yes"}, {}, {"autoAllowAll": 1},
-                     {"autoAllowAll": None}):
+        bodies = [
+            {"autoAllowAll": "yes"}, {}, {"autoAllowAll": 1},
+            {"autoAllowAll": None},
+            {"autoAllowAll": True, "autoAllowHighRisk": "yes"},
+            {"autoAllowAll": True, "autoAllowHighRisk": 1},
+            {"autoAllowAll": True, "autoAllowHighRisk": None},
+        ]
+        for ttl in (-1, 1441, "30", True, 1.5):
+            bodies.append({"autoAllowAll": True, "ttlMinutes": ttl})
+        for body in bodies:
             with self.assertRaises(agent_chat.AgentChatError) as ctx:
                 agent_chat._set_permission_settings(body)
             self.assertEqual(ctx.exception.code, "invalid_settings")
             self.assertEqual(ctx.exception.status, 400)
         self.assertEqual(
             agent_permissions.PermissionStore(self.state).get_settings(),
-            {"autoAllowAll": False})
+            self.settings_view())
+
+    def test_auto_allow_all_safe_mode_keeps_high_risk_manual(self):
+        sid = self.create()["id"]
+        enabled = agent_chat._set_permission_settings({
+            "autoAllowAll": True, "autoAllowHighRisk": False})
+        self.assertTrue(enabled["ok"])
+        self.assertEqual(enabled["settings"], self.settings_view(
+            autoAllowAll=True, autoAllowHighRisk=False))
+        self.assertEqual(enabled["resolvedPending"], 0)
+        self.assertIsInstance(enabled["forecast"], dict)
+
+        # Medium risk is auto-allowed in safe mode.
+        agent_chat._send_message(
+            sid, {"text": "APPROVE safe medium", "mode": "immediate"})
+        payload = self.wait_events(
+            sid, lambda data: any(
+                e["type"] == "turn_complete" for e in data["events"]))
+        request = next(
+            e for e in payload["events"] if e["type"] == "permission_request")
+        resolved = next(
+            e for e in payload["events"]
+            if e["type"] == "permission_resolved" and e.get("autoAllowAll"))
+        self.assertEqual(resolved["requestId"], request["requestId"])
+        self.assertEqual(resolved["risk"], "medium")
+        self.assertIs(resolved["auto"], True)
+        self.assertEqual(payload["session"]["status"], "idle")
+        store = agent_permissions.PermissionStore(self.state)
+        auto_rows = [
+            row for row in store.list_audit(sid, limit=200)["entries"]
+            if row.get("event") == "resolved"
+            and row.get("decision") == "auto_allow"
+            and row.get("scope") == "auto_allow_all"]
+        self.assertTrue(any(row.get("risk") == "medium" for row in auto_rows))
+        self.assertFalse(any(row.get("risk") == "high" for row in auto_rows))
+
+        # High risk still waits for manual approval in safe mode.
+        agent_chat._send_message(
+            sid, {"text": "DANGER safe high", "mode": "immediate"})
+        payload = self.wait_events(
+            sid, lambda data: any(
+                e["type"] == "permission_request" and e.get("risk") == "high"
+                for e in data["events"]))
+        self.assertEqual(payload["session"]["status"], "waiting_permission")
+        danger = [e for e in payload["events"]
+                  if e["type"] == "permission_request"
+                  and e.get("risk") == "high"][-1]
+        self.assertFalse(any(
+            e["type"] == "permission_resolved"
+            and e["requestId"] == danger["requestId"]
+            for e in payload["events"]))
+        auto_rows = [
+            row for row in store.list_audit(sid, limit=200)["entries"]
+            if row.get("event") == "resolved"
+            and row.get("decision") == "auto_allow"
+            and row.get("scope") == "auto_allow_all"]
+        self.assertFalse(any(row.get("risk") == "high" for row in auto_rows))
+        agent_chat._respond_permission(
+            sid, danger["requestId"], {"decision": "allow"})
+        payload = self.wait_events(
+            sid, lambda data: any(
+                e["type"] == "turn_complete" and e["seq"] > danger["seq"]
+                for e in data["events"]))
+        self.assertEqual(payload["session"]["status"], "idle")
+
+        # Switching to full trust auto-allows high risk too.
+        updated = agent_chat._set_permission_settings({
+            "autoAllowAll": True, "autoAllowHighRisk": True})
+        self.assertEqual(
+            updated["settings"], self.settings_view(autoAllowAll=True))
+        base_turns = sum(
+            1 for e in agent_chat._events_for(sid, 0)["events"]
+            if e["type"] == "turn_complete")
+        agent_chat._send_message(
+            sid, {"text": "DANGER full trust", "mode": "immediate"})
+        payload = self.wait_events(
+            sid, lambda data: any(
+                e["type"] == "permission_resolved"
+                and e.get("autoAllowAll") and e.get("risk") == "high"
+                for e in data["events"]) and sum(
+                1 for e in data["events"]
+                if e["type"] == "turn_complete") > base_turns)
+        high_resolved = [
+            e for e in payload["events"]
+            if e["type"] == "permission_resolved"
+            and e.get("autoAllowAll") and e.get("risk") == "high"][-1]
+        self.assertEqual(high_resolved["decision"], "allow")
+        self.assertEqual(payload["session"]["status"], "idle")
+        high_auto_rows = [
+            row for row in store.list_audit(sid, limit=200)["entries"]
+            if row.get("event") == "resolved"
+            and row.get("decision") == "auto_allow"
+            and row.get("scope") == "auto_allow_all"
+            and row.get("risk") == "high"]
+        self.assertTrue(high_auto_rows)
+        self.assertTrue(store.verify_chain()["ok"])
+
+    def test_auto_allow_all_safe_mode_only_resolves_non_high_pending(self):
+        sid = self.create()["id"]
+        agent_chat._send_message(
+            sid, {"text": "DANGER pending safe", "mode": "immediate"})
+        payload = self.wait_events(
+            sid, lambda data: any(
+                e["type"] == "permission_request" and e.get("risk") == "high"
+                for e in data["events"]))
+        self.assertEqual(payload["session"]["status"], "waiting_permission")
+        danger = [e for e in payload["events"]
+                  if e["type"] == "permission_request"
+                  and e.get("risk") == "high"][-1]
+
+        safe = agent_chat._set_permission_settings({
+            "autoAllowAll": True, "autoAllowHighRisk": False})
+        self.assertEqual(safe["resolvedPending"], 0)
+        still = agent_chat._events_for(sid, 0)
+        self.assertEqual(still["session"]["status"], "waiting_permission")
+        self.assertFalse(any(
+            e["type"] == "permission_resolved"
+            and e["requestId"] == danger["requestId"]
+            for e in still["events"]))
+
+        full = agent_chat._set_permission_settings({
+            "autoAllowAll": True, "autoAllowHighRisk": True})
+        self.assertEqual(full["resolvedPending"], 1)
+        payload = self.wait_events(
+            sid, lambda data: any(
+                e["type"] == "permission_resolved"
+                and e["requestId"] == danger["requestId"]
+                and e.get("decision") == "allow" for e in data["events"])
+            and any(e["type"] == "turn_complete" for e in data["events"]))
+        self.assertEqual(payload["session"]["status"], "idle")
+        result = next(
+            e for e in payload["events"] if e["type"] == "tool_result")
+        self.assertIn("命令已执行", result["content"])
+
+    def test_auto_allow_all_ttl_forecast_and_receipt(self):
+        sid = self.create()["id"]
+        enabled = agent_chat._set_permission_settings({
+            "autoAllowAll": True, "ttlMinutes": 30,
+            "sessionId": sid, "windowDays": 7})
+        self.assertTrue(enabled["ok"])
+        settings = enabled["settings"]
+        self.assertTrue(settings["autoAllowAll"])
+        self.assertTrue(settings["trustUntil"])
+        self.assertTrue(str(settings["trustUntil"]).endswith("Z"))
+        self.assertFalse(settings["trustExpired"])
+        self.assertGreater(settings["trustRemainingSeconds"], 0)
+        self.assertLessEqual(settings["trustRemainingSeconds"], 1800)
+        self.assertIsNone(enabled["receipt"])
+        self.assertEqual(enabled["resolvedPending"], 0)
+        forecast = enabled["forecast"]
+        self.assertIsInstance(forecast, dict)
+        for key in ("windowDays", "scopeUsed", "sampleSize", "confidence",
+                    "requests", "highRisk", "allowed", "denied",
+                    "autoAllowed", "autoAllowedHighRisk",
+                    "avgDecisionSeconds", "byTool", "predicted",
+                    "generatedAt"):
+            self.assertIn(key, forecast)
+        self.assertEqual(forecast["windowDays"], 7)
+        self.assertIn("ifAutoAllowAll", forecast["predicted"])
+        self.assertIn("ifSafeOnly", forecast["predicted"])
+
+        store = agent_permissions.PermissionStore(self.state)
+        audit_rows = store.list_audit("", limit=100)["entries"]
+        on_rows = [row for row in audit_rows
+                   if row.get("event") == "auto_allow_all"
+                   and row.get("autoAllowAll") == "on"]
+        on_row = sorted(on_rows, key=lambda row: int(row.get("seq") or 0))[-1]
+        self.assertEqual(on_row.get("forecastRequests"), forecast["requests"])
+        self.assertEqual(on_row.get("forecastHighRisk"), forecast["highRisk"])
+        self.assertEqual(on_row.get("trustUntil"), settings["trustUntil"])
+        self.assertEqual(on_row.get("riskScope"), "all")
+
+        agent_chat._send_message(
+            sid, {"text": "APPROVE ttl auto", "mode": "immediate"})
+        payload = self.wait_events(
+            sid, lambda data: any(
+                e["type"] == "turn_complete" for e in data["events"]))
+        self.assertTrue(any(
+            e["type"] == "permission_resolved" and e.get("autoAllowAll")
+            for e in payload["events"]))
+
+        disabled = agent_chat._set_permission_settings({"autoAllowAll": False})
+        receipt = disabled["receipt"]
+        self.assertIsInstance(receipt, dict)
+        self.assertEqual(receipt["reason"], "user")
+        self.assertEqual(receipt["actualAutoAllowed"], 1)
+        self.assertEqual(receipt["actualHighRisk"], 0)
+        self.assertGreaterEqual(receipt["durationSeconds"], 0)
+        self.assertEqual(receipt["predictedRequests"], forecast["requests"])
+        self.assertEqual(receipt["predictedHighRisk"], forecast["highRisk"])
+        self.assertEqual(disabled["settings"], self.settings_view(
+            lastReceipt=receipt))
+        self.assertIsNone(disabled["forecast"])
+
+        audit_rows = store.list_audit("", limit=100)["entries"]
+        off_rows = sorted(
+            [row for row in audit_rows
+             if row.get("event") == "auto_allow_all"
+             and row.get("autoAllowAll") == "off"],
+            key=lambda row: int(row.get("seq") or 0))
+        off_row = off_rows[-1]
+        self.assertEqual(off_row.get("reason"), "user")
+        self.assertEqual(off_row.get("actor"), "user")
+        self.assertEqual(off_row.get("actualAutoAllowed"), 1)
+        self.assertEqual(off_row.get("actualHighRisk"), 0)
+        self.assertEqual(
+            off_row.get("episodeSeconds"), receipt["durationSeconds"])
+        self.assertEqual(off_row.get("forecastRequests"), forecast["requests"])
+        self.assertEqual(off_row.get("forecastHighRisk"), forecast["highRisk"])
+        self.assertEqual(
+            agent_chat._permission_settings(),
+            {"ok": True, "settings": self.settings_view(lastReceipt=receipt)})
+        self.assertTrue(store.verify_chain()["ok"])
+
+    def test_permission_forecast_endpoint_and_window_clamp(self):
+        sid = self.create()["id"]
+        result = agent_chat._permission_forecast(sid, 7)
+        self.assertTrue(result["ok"])
+        forecast = result["forecast"]
+        self.assertEqual(forecast["windowDays"], 7)
+        self.assertEqual(forecast["scopeUsed"], "all")
+        self.assertEqual(forecast["sampleSize"], forecast["requests"])
+        self.assertEqual(forecast["byTool"], [])
+        self.assertEqual(
+            agent_chat._permission_forecast("", 0)["forecast"]["windowDays"], 1)
+        self.assertEqual(
+            agent_chat._permission_forecast("", -5)["forecast"]["windowDays"], 1)
+        self.assertEqual(
+            agent_chat._permission_forecast("", 91)["forecast"]["windowDays"], 90)
+        self.assertEqual(
+            agent_chat._permission_forecast("", 999)["forecast"]["windowDays"], 90)
+        self.assertEqual(
+            agent_chat._permission_forecast("", "bad")["forecast"]["windowDays"], 7)
+        self.assertEqual(
+            agent_chat._permission_forecast("", None)["forecast"]["windowDays"], 7)
+
+        store = agent_permissions.PermissionStore(self.state)
+        now = time.time()
+        store.append_audit(
+            sid, "requested", "ws-test",
+            ts=agent_permissions.iso_from_epoch(now - 30),
+            requestId="req-forecast", toolKey="Bash", risk="medium")
+        store.append_audit(
+            sid, "resolved", "ws-test",
+            ts=agent_permissions.iso_from_epoch(now - 20),
+            requestId="req-forecast", toolKey="Bash", risk="medium",
+            decision="allow", scope="once")
+
+        class Handler:
+            browser = True
+            sent = None
+
+            def send_json(self, payload, status=200):
+                self.sent = (payload, status)
+
+        handler = Handler()
+        agent_chat.handle_http(
+            handler, "GET", "/agent-sessions/permissions/forecast",
+            {"sessionId": [sid], "windowDays": ["999"]})
+        payload, status = handler.sent
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["forecast"]["windowDays"], 90)
+        self.assertEqual(payload["forecast"]["requests"], 1)
+
+        bad_handler = Handler()
+        agent_chat.handle_http(
+            bad_handler, "GET", "/agent-sessions/permissions/forecast",
+            {"sessionId": [sid], "windowDays": ["abc"]})
+        bad_payload, bad_status = bad_handler.sent
+        self.assertEqual(bad_status, 200)
+        self.assertEqual(bad_payload["forecast"]["windowDays"], 7)
+
+        settings_handler = Handler()
+        agent_chat.handle_http(
+            settings_handler, "GET",
+            "/agent-sessions/permissions/settings", {})
+        settings_payload, settings_status = settings_handler.sent
+        self.assertEqual(settings_status, 200)
+        self.assertEqual(
+            settings_payload, {"ok": True, "settings": self.settings_view()})
+
+    def test_permission_settings_expired_returns_receipt_and_manual_confirm(self):
+        sid = self.create()["id"]
+        enabled = agent_chat._set_permission_settings({
+            "autoAllowAll": True, "ttlMinutes": 30})
+        self.assertTrue(enabled["settings"]["autoAllowAll"])
+        settings_file = self.state / "agent-permissions-settings.json"
+        raw = json.loads(settings_file.read_text(encoding="utf-8"))
+        self.assertEqual(raw["version"], 2)
+        self.assertTrue(raw["trustUntil"])
+        raw["trustUntil"] = agent_permissions.iso_from_epoch(time.time() - 60)
+        settings_file.write_text(json.dumps(raw), encoding="utf-8")
+
+        # Host sees the expired trust even before settlement: manual confirm.
+        agent_chat._send_message(
+            sid, {"text": "APPROVE after expiry", "mode": "immediate"})
+        payload = self.wait_events(
+            sid, lambda data: any(
+                e["type"] == "permission_request" for e in data["events"]))
+        self.assertEqual(payload["session"]["status"], "waiting_permission")
+        request = next(
+            e for e in payload["events"] if e["type"] == "permission_request")
+        self.assertFalse(any(
+            e["type"] == "permission_resolved"
+            and e.get("autoAllowAll")
+            and e["requestId"] == request["requestId"]
+            for e in payload["events"]))
+        agent_chat._respond_permission(
+            sid, request["requestId"], {"decision": "allow"})
+        payload = self.wait_events(
+            sid, lambda data: any(
+                e["type"] == "turn_complete" for e in data["events"]))
+        self.assertEqual(payload["session"]["status"], "idle")
+
+        expiring = agent_chat._permission_settings()
+        settings = expiring["settings"]
+        self.assertFalse(settings["autoAllowAll"])
+        self.assertTrue(settings["trustExpired"])
+        self.assertIsNone(settings["trustUntil"])
+        self.assertEqual(settings["trustRemainingSeconds"], 0)
+        receipt = settings["lastReceipt"]
+        self.assertIsInstance(receipt, dict)
+        self.assertEqual(receipt["reason"], "expired")
+        self.assertGreaterEqual(receipt["actualAutoAllowed"], 0)
+        store = agent_permissions.PermissionStore(self.state)
+        off_rows = [row for row in store.list_audit("", limit=100)["entries"]
+                    if row.get("event") == "auto_allow_all"
+                    and row.get("autoAllowAll") == "off"]
+        self.assertTrue(off_rows)
+        self.assertEqual(off_rows[-1].get("actor"), "system")
+        self.assertEqual(off_rows[-1].get("reason"), "expired")
+        self.assertTrue(store.verify_chain()["ok"])
+        # Once settled, expired clears but the receipt remains persisted.
+        settled = agent_chat._permission_settings()["settings"]
+        self.assertFalse(settled["autoAllowAll"])
+        self.assertFalse(settled["trustExpired"])
+        self.assertEqual(settled["lastReceipt"], receipt)
 
     def test_queue_while_running_and_interrupt(self):
         sid = self.create()["id"]

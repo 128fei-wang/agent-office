@@ -8,6 +8,7 @@ bridge can append rules/audit entries safely.
 """
 from __future__ import annotations
 
+import datetime
 import hashlib
 import json
 import os
@@ -76,6 +77,51 @@ class PermissionRuleError(RuntimeError):
 
 def now_iso() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def iso_from_epoch(ts: float) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(ts)))
+
+
+_ISO_TS_RE = re.compile(
+    r"^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?"
+    r"(Z|z|[+-]\d{2}:?\d{2})?$")
+
+
+def parse_iso_epoch(value: Any) -> Optional[float]:
+    """Parse an ISO-8601 timestamp into epoch seconds (UTC fallback)."""
+    if not isinstance(value, str):
+        return None
+    match = _ISO_TS_RE.match(value.strip())
+    if not match:
+        return None
+    try:
+        year, month, day, hour, minute, second = (
+            int(match.group(index)) for index in range(1, 7))
+        fraction = match.group(7) or ""
+        microsecond = int((fraction + "000000")[:6]) if fraction else 0
+        zone_text = (match.group(8) or "Z").upper()
+        if zone_text == "Z":
+            tz = datetime.timezone.utc
+        else:
+            sign = 1 if zone_text[0] == "+" else -1
+            digits = zone_text[1:].replace(":", "")
+            tz = datetime.timezone(sign * datetime.timedelta(
+                hours=int(digits[:2]), minutes=int(digits[2:4])))
+        parsed = datetime.datetime(
+            year, month, day, hour, minute, second, microsecond, tzinfo=tz)
+        return parsed.timestamp()
+    except Exception:
+        return None
+
+
+def _int_field(value: Any) -> int:
+    try:
+        if isinstance(value, bool):
+            return 0
+        return max(0, int(value))
+    except (TypeError, ValueError):
+        return 0
 
 
 def normalize_tool_key(tool_name: Any) -> str:
@@ -301,6 +347,7 @@ class PermissionStore:
 
     def _append_audit_locked(self, data: Dict[str, Any], session_id: str,
                              event: str, workspace_id: str = "",
+                             ts: Optional[str] = None,
                              **fields: Any) -> Dict[str, Any]:
         audit = data.setdefault("audit", [])
         prev_hash = str(audit[-1].get("hash") or "genesis") if audit else "genesis"
@@ -308,7 +355,7 @@ class PermissionStore:
             [int(row.get("seq") or 0) for row in audit] or [0]) + 1
         entry: Dict[str, Any] = {
             "seq": seq,
-            "ts": now_iso(),
+            "ts": ts or now_iso(),
             "auditId": "aud-" + secrets.token_hex(6),
             "sessionId": str(session_id or ""),
             "workspaceId": str(workspace_id or ""),
@@ -325,8 +372,32 @@ class PermissionStore:
             data["audit"] = audit[-MAX_AUDIT:]
         return entry
 
-    def _load_settings_locked(self) -> bool:
-        """Read the global switch from its dedicated settings file.
+    def _default_settings(self) -> Dict[str, Any]:
+        return {
+            "autoAllowAll": False,
+            "autoAllowHighRisk": True,
+            "trustUntil": None,
+            "lastReceipt": None,
+        }
+
+    def _normalize_settings(self, raw: Dict[str, Any]) -> Dict[str, Any]:
+        settings = self._default_settings()
+        if isinstance(raw.get("autoAllowAll"), bool):
+            settings["autoAllowAll"] = raw["autoAllowAll"]
+        if isinstance(raw.get("autoAllowHighRisk"), bool):
+            settings["autoAllowHighRisk"] = raw["autoAllowHighRisk"]
+        raw_until = raw.get("trustUntil")
+        if isinstance(raw_until, str):
+            parsed = parse_iso_epoch(raw_until)
+            if parsed is not None:
+                settings["trustUntil"] = parsed
+        receipt = raw.get("lastReceipt")
+        if isinstance(receipt, dict):
+            settings["lastReceipt"] = receipt
+        return settings
+
+    def _load_settings_locked(self) -> Dict[str, Any]:
+        """Read the global switch and trust settings from their own file.
 
         Settings live in their own file (not inside agent-permissions.json)
         so long-lived host processes still running an older release, whose
@@ -335,52 +406,521 @@ class PermissionStore:
         ``settings`` object is honoured only while the dedicated file does
         not exist yet.
         """
+        raw: Any = None
         try:
             with open(self.settings_path, "r", encoding="utf-8") as handle:
                 raw = json.load(handle)
         except Exception:
             raw = None
         if isinstance(raw, dict):
-            value = raw.get("autoAllowAll")
-            return value if isinstance(value, bool) else False
+            return self._normalize_settings(raw)
         try:
             exists = self.settings_path.exists()
         except OSError:
             exists = False
         if exists:
-            return False
+            return self._default_settings()
         legacy = self._load().get("settings")
+        settings = self._default_settings()
         value = legacy.get("autoAllowAll") if isinstance(legacy, dict) else None
-        return value if isinstance(value, bool) else False
+        if isinstance(value, bool):
+            settings["autoAllowAll"] = value
+        return settings
 
-    def _save_settings_locked(self, enabled: bool) -> None:
-        _atomic_write_json(self.settings_path,
-                           {"version": 1, "autoAllowAll": bool(enabled)})
+    def _save_settings_locked(self, settings: Dict[str, Any]) -> None:
+        trust_until = settings.get("trustUntil")
+        until_iso = None
+        if (isinstance(trust_until, (int, float)) and
+                not isinstance(trust_until, bool)):
+            until_iso = iso_from_epoch(trust_until)
+        receipt = settings.get("lastReceipt")
+        _atomic_write_json(self.settings_path, {
+            "version": 2,
+            "autoAllowAll": bool(settings.get("autoAllowAll")),
+            "autoAllowHighRisk": bool(
+                settings.get("autoAllowHighRisk", True)),
+            "trustUntil": until_iso,
+            "lastReceipt": receipt if isinstance(receipt, dict) else None,
+        })
 
-    def get_settings(self) -> Dict[str, Any]:
+    @staticmethod
+    def _settings_expired(settings: Dict[str, Any], now: float) -> bool:
+        if not settings.get("autoAllowAll"):
+            return False
+        until = settings.get("trustUntil")
+        return (isinstance(until, (int, float)) and
+                not isinstance(until, bool) and now >= until)
+
+    def _append_on_audit_locked(self, data: Dict[str, Any], actor: str,
+                                settings: Dict[str, Any],
+                                forecast_requests: int,
+                                forecast_high_risk: int,
+                                updated: bool = False,
+                                now_epoch: Optional[float] = None) -> None:
+        fields: Dict[str, Any] = {
+            "autoAllowAll": "on",
+            "actor": _compact(actor or "user", 80),
+            "riskScope": (
+                "all" if settings.get("autoAllowHighRisk") else "non_high"),
+            "forecastRequests": forecast_requests,
+            "forecastHighRisk": forecast_high_risk,
+        }
+        until = settings.get("trustUntil")
+        if (isinstance(until, (int, float)) and
+                not isinstance(until, bool)):
+            fields["trustUntil"] = iso_from_epoch(until)
+        if updated:
+            fields["updated"] = "yes"
+        ts = iso_from_epoch(
+            time.time() if now_epoch is None else float(now_epoch))
+        self._append_audit_locked(
+            data, "", "auto_allow_all", ts=ts, **fields)
+
+    def _append_off_audit_locked(self, data: Dict[str, Any], receipt: Dict[str, Any],
+                                 actor: str, now_epoch: float) -> None:
+        self._append_audit_locked(
+            data, "", "auto_allow_all",
+            ts=iso_from_epoch(now_epoch),
+            autoAllowAll="off",
+            actor=_compact(actor or "user", 80),
+            reason=str(receipt.get("reason") or "user"),
+            actualAutoAllowed=int(receipt.get("actualAutoAllowed") or 0),
+            actualHighRisk=int(receipt.get("actualHighRisk") or 0),
+            episodeSeconds=int(receipt.get("durationSeconds") or 0),
+            forecastRequests=int(receipt.get("predictedRequests") or 0),
+            forecastHighRisk=int(receipt.get("predictedHighRisk") or 0),
+        )
+
+    def _build_receipt(self, audit: List[Dict[str, Any]], now_epoch: float,
+                       ended_epoch: float, reason: str) -> Dict[str, Any]:
+        on_index = -1
+        for index in range(len(audit) - 1, -1, -1):
+            row = audit[index]
+            if (isinstance(row, dict) and
+                    row.get("event") == "auto_allow_all" and
+                    str(row.get("autoAllowAll") or "") == "on"):
+                on_index = index
+                break
+        on_row = audit[on_index] if on_index >= 0 else {}
+        if on_index >= 0:
+            started_at = str(on_row.get("ts") or "")
+            started_epoch = parse_iso_epoch(started_at)
+        else:
+            started_at = iso_from_epoch(now_epoch)
+            started_epoch = now_epoch
+        actual = 0
+        actual_high = 0
+        tool_counts: Dict[str, Dict[str, int]] = {}
+        rows = audit[on_index + 1:] if on_index >= 0 else []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            if (row.get("event") != "resolved" or
+                    row.get("decision") != "auto_allow" or
+                    row.get("scope") != "auto_allow_all"):
+                continue
+            actual += 1
+            is_high = str(row.get("risk") or "") == "high"
+            if is_high:
+                actual_high += 1
+            tool_key = str(row.get("toolKey") or "unknown")
+            bucket = tool_counts.setdefault(
+                tool_key, {"count": 0, "highRisk": 0})
+            bucket["count"] += 1
+            if is_high:
+                bucket["highRisk"] += 1
+        by_tool = [
+            {"toolKey": key, "count": value["count"],
+             "highRisk": value["highRisk"]}
+            for key, value in tool_counts.items()
+        ]
+        by_tool.sort(key=lambda row: (-row["count"], row["toolKey"]))
+        if started_epoch is None:
+            duration = 0
+        else:
+            duration = max(0, int(ended_epoch - started_epoch))
+        return {
+            "startedAt": started_at,
+            "endedAt": iso_from_epoch(ended_epoch),
+            "durationSeconds": duration,
+            "predictedRequests": _int_field(on_row.get("forecastRequests")),
+            "predictedHighRisk": _int_field(on_row.get("forecastHighRisk")),
+            "actualAutoAllowed": actual,
+            "actualHighRisk": actual_high,
+            "byTool": by_tool,
+            "reason": reason,
+        }
+
+    def _settle_expired_locked(self, data: Dict[str, Any],
+                               settings: Dict[str, Any],
+                               now_epoch: float) -> Dict[str, Any]:
+        until = settings.get("trustUntil")
+        if (not isinstance(until, (int, float)) or
+                isinstance(until, bool)):
+            until = now_epoch
+        receipt = self._build_receipt(
+            data.get("audit") or [], now_epoch, float(until), "expired")
+        self._append_off_audit_locked(data, receipt, "system", now_epoch)
+        return receipt
+
+    def get_settings(self, now: Optional[float] = None) -> Dict[str, Any]:
+        current = time.time() if now is None else float(now)
         with self._locked():
-            enabled = self._load_settings_locked()
-        return {"autoAllowAll": enabled}
+            raw = self._load_settings_locked()
+        receipt = raw.get("lastReceipt")
+        if not isinstance(receipt, dict):
+            receipt = None
+        high_risk = bool(raw.get("autoAllowHighRisk", True))
+        until = raw.get("trustUntil")
+        if not raw.get("autoAllowAll"):
+            return {
+                "autoAllowAll": False,
+                "autoAllowHighRisk": high_risk,
+                "trustUntil": None,
+                "trustRemainingSeconds": None,
+                "trustExpired": False,
+                "lastReceipt": receipt,
+            }
+        if (isinstance(until, (int, float)) and
+                not isinstance(until, bool) and current >= until):
+            return {
+                "autoAllowAll": False,
+                "autoAllowHighRisk": high_risk,
+                "trustUntil": None,
+                "trustRemainingSeconds": 0,
+                "trustExpired": True,
+                "lastReceipt": receipt,
+            }
+        if (isinstance(until, (int, float)) and
+                not isinstance(until, bool)):
+            return {
+                "autoAllowAll": True,
+                "autoAllowHighRisk": high_risk,
+                "trustUntil": iso_from_epoch(until),
+                "trustRemainingSeconds": max(0, int(until - current)),
+                "trustExpired": False,
+                "lastReceipt": receipt,
+            }
+        return {
+            "autoAllowAll": True,
+            "autoAllowHighRisk": high_risk,
+            "trustUntil": None,
+            "trustRemainingSeconds": None,
+            "trustExpired": False,
+            "lastReceipt": receipt,
+        }
 
-    def auto_allow_all(self) -> bool:
-        """Whether the global auto-allow switch is currently on."""
-        return bool(self.get_settings().get("autoAllowAll"))
+    def auto_allow_policy(self, now: Optional[float] = None) -> Dict[str, Any]:
+        current = time.time() if now is None else float(now)
+        with self._locked():
+            raw = self._load_settings_locked()
+        enabled = bool(raw.get("autoAllowAll")) and not self._settings_expired(
+            raw, current)
+        return {
+            "enabled": enabled,
+            "allowHighRisk": bool(raw.get("autoAllowHighRisk", True)),
+        }
 
-    def set_auto_allow_all(self, enabled: bool,
-                           actor: str = "user") -> Dict[str, Any]:
+    def auto_allow_all(self, now: Optional[float] = None) -> bool:
+        """Whether the global auto-allow switch is effectively on."""
+        return bool(self.auto_allow_policy(now=now).get("enabled"))
+
+    def expire_trust_if_due(
+            self, now: Optional[float] = None) -> Optional[Dict[str, Any]]:
+        current = time.time() if now is None else float(now)
+        with self._locked():
+            settings = self._load_settings_locked()
+            if not self._settings_expired(settings, current):
+                return None
+            data = self._load()
+            receipt = self._settle_expired_locked(data, settings, current)
+            self._save(data)
+            self._save_settings_locked({
+                "autoAllowAll": False,
+                "autoAllowHighRisk": bool(
+                    settings.get("autoAllowHighRisk", True)),
+                "trustUntil": None,
+                "lastReceipt": receipt,
+            })
+            return receipt
+
+    def set_auto_allow_all(self, enabled: bool, actor: str = "user",
+                           allow_high_risk: Optional[bool] = None,
+                           ttl_minutes: Optional[int] = None,
+                           forecast: Optional[Dict[str, Any]] = None,
+                           now: Optional[float] = None) -> Dict[str, Any]:
         enabled = bool(enabled)
+        current = time.time() if now is None else float(now)
+        forecast_requests = 0
+        forecast_high = 0
+        if isinstance(forecast, dict):
+            forecast_requests = _int_field(forecast.get("requests"))
+            forecast_high = _int_field(forecast.get("highRisk"))
+        ttl_value: Optional[int] = None
+        if ttl_minutes is not None and not isinstance(ttl_minutes, bool):
+            try:
+                ttl_value = int(ttl_minutes)
+            except (TypeError, ValueError):
+                ttl_value = None
+
         with self._locked():
-            changed = self._load_settings_locked() != enabled
-            self._save_settings_locked(enabled)
-            if changed:
+            before = self._load_settings_locked()
+            settings = dict(before)
+            receipt: Optional[Dict[str, Any]] = None
+            audit_written = False
+            data: Optional[Dict[str, Any]] = None
+
+            if self._settings_expired(before, current):
                 data = self._load()
-                data["settings"] = {"autoAllowAll": enabled}
-                self._append_audit_locked(
-                    data, "", "auto_allow_all",
-                    autoAllowAll=("on" if enabled else "off"),
-                    actor=_compact(actor or "user", 80))
+                receipt = self._settle_expired_locked(data, before, current)
+                audit_written = True
+                settings = {
+                    "autoAllowAll": False,
+                    "autoAllowHighRisk": bool(
+                        before.get("autoAllowHighRisk", True)),
+                    "trustUntil": None,
+                    "lastReceipt": receipt,
+                }
+
+            def audit_data() -> Dict[str, Any]:
+                nonlocal data
+                if data is None:
+                    data = self._load()
+                return data
+
+            current_high = bool(settings.get("autoAllowHighRisk", True))
+            new_high = (current_high if allow_high_risk is None
+                        else bool(allow_high_risk))
+
+            if enabled:
+                currently_on = bool(settings.get("autoAllowAll"))
+                existing_until = settings.get("trustUntil")
+                if ttl_value is None:
+                    if currently_on and isinstance(
+                            existing_until, (int, float)) and not isinstance(
+                                existing_until, bool):
+                        new_until: Optional[float] = float(existing_until)
+                    else:
+                        new_until = None
+                elif ttl_value <= 0:
+                    new_until = None
+                else:
+                    new_until = float(current + ttl_value * 60)
+                new_settings: Dict[str, Any] = {
+                    "autoAllowAll": True,
+                    "autoAllowHighRisk": new_high,
+                    "trustUntil": new_until,
+                    "lastReceipt": settings.get("lastReceipt"),
+                }
+                if currently_on:
+                    audit = audit_data().setdefault("audit", [])
+                    last_on: Optional[Dict[str, Any]] = None
+                    for row in reversed(audit):
+                        if (isinstance(row, dict) and
+                                row.get("event") == "auto_allow_all" and
+                                str(row.get("autoAllowAll") or "") == "on"):
+                            last_on = row
+                            break
+                    prev_requests = (
+                        _int_field(last_on.get("forecastRequests"))
+                        if last_on else 0)
+                    prev_high = (
+                        _int_field(last_on.get("forecastHighRisk"))
+                        if last_on else 0)
+                    risk_changed = (
+                        allow_high_risk is not None and
+                        new_high != current_high)
+                    until_changed = (
+                        existing_until != new_until if
+                        isinstance(existing_until, (int, float)) or
+                        isinstance(new_until, (int, float)) else False)
+                    forecast_changed = (
+                        forecast_requests != prev_requests or
+                        forecast_high != prev_high)
+                    if risk_changed or until_changed or forecast_changed:
+                        self._append_on_audit_locked(
+                            audit_data(), actor, new_settings,
+                            forecast_requests, forecast_high,
+                            updated=True, now_epoch=current)
+                        audit_written = True
+                else:
+                    self._append_on_audit_locked(
+                        audit_data(), actor, new_settings,
+                        forecast_requests, forecast_high,
+                        updated=False, now_epoch=current)
+                    audit_written = True
+                after = new_settings
+            else:
+                was_on = bool(settings.get("autoAllowAll"))
+                new_settings = {
+                    "autoAllowAll": False,
+                    "autoAllowHighRisk": new_high,
+                    "trustUntil": None,
+                    "lastReceipt": settings.get("lastReceipt"),
+                }
+                if was_on:
+                    data_obj = audit_data()
+                    audit_rows = data_obj.setdefault("audit", [])
+                    receipt = self._build_receipt(
+                        audit_rows, current, current, "user")
+                    self._append_off_audit_locked(
+                        data_obj, receipt, actor, current)
+                    new_settings["lastReceipt"] = receipt
+                    audit_written = True
+                after = new_settings
+
+            self._save_settings_locked(after)
+            if audit_written and data is not None:
                 self._save(data)
-        return {"autoAllowAll": enabled}
+            changed = bool(audit_written or after != before)
+
+        view = self.get_settings(now=current)
+        return {"settings": view, "receipt": receipt, "changed": changed}
+
+    def permission_forecast(self, session_id: str = "", window_days: int = 7,
+                            now: Optional[float] = None) -> Dict[str, Any]:
+        if isinstance(window_days, bool):
+            days = 7
+        else:
+            try:
+                days = int(window_days)
+            except (TypeError, ValueError):
+                days = 7
+        days = max(1, min(90, days))
+        current = time.time() if now is None else float(now)
+        cutoff = current - days * 86400
+        with self._locked():
+            data = self._load()
+        window_rows: List[Any] = []
+        for row in data.get("audit") or []:
+            if not isinstance(row, dict):
+                continue
+            epoch = parse_iso_epoch(row.get("ts"))
+            if epoch is None:
+                continue
+            if epoch < cutoff:
+                continue
+            window_rows.append((epoch, row))
+
+        session_id = str(session_id or "")
+        scope_used = "all"
+        selected = window_rows
+        if session_id:
+            session_requested = sum(
+                1 for _, row in window_rows
+                if row.get("event") == "requested" and
+                str(row.get("sessionId") or "") == session_id)
+            if session_requested >= 3:
+                scope_used = "session"
+                selected = [
+                    (epoch, row) for epoch, row in window_rows
+                    if str(row.get("sessionId") or "") == session_id]
+
+        requests = 0
+        high_risk = 0
+        requested_times: Dict[str, float] = {}
+        by_tool: Dict[str, Dict[str, int]] = {}
+        for epoch, row in selected:
+            if row.get("event") != "requested":
+                continue
+            requests += 1
+            is_high = str(row.get("risk") or "") == "high"
+            if is_high:
+                high_risk += 1
+            tool_key = str(row.get("toolKey") or "") or "unknown"
+            bucket = by_tool.setdefault(tool_key, {
+                "count": 0, "highRisk": 0, "allowed": 0,
+                "denied": 0, "autoAllowed": 0,
+            })
+            bucket["count"] += 1
+            if is_high:
+                bucket["highRisk"] += 1
+            request_id = str(row.get("requestId") or "")
+            if request_id and request_id not in requested_times:
+                requested_times[request_id] = epoch
+
+        allowed = 0
+        denied = 0
+        auto_allowed = 0
+        auto_allowed_high = 0
+        samples: List[float] = []
+        for epoch, row in selected:
+            if row.get("event") != "resolved":
+                continue
+            decision = str(row.get("decision") or "")
+            is_high = str(row.get("risk") or "") == "high"
+            if decision in ("allow", "auto_allow"):
+                allowed += 1
+            if decision == "deny":
+                denied += 1
+            if decision == "auto_allow":
+                auto_allowed += 1
+                if is_high:
+                    auto_allowed_high += 1
+            tool_key = str(row.get("toolKey") or "") or "unknown"
+            bucket = by_tool.get(tool_key)
+            if bucket is not None:
+                if decision in ("allow", "auto_allow"):
+                    bucket["allowed"] += 1
+                if decision == "deny":
+                    bucket["denied"] += 1
+                if decision == "auto_allow":
+                    bucket["autoAllowed"] += 1
+            if decision == "allow":
+                request_id = str(row.get("requestId") or "")
+                if request_id and request_id in requested_times:
+                    samples.append(epoch - requested_times[request_id])
+
+        if samples:
+            avg_seconds: Optional[float] = round(
+                sum(samples) / len(samples), 1)
+        else:
+            avg_seconds = None
+        if requests <= 0:
+            confidence = "none"
+        elif requests <= 2:
+            confidence = "low"
+        elif requests <= 9:
+            confidence = "medium"
+        else:
+            confidence = "high"
+        tools = [
+            {
+                "toolKey": key,
+                "count": value["count"],
+                "highRisk": value["highRisk"],
+                "allowed": value["allowed"],
+                "denied": value["denied"],
+                "autoAllowed": value["autoAllowed"],
+            }
+            for key, value in by_tool.items()
+        ]
+        tools.sort(key=lambda item: (-item["count"], item["toolKey"]))
+        return {
+            "windowDays": days,
+            "scopeUsed": scope_used,
+            "sampleSize": requests,
+            "confidence": confidence,
+            "requests": requests,
+            "highRisk": high_risk,
+            "allowed": allowed,
+            "denied": denied,
+            "autoAllowed": auto_allowed,
+            "autoAllowedHighRisk": auto_allowed_high,
+            "avgDecisionSeconds": avg_seconds,
+            "byTool": tools,
+            "predicted": {
+                "ifAutoAllowAll": {
+                    "autoAllowed": requests,
+                    "autoAllowedHighRisk": high_risk,
+                },
+                "ifSafeOnly": {
+                    "autoAllowed": requests - high_risk,
+                    "stillAsk": high_risk,
+                },
+            },
+            "generatedAt": iso_from_epoch(current),
+        }
 
     def list_rules(self, session_id: str = "",
                    workspace_id: str = "") -> List[Dict[str, Any]]:
@@ -549,11 +1089,13 @@ class PermissionStore:
         return revoked
 
     def append_audit(self, session_id: str, event: str,
-                     workspace_id: str = "", **fields: Any) -> Dict[str, Any]:
+                     workspace_id: str = "", ts: Optional[str] = None,
+                     **fields: Any) -> Dict[str, Any]:
         with self._locked():
             data = self._load()
             entry = self._append_audit_locked(
-                data, session_id, event, workspace_id=workspace_id, **fields)
+                data, session_id, event, workspace_id=workspace_id,
+                ts=ts, **fields)
             self._save(data)
             return entry
 

@@ -2,12 +2,14 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   AgentEvent,
+  AgentPermissionSettingsBody,
   AgentRuntimeInfo,
   AgentSessionAgentsResponse,
   AgentSessionDiff,
   AgentSessionSummary,
   AgentSessionWorkerDetailResponse,
   AgentSessionWorkerSummary,
+  AgentTrustReceipt,
   Workspace
 } from '../../api/types';
 import { MainSessionView } from './MainSessionView';
@@ -32,6 +34,7 @@ const apiMocks = vi.hoisted(() => ({
   revokePermissionRule: vi.fn(),
   getPermissionSettings: vi.fn(),
   setPermissionSettings: vi.fn(),
+  getPermissionForecast: vi.fn(),
   getAgentSessionAudit: vi.fn(),
   listAgentSessionWorkers: vi.fn(),
   dispatchAgentSessionWorker: vi.fn(),
@@ -108,6 +111,21 @@ function makeEvent(seq: number, type: string, extra: Record<string, unknown> = {
     ts: `2026-12-18T08:00:${String(seq).padStart(2, '0')}.000Z`,
     type,
     ...extra
+  };
+}
+
+function makeTrustReceipt(overrides: Partial<AgentTrustReceipt> = {}): AgentTrustReceipt {
+  return {
+    startedAt: '2026-12-28T10:00:00Z',
+    endedAt: '2026-12-28T10:12:00Z',
+    durationSeconds: 720,
+    predictedRequests: 3,
+    predictedHighRisk: 1,
+    actualAutoAllowed: 2,
+    actualHighRisk: 1,
+    byTool: [{ toolKey: 'Bash', count: 2, highRisk: 1 }],
+    reason: 'user',
+    ...overrides
   };
 }
 
@@ -327,9 +345,55 @@ beforeEach(() => {
     ok: true,
     settings: { autoAllowAll: false }
   });
-  apiMocks.setPermissionSettings.mockResolvedValue({
+  apiMocks.getPermissionForecast.mockResolvedValue({
     ok: true,
-    settings: { autoAllowAll: true }
+    forecast: {
+      windowDays: 7,
+      scopeUsed: 'all',
+      sampleSize: 0,
+      confidence: 'none',
+      requests: 0,
+      highRisk: 0,
+      allowed: 0,
+      denied: 0,
+      autoAllowed: 0,
+      autoAllowedHighRisk: 0,
+      avgDecisionSeconds: null,
+      byTool: [],
+      predicted: {
+        ifAutoAllowAll: { autoAllowed: 0, autoAllowedHighRisk: 0 },
+        ifSafeOnly: { autoAllowed: 0, stillAsk: 0 }
+      },
+      generatedAt: '2026-12-28T10:00:00Z'
+    }
+  });
+  apiMocks.setPermissionSettings.mockImplementation((body: AgentPermissionSettingsBody) => {
+    if (!body.autoAllowAll) {
+      return Promise.resolve({
+        ok: true,
+        settings: {
+          autoAllowAll: false,
+          autoAllowHighRisk: body.autoAllowHighRisk !== false,
+          trustUntil: null,
+          trustRemainingSeconds: null,
+          trustExpired: false,
+          lastReceipt: null
+        }
+      });
+    }
+    const ttl = typeof body.ttlMinutes === 'number' ? body.ttlMinutes : 0;
+    const trustUntil = ttl > 0 ? new Date(Date.now() + ttl * 60000).toISOString() : null;
+    return Promise.resolve({
+      ok: true,
+      settings: {
+        autoAllowAll: true,
+        autoAllowHighRisk: body.autoAllowHighRisk !== false,
+        trustUntil,
+        trustRemainingSeconds: ttl > 0 ? ttl * 60 : null,
+        trustExpired: false,
+        lastReceipt: null
+      }
+    });
   });
   apiMocks.getAgentSessionAudit.mockResolvedValue({
     ok: true,
@@ -1734,8 +1798,199 @@ describe('MainSessionView', () => {
         'true'
       )
     );
-    expect(apiMocks.setPermissionSettings).toHaveBeenCalledWith({ autoAllowAll: true });
+    expect(apiMocks.setPermissionSettings).toHaveBeenCalledWith({
+      autoAllowAll: true,
+      autoAllowHighRisk: true,
+      ttlMinutes: 0,
+      sessionId: 'sess-1'
+    });
     expect(within(modal).getByTestId('permission-auto-allow-state')).toHaveTextContent('已开启');
+  });
+
+  it('安全档加载时显示仅低/中风险，自动应答跳过高风险但放行低中风险请求', async () => {
+    vi.useFakeTimers();
+    const session = makeSession({ status: 'waiting_permission', lastSeq: 3 });
+    const events = [
+      makeEvent(1, 'permission_request', {
+        requestId: 'p-high',
+        toolName: 'Bash',
+        risk: 'high',
+        input: { command: 'rm -rf' }
+      }),
+      makeEvent(2, 'permission_request', {
+        requestId: 'p-low',
+        toolName: 'Read',
+        risk: 'low',
+        input: { file_path: 'a.ts' }
+      }),
+      makeEvent(3, 'permission_request', {
+        requestId: 'p-medium',
+        toolName: 'Edit',
+        risk: 'medium',
+        input: { file_path: 'b.ts' }
+      })
+    ];
+    apiMocks.getPermissionSettings.mockResolvedValue({
+      ok: true,
+      settings: {
+        autoAllowAll: true,
+        autoAllowHighRisk: false,
+        trustUntil: null,
+        trustRemainingSeconds: null,
+        trustExpired: false,
+        lastReceipt: null
+      }
+    });
+    apiMocks.listAgentSessions.mockResolvedValue({ ok: true, sessions: [session] });
+    apiMocks.getAgentSessionEvents.mockResolvedValue(eventsResponse(session, events));
+    apiMocks.respondAgentSessionPermission.mockResolvedValue({ ok: true, session });
+
+    render(<MainSessionView workspaces={workspaces} />);
+    await flushMicrotasks(12);
+
+    expect(screen.getByTestId('main-session-auto-allow-switch')).toHaveAttribute(
+      'aria-checked',
+      'true'
+    );
+    expect(screen.getByTestId('main-session-trust-mode')).toHaveTextContent('仅低 / 中风险');
+    expect(apiMocks.respondAgentSessionPermission).toHaveBeenCalledWith('sess-1', 'p-low', {
+      decision: 'allow'
+    });
+    expect(apiMocks.respondAgentSessionPermission).toHaveBeenCalledWith('sess-1', 'p-medium', {
+      decision: 'allow'
+    });
+    expect(apiMocks.respondAgentSessionPermission).not.toHaveBeenCalledWith(
+      'sess-1',
+      'p-high',
+      expect.anything()
+    );
+    expect(apiMocks.respondAgentSessionPermission).toHaveBeenCalledTimes(2);
+  });
+
+  it('限时信任显示倒计时，到期后自动关闭并刷新回执与到期提示', async () => {
+    vi.useFakeTimers();
+    const session = makeSession();
+    const receipt = makeTrustReceipt({ reason: 'expired', durationSeconds: 1800 });
+    const expiresAtMs = Date.now() + 3000;
+    const trustUntil = new Date(expiresAtMs).toISOString();
+    apiMocks.getPermissionSettings.mockImplementation(() =>
+      Promise.resolve({
+        ok: true,
+        settings:
+          Date.now() >= expiresAtMs
+            ? {
+                autoAllowAll: false,
+                autoAllowHighRisk: true,
+                trustUntil: null,
+                trustRemainingSeconds: 0,
+                trustExpired: true,
+                lastReceipt: receipt
+              }
+            : {
+                autoAllowAll: true,
+                autoAllowHighRisk: true,
+                trustUntil,
+                trustRemainingSeconds: 3,
+                trustExpired: false,
+                lastReceipt: null
+              }
+      })
+    );
+    apiMocks.listAgentSessions.mockResolvedValue({ ok: true, sessions: [session] });
+    apiMocks.getAgentSessionEvents.mockResolvedValue(eventsResponse(session));
+
+    render(<MainSessionView workspaces={workspaces} />);
+    await flushMicrotasks(12);
+
+    const toggle = screen.getByTestId('main-session-auto-allow-switch');
+    expect(toggle).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByTestId('main-session-trust-mode')).toHaveTextContent('含高风险');
+    const countdown = screen.getByTestId('main-session-trust-countdown');
+    expect(countdown).toHaveTextContent('信任剩余 00:03');
+    expect(countdown.getAttribute('title')).toContain('到期自动恢复逐项确认');
+    expect(countdown.getAttribute('aria-label')).toContain('到期自动恢复逐项确认');
+
+    await act(async () => {
+      vi.advanceTimersByTime(1000);
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId('main-session-trust-countdown')).toHaveTextContent('信任剩余 00:02');
+
+    await act(async () => {
+      vi.advanceTimersByTime(2000);
+      await Promise.resolve();
+    });
+    await flushMicrotasks(10);
+
+    expect(screen.getByTestId('main-session-auto-allow-switch')).toHaveAttribute(
+      'aria-checked',
+      'false'
+    );
+    expect(screen.queryByTestId('main-session-trust-countdown')).not.toBeInTheDocument();
+    expect(screen.getByTestId('main-session-trust-notice')).toHaveTextContent(
+      '信任已到期，已恢复逐项确认'
+    );
+    expect(screen.getByTestId('main-session-trust-receipt')).toHaveTextContent(
+      '上次信任回执：推演 3（高风险 1）· 实际放行 2（高风险 1）'
+    );
+    expect(apiMocks.getPermissionSettings.mock.calls.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('Composer 快捷开关关闭响应带 receipt 时显示信任回执', async () => {
+    const receipt = makeTrustReceipt();
+    apiMocks.setPermissionSettings
+      .mockResolvedValueOnce({
+        ok: true,
+        settings: {
+          autoAllowAll: true,
+          autoAllowHighRisk: true,
+          trustUntil: null,
+          trustRemainingSeconds: null,
+          trustExpired: false,
+          lastReceipt: null
+        }
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        settings: { autoAllowAll: false, lastReceipt: receipt },
+        receipt
+      });
+    render(<MainSessionView workspaces={workspaces} />);
+    await screen.findByTestId('main-session-view');
+    const toggle = await screen.findByTestId('main-session-auto-allow-switch');
+    await waitFor(() => expect(toggle).toBeEnabled());
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'true'));
+    expect(screen.getByTestId('main-session-trust-mode')).toHaveTextContent('含高风险');
+
+    fireEvent.click(toggle);
+    await waitFor(() =>
+      expect(screen.getByTestId('main-session-trust-receipt')).toHaveTextContent(
+        '上次信任回执：推演 3（高风险 1）· 实际放行 2（高风险 1）'
+      )
+    );
+    expect(screen.getByTestId('main-session-trust-receipt')).toHaveAttribute('role', 'status');
+  });
+
+  it('加载设置时 trustExpired 为真则开关保持关闭并显示到期提示', async () => {
+    apiMocks.getPermissionSettings.mockResolvedValue({
+      ok: true,
+      settings: {
+        autoAllowAll: false,
+        autoAllowHighRisk: true,
+        trustUntil: null,
+        trustRemainingSeconds: 0,
+        trustExpired: true,
+        lastReceipt: null
+      }
+    });
+    render(<MainSessionView workspaces={workspaces} />);
+    await screen.findByTestId('main-session-view');
+    const toggle = await screen.findByTestId('main-session-auto-allow-switch');
+    expect(toggle).toHaveAttribute('aria-checked', 'false');
+    expect(screen.getByTestId('main-session-trust-notice')).toHaveTextContent(
+      '信任已到期，已恢复逐项确认'
+    );
   });
 
   it('主会话「派 Worker」打开派工面板，成功后刷新 Worker 条并打开详情抽屉', async () => {
