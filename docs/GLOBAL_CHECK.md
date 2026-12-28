@@ -684,10 +684,10 @@ bash scripts/deep-check.sh
 
 ## 2.24.0（2026-12-28）
 
-最近一次本机结果（2026-12-28，2.24.0）：Python 全量待回填；前端待回填；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在干净 worktree 执行。
+最近一次本机结果（2026-12-28，2.24.0）：Python 全量 1286 项 OK；前端 131 文件 / 1690 项 Vitest + 20 套真实 bridge E2E 通过、lint OK；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在提交 `9f77c42` 的干净 worktree 执行。
 - 新增（2.24.0，信任阶梯 + 推演）：设置 v2（`autoAllowAll` / `autoAllowHighRisk` / `trustUntil` / `lastReceipt`）；安全档（高风险仍确认）与限时信任（到期生效为关闭 + 自动结算）；`permission_forecast` 推演与信任回执（推演 vs 实际）；`GET /agent-sessions/permissions/forecast` 与扩展的 settings API；Host `_auto_allow_policy` 门控；前端信任阶梯卡片、推演卡片、倒计时/到期提示/回执、Composer 信任徽标与安全档自动应答过滤；`bridge.py` 未改动。
-- Python 全量（2026-12-28）：待回填。
-- 前端检查（2026-12-28）：待回填。
+- Python 全量（2026-12-28）：`python3 -m unittest discover -s tests` **1286 项 OK（704.665s）**（较 v2.22.0 +25：v2.23.0 权限总开关 9 项 + v2.24.0 信任阶梯/限时到期/回执/推演 16 项）。
+- 前端检查（2026-12-28）：`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1690 项 Vitest**（+19）、lint OK、format:check、build、mock E2E + **20 套真实 bridge E2E**、EXIT=0）；前两次运行分别遇新功能 E2E 的 Goal 状态 UI 时序竞态（`已暂停`≠`进行中`）与黄金流程全部断言通过后的 teardown `fs.rmSync` `ENOTEMPTY`，均与本次权限改动无关，第三次全绿；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
 - 三轮发布门禁（2026-12-28）：待回填。
 - 部署与真实入口走查（2026-12-28）：待回填。
 - 2.24.0 尚未完成：待回填。

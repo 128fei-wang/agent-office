@@ -12,7 +12,7 @@
 - **Host**：`_auto_allow_policy()` 每次请求现读 `enabled && (allowHighRisk || risk != "high")`；安全档下高风险请求走既有规则/人工确认。
 - **前端**：权限面板「信任阶梯」卡片（关闭/仅低中风险/全部含高风险、不限时/30 分钟/1 小时、倒计时、到期提示、推演卡片 `permission-forecast*`、信任回执 `permission-trust-receipt`）；主会话 Composer 快捷开关 + 信任徽标 `main-session-trust-mode`、倒计时 `main-session-trust-countdown`、到期提示 `main-session-trust-notice`、回执 `main-session-trust-receipt`；自动应答兜底在安全档跳过高风险。
 - **开发作业**：T2240-1（`disp-a1d35ff97838` → `3a23802`，5 文件 +1591 -66）、T2240-2（`disp-0baf8ea641c6` → `819c5ea`，10 文件 +2128 -41）由 Claude Code Worker 并行完成，主线程复测 accept。
-- **验证（2.24.0）**：待回填。
+- **验证（2.24.0）**：干净 worktree 独立复验（提交 `9f77c42`）——`python3 -m unittest discover -s tests` **1286 项 OK（704.665s）**（较 v2.23.0 +16）；`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1690 项 Vitest**（+19）、lint OK、format:check、build、mock E2E + **20 套真实 bridge E2E**；前两次运行分别遇 Goal UI 状态时序竞态与黄金流程全部断言通过后的临时目录清理 `ENOTEMPTY`，均与本次权限改动无关，第三次全绿）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）；三轮发布门禁与部署见 `docs/ACCEPTANCE.md` / `docs/GLOBAL_CHECK.md`。
 
 ## [2.23.0] - 2026-12-26
 
