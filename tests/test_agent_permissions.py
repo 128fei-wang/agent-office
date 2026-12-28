@@ -257,7 +257,10 @@ class PermissionStoreTest(unittest.TestCase):
         self.assertEqual(switches[1]["actor"], "user")
         self.assertEqual(switches[1]["actualAutoAllowed"], 0)
         self.assertEqual(switches[1]["actualHighRisk"], 0)
-        self.assertEqual(switches[1]["episodeSeconds"], 0)
+        # Wall-clock on/off can straddle a second boundary; deterministic
+        # durations are covered by the explicit-now tests below.
+        self.assertGreaterEqual(switches[1]["episodeSeconds"], 0)
+        self.assertLess(switches[1]["episodeSeconds"], 5)
         self.assertEqual(switches[1]["forecastRequests"], 0)
         self.assertEqual(switches[1]["forecastHighRisk"], 0)
         self.assertTrue(fresh.verify_chain()["ok"])
