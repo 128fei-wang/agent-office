@@ -224,6 +224,362 @@ class SessionContextUnitTest(unittest.TestCase):
         self.assertEqual(context["estimatedTokens"], 2000)
         self.assertIsNone(context["lastTurn"])
 
+    # 1b) context settings --------------------------------------------------
+    def test_context_settings_defaults_load_save_and_permissions(self):
+        defaults = session_context.context_settings_defaults()
+        self.assertEqual(defaults, {
+            "budgetTokens": 16000,
+            "warnRatio": 0.7,
+            "criticalRatio": 0.9,
+            "handoffBudgetTokens": 16000,
+        })
+        self.assertEqual(session_context.DEFAULT_WARN_RATIO, 0.7)
+        self.assertEqual(session_context.DEFAULT_CRITICAL_RATIO, 0.9)
+        self.assertEqual(
+            session_context.CONTEXT_SETTINGS_FILENAME,
+            "agent-context-settings.json")
+        settings_path = self.state / session_context.CONTEXT_SETTINGS_FILENAME
+        self.assertEqual(
+            session_context.load_context_settings(self.state), defaults)
+
+        saved = session_context.save_context_settings(
+            self.state, {"budgetTokens": 32000})
+        self.assertEqual(saved, dict(defaults, budgetTokens=32000))
+        self.assertEqual(session_context.load_context_settings(self.state), saved)
+        self.assertTrue(settings_path.is_file())
+        self.assertEqual(os.stat(str(settings_path)).st_mode & 0o777, 0o600)
+        raw = json.loads(settings_path.read_text(encoding="utf-8"))
+        self.assertEqual(raw["version"], 1)
+        self.assertEqual(raw["budgetTokens"], 32000)
+        self.assertEqual(raw["warnRatio"], 0.7)
+        self.assertEqual(raw["criticalRatio"], 0.9)
+        self.assertEqual(raw["handoffBudgetTokens"], 16000)
+
+        # Partial patch keeps other persisted values; unknown keys ignored.
+        saved = session_context.save_context_settings(self.state, {
+            "warnRatio": 0.5,
+            "criticalRatio": 0.75,
+            "handoffBudgetTokens": 8000,
+            "unknownKey": "ignored",
+        })
+        self.assertEqual(saved, {
+            "budgetTokens": 32000,
+            "warnRatio": 0.5,
+            "criticalRatio": 0.75,
+            "handoffBudgetTokens": 8000,
+        })
+        self.assertEqual(session_context.load_context_settings(self.state), saved)
+        self.assertEqual(
+            session_context.save_context_settings(self.state, {"foo": 1}), saved)
+        self.assertEqual(
+            session_context.load_context_settings(self.state), saved)
+        self.assertEqual(os.stat(str(settings_path)).st_mode & 0o777, 0o600)
+
+        # Boundary values are accepted.
+        saved = session_context.save_context_settings(self.state, {
+            "budgetTokens": 1024,
+            "handoffBudgetTokens": 200000,
+            "warnRatio": 0.1,
+            "criticalRatio": 0.15,
+        })
+        self.assertEqual(saved, {
+            "budgetTokens": 1024,
+            "warnRatio": 0.1,
+            "criticalRatio": 0.15,
+            "handoffBudgetTokens": 200000,
+        })
+        saved = session_context.save_context_settings(self.state, {
+            "budgetTokens": 2000000,
+            "handoffBudgetTokens": 1024,
+            "warnRatio": 0.95,
+            "criticalRatio": 1.0,
+        })
+        self.assertEqual(saved, {
+            "budgetTokens": 2000000,
+            "warnRatio": 0.95,
+            "criticalRatio": 1.0,
+            "handoffBudgetTokens": 1024,
+        })
+
+    def test_context_settings_invalid_values_and_cross_validation(self):
+        settings_path = self.state / session_context.CONTEXT_SETTINGS_FILENAME
+        invalid_cases = [
+            ("budgetTokens", 0),
+            ("budgetTokens", 1023),
+            ("budgetTokens", 2000001),
+            ("budgetTokens", "1"),
+            ("budgetTokens", True),
+            ("budgetTokens", 16000.5),
+            ("budgetTokens", None),
+            ("handoffBudgetTokens", 1023),
+            ("handoffBudgetTokens", 200001),
+            ("handoffBudgetTokens", "16000"),
+            ("handoffBudgetTokens", False),
+            ("warnRatio", 0.05),
+            ("warnRatio", 0.96),
+            ("warnRatio", "x"),
+            ("warnRatio", True),
+            ("warnRatio", float("nan")),
+            ("criticalRatio", 0.1),
+            ("criticalRatio", 1.01),
+            ("criticalRatio", "x"),
+            ("criticalRatio", False),
+            ("criticalRatio", float("inf")),
+        ]
+        for field, value in invalid_cases:
+            with self.assertRaises(session_context.SessionContextError) as ctx:
+                session_context.save_context_settings(
+                    self.state, {field: value})
+            self.assertEqual(ctx.exception.code, "invalid_settings", field)
+            self.assertEqual(ctx.exception.status, 400, field)
+            self.assertIn(field, str(ctx.exception))
+        self.assertFalse(settings_path.exists())
+
+        # Patching only one ratio still validates against the merged pair.
+        for patch in (
+            {"warnRatio": 0.9},
+            {"warnRatio": 0.95},
+            {"criticalRatio": 0.6},
+            {"criticalRatio": 0.7},
+            {"warnRatio": 0.8, "criticalRatio": 0.8},
+        ):
+            with self.assertRaises(session_context.SessionContextError) as ctx:
+                session_context.save_context_settings(self.state, patch)
+            self.assertEqual(ctx.exception.code, "invalid_settings", patch)
+            self.assertEqual(ctx.exception.status, 400, patch)
+            self.assertIn("criticalRatio", str(ctx.exception))
+            self.assertIn("warnRatio", str(ctx.exception))
+        self.assertFalse(settings_path.exists())
+
+        for bad_patch in (["budgetTokens", 16000], "budgetTokens", None, 5):
+            with self.assertRaises(session_context.SessionContextError) as ctx:
+                session_context.save_context_settings(self.state, bad_patch)
+            self.assertEqual(ctx.exception.code, "invalid_settings")
+            self.assertEqual(ctx.exception.status, 400)
+        self.assertFalse(settings_path.exists())
+
+        # A successful save followed by a failed patch leaves the file intact.
+        saved = session_context.save_context_settings(
+            self.state, {"budgetTokens": 24000})
+        before = settings_path.read_bytes()
+        with self.assertRaises(session_context.SessionContextError):
+            session_context.save_context_settings(
+                self.state, {"budgetTokens": 500})
+        self.assertEqual(settings_path.read_bytes(), before)
+        self.assertEqual(
+            session_context.load_context_settings(self.state), saved)
+
+    def test_context_settings_load_fallback_corruption_and_correction(self):
+        defaults = session_context.context_settings_defaults()
+        settings_path = self.state / session_context.CONTEXT_SETTINGS_FILENAME
+        settings_path.write_text("{broken json", encoding="utf-8")
+        self.assertEqual(
+            session_context.load_context_settings(self.state), defaults)
+        settings_path.write_text("[]", encoding="utf-8")
+        self.assertEqual(
+            session_context.load_context_settings(self.state), defaults)
+        settings_path.write_text("\"text\"", encoding="utf-8")
+        self.assertEqual(
+            session_context.load_context_settings(self.state), defaults)
+
+        # Invalid fields fall back individually; criticalRatio <= warnRatio is
+        # corrected to min(1.0, warnRatio + 0.05).
+        settings_path.write_text(json.dumps({
+            "version": 1,
+            "budgetTokens": 500,
+            "handoffBudgetTokens": "bad",
+            "warnRatio": 0.8,
+            "criticalRatio": 0.5,
+        }), encoding="utf-8")
+        loaded = session_context.load_context_settings(self.state)
+        self.assertEqual(loaded["budgetTokens"], 16000)
+        self.assertEqual(loaded["handoffBudgetTokens"], 16000)
+        self.assertEqual(loaded["warnRatio"], 0.8)
+        self.assertAlmostEqual(loaded["criticalRatio"], 0.85)
+
+        settings_path.write_text(json.dumps({
+            "version": 1,
+            "budgetTokens": 64000,
+            "handoffBudgetTokens": 32000,
+            "warnRatio": 0.4,
+            "criticalRatio": 0.6,
+            "extraKey": "ignored",
+        }), encoding="utf-8")
+        self.assertEqual(session_context.load_context_settings(self.state), {
+            "budgetTokens": 64000,
+            "warnRatio": 0.4,
+            "criticalRatio": 0.6,
+            "handoffBudgetTokens": 32000,
+        })
+
+        settings_path.write_text(json.dumps({
+            "warnRatio": 0.95,
+            "criticalRatio": 0.5,
+        }), encoding="utf-8")
+        loaded = session_context.load_context_settings(self.state)
+        self.assertEqual(loaded["warnRatio"], 0.95)
+        self.assertEqual(loaded["criticalRatio"], 1.0)
+
+        # Invalid warnRatio falls back to default before cross-correction.
+        settings_path.write_text(json.dumps({
+            "warnRatio": 5,
+            "criticalRatio": 0.5,
+        }), encoding="utf-8")
+        loaded = session_context.load_context_settings(self.state)
+        self.assertEqual(loaded["warnRatio"], 0.7)
+        self.assertAlmostEqual(loaded["criticalRatio"], 0.75)
+
+        # Missing state_dir / missing file both yield defaults.
+        self.assertEqual(
+            session_context.load_context_settings(None), defaults)
+        self.assertEqual(
+            session_context.load_context_settings(self.root / "missing"),
+            defaults)
+
+    def test_usage_output_tokens_and_estimate_context_levels_ledger(self):
+        self.assertEqual(
+            session_context.usage_output_tokens({"output_tokens": 5}), 5)
+        self.assertEqual(
+            session_context.usage_output_tokens({"completion_tokens": 7}), 7)
+        self.assertEqual(
+            session_context.usage_output_tokens(
+                {"output_tokens": 0, "completion_tokens": 7}), 7)
+        self.assertEqual(
+            session_context.usage_output_tokens(
+                {"output_tokens": 3, "completion_tokens": 7}), 3)
+        for bad in (None, {}, "x", [], {"output_tokens": -4},
+                    {"output_tokens": True}, {"completion_tokens": "bad"}):
+            self.assertEqual(session_context.usage_output_tokens(bad), 0)
+
+        empty = session_context.estimate_context([])
+        self.assertEqual(empty["estimatedTokens"], 0)
+        self.assertEqual(empty["budgetTokens"], 16000)
+        self.assertEqual(empty["usageRatio"], 0.0)
+        self.assertEqual(empty["source"], "estimate")
+        self.assertIsNone(empty["lastTurn"])
+        self.assertEqual(empty["eventCount"], 0)
+        self.assertEqual(empty["scannedEvents"], 0)
+        self.assertEqual(empty["warnRatio"], 0.7)
+        self.assertEqual(empty["criticalRatio"], 0.9)
+        self.assertEqual(empty["level"], "ok")
+        self.assertEqual(empty["recommendedAction"], "none")
+        self.assertEqual(empty["ledger"], {
+            "turns": 0,
+            "inputTokens": 0,
+            "outputTokens": 0,
+            "totalTokens": 0,
+            "costUsd": 0.0,
+            "peakInputTokens": 0,
+            "avgInputTokens": 0.0,
+            "lastInputTokens": 0,
+            "history": [],
+        })
+
+        def ctx(tokens, **kwargs):
+            rows = [ev(1, "turn_complete", usage={"input_tokens": tokens})]
+            return session_context.estimate_context(rows, **kwargs)
+
+        # Default 16000 budget: exact warn/critical boundaries.
+        self.assertEqual(ctx(11199)["level"], "ok")
+        self.assertEqual(ctx(11200)["level"], "warn")
+        self.assertEqual(ctx(11200)["recommendedAction"], "consider_handoff")
+        self.assertEqual(ctx(14399)["level"], "warn")
+        self.assertEqual(ctx(14400)["level"], "critical")
+        self.assertEqual(ctx(14400)["recommendedAction"], "handoff_now")
+        self.assertEqual(ctx(16000)["usageRatio"], 1.0)
+        self.assertEqual(ctx(16000)["level"], "critical")
+
+        # Custom budget and ratios take effect (unrounded ratio comparison).
+        custom = ctx(700, budget_tokens=1000)
+        self.assertEqual(custom["budgetTokens"], 1000)
+        self.assertEqual(custom["usageRatio"], 0.7)
+        self.assertEqual(custom["level"], "warn")
+        self.assertEqual(ctx(699, budget_tokens=1000)["level"], "ok")
+        self.assertEqual(ctx(900, budget_tokens=1000)["level"], "critical")
+        self.assertEqual(ctx(899, budget_tokens=1000)["level"], "warn")
+
+        custom = ctx(500, budget_tokens=1000,
+                     warn_ratio=0.5, critical_ratio=0.6)
+        self.assertEqual(custom["warnRatio"], 0.5)
+        self.assertEqual(custom["criticalRatio"], 0.6)
+        self.assertEqual(custom["level"], "warn")
+        self.assertEqual(custom["recommendedAction"], "consider_handoff")
+        self.assertEqual(
+            ctx(499, budget_tokens=1000, warn_ratio=0.5,
+                critical_ratio=0.6)["level"], "ok")
+        self.assertEqual(
+            ctx(600, budget_tokens=1000, warn_ratio=0.5,
+                critical_ratio=0.6)["level"], "critical")
+
+        # Ledger aggregates usage turns only and keeps the last 12 by seq.
+        turns = []
+        seq = 2
+        for i in range(15):
+            if i % 2:
+                usage = {
+                    "input_tokens": 100 + i * 10,
+                    "completion_tokens": 5 + i,
+                }
+            else:
+                usage = {
+                    "prompt_tokens": 100 + i * 10,
+                    "cache_read_input_tokens": 2,
+                    "output_tokens": 5 + i,
+                }
+            fields = {"usage": usage}
+            if i != 3:
+                fields["costUsd"] = 0.01
+                fields["durationMs"] = 100 + i
+            turns.append(ev(seq, "turn_complete", **fields))
+            seq += 1
+            if i == 5:
+                # turn_complete without usage is ignored by the ledger.
+                turns.append(ev(seq, "turn_complete", costUsd=99.0))
+                seq += 1
+            if i == 7:
+                turns.append(ev(seq, "turn_complete", usage="bad"))
+                seq += 1
+        events = [ev(1, "user_message", text="hello")] + turns
+        context = session_context.estimate_context(events, budget_tokens=16000)
+        expected_in = [
+            session_context.usage_input_tokens(turn["usage"])
+            for turn in turns if isinstance(turn.get("usage"), dict)]
+        expected_out = [
+            session_context.usage_output_tokens(turn["usage"])
+            for turn in turns if isinstance(turn.get("usage"), dict)]
+        ledger = context["ledger"]
+        self.assertEqual(ledger["turns"], 15)
+        self.assertEqual(ledger["inputTokens"], sum(expected_in))
+        self.assertEqual(ledger["outputTokens"], sum(expected_out))
+        self.assertEqual(
+            ledger["totalTokens"], sum(expected_in) + sum(expected_out))
+        self.assertAlmostEqual(ledger["costUsd"], 0.14)
+        self.assertEqual(ledger["peakInputTokens"], max(expected_in))
+        self.assertEqual(ledger["lastInputTokens"], expected_in[-1])
+        self.assertEqual(
+            ledger["avgInputTokens"],
+            round(sum(expected_in) / 15.0, 1))
+        history = ledger["history"]
+        self.assertEqual(len(history), 12)
+        self.assertEqual(
+            [row["seq"] for row in history],
+            sorted(row["seq"] for row in history))
+        self.assertGreater(history[0]["seq"], history[-1]["seq"] - 1000)
+        # The first history entry is turn index 3 (missing cost/duration).
+        self.assertEqual(history[0]["seq"], turns[3]["seq"])
+        self.assertIsNone(history[0]["costUsd"])
+        self.assertIsNone(history[0]["durationMs"])
+        for row in history:
+            self.assertEqual(
+                row["totalTokens"], row["inputTokens"] + row["outputTokens"])
+        self.assertEqual(history[-1]["seq"], turns[-1]["seq"])
+        self.assertEqual(history[-1]["costUsd"], 0.01)
+        self.assertEqual(
+            history[-1]["durationMs"],
+            turns[-1]["durationMs"])
+        self.assertEqual(history[-1]["inputTokens"], expected_in[-1])
+        self.assertEqual(history[-1]["outputTokens"], expected_out[-1])
+
     # 2) status pack budget -------------------------------------------------
     def test_status_pack_budget_hard_truncation_and_question_preserved(self):
         session = make_session(
@@ -768,6 +1124,40 @@ class SessionContextBridgeTest(unittest.TestCase):
             body={"budgetTokens": 512})
         self.assertEqual(status, 400, payload)
         self.assertEqual(payload["code"], "bad_handoff_budget")
+
+        # Context budget settings are forwarded through the bridge and feed
+        # both context estimation and default handoff budgets.
+        status, payload = self.request("/agent-sessions/context/settings")
+        self.assertEqual(status, 200, payload)
+        self.assertEqual(payload["settings"]["budgetTokens"], 16000)
+        self.assertEqual(payload["settings"]["warnRatio"], 0.7)
+        self.assertEqual(payload["settings"]["criticalRatio"], 0.9)
+        self.assertEqual(payload["settings"]["handoffBudgetTokens"], 16000)
+
+        status, payload = self.request(
+            "/agent-sessions/context/settings", method="POST",
+            body={"budgetTokens": 1024, "handoffBudgetTokens": 2048})
+        self.assertEqual(status, 200, payload)
+        self.assertEqual(payload["settings"]["budgetTokens"], 1024)
+        self.assertEqual(payload["settings"]["handoffBudgetTokens"], 2048)
+
+        status, payload = self.request(
+            "/agent-sessions/%s/context" % self.session_id)
+        self.assertEqual(status, 200, payload)
+        self.assertEqual(payload["context"]["budgetTokens"], 1024)
+        self.assertEqual(payload["context"]["level"], "ok")
+
+        status, payload = self.request(
+            "/agent-sessions/%s/handoff" % self.session_id, method="POST",
+            body={})
+        self.assertEqual(status, 200, payload)
+        self.assertEqual(payload["handoff"]["budgetTokens"], 2048)
+
+        status, payload = self.request(
+            "/agent-sessions/context/settings", method="POST",
+            body={"budgetTokens": 0})
+        self.assertEqual(status, 400, payload)
+        self.assertEqual(payload["code"], "invalid_settings")
 
         for method, suffix, body in (
             ("GET", "context", None),

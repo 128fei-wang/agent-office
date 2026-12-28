@@ -704,6 +704,289 @@ class AgentChatUnitTest(unittest.TestCase):
             agent_permissions.PermissionStore(self.state).get_settings(),
             self.settings_view())
 
+    def _write_context_session(self, session_id, events):
+        session_dir = self.state / "agent-sessions" / session_id
+        session_dir.mkdir(parents=True, exist_ok=True)
+        record = {
+            "id": session_id,
+            "workspaceId": "ws-test",
+            "workspaceName": "测试工作区",
+            "workspacePath": str(self.workspace),
+            "title": "上下文测试会话",
+            "agentKind": "claude",
+            "agentName": "Claude Code",
+            "model": "",
+            "effort": "",
+            "permissionMode": "supervised",
+            "status": "idle",
+            "agentSessionId": "",
+            "lastSeq": max([int(row.get("seq") or 0) for row in events] or [0]),
+            "queuedCount": 0,
+            "lastError": "",
+            "providerId": "",
+            "ownerAlive": False,
+            "archivedAt": "",
+            "createdAt": "2026-12-21T00:00:00Z",
+            "updatedAt": "2026-12-21T00:00:00Z",
+        }
+        (session_dir / "session.json").write_text(
+            json.dumps(record, ensure_ascii=False), encoding="utf-8")
+        (session_dir / "events.jsonl").write_text(
+            "".join(json.dumps(row, ensure_ascii=False) + "\n"
+                    for row in events),
+            encoding="utf-8")
+        return session_dir
+
+    def test_context_settings_helpers_routes_and_validation(self):
+        defaults = {
+            "budgetTokens": 16000,
+            "warnRatio": 0.7,
+            "criticalRatio": 0.9,
+            "handoffBudgetTokens": 16000,
+        }
+        self.assertEqual(
+            agent_chat._context_settings(),
+            {"ok": True, "settings": defaults})
+
+        saved = agent_chat._set_context_settings({
+            "budgetTokens": 32000,
+            "warnRatio": 0.5,
+            "criticalRatio": 0.6,
+            "handoffBudgetTokens": 8000,
+        })
+        expected = {
+            "budgetTokens": 32000,
+            "warnRatio": 0.5,
+            "criticalRatio": 0.6,
+            "handoffBudgetTokens": 8000,
+        }
+        self.assertEqual(saved, {"ok": True, "settings": expected})
+        self.assertEqual(
+            agent_chat._context_settings(),
+            {"ok": True, "settings": expected})
+        # Unknown keys are ignored; partial patch keeps the rest.
+        partial = agent_chat._set_context_settings({"budgetTokens": 64000})
+        self.assertEqual(partial["settings"]["budgetTokens"], 64000)
+        self.assertEqual(partial["settings"]["warnRatio"], 0.5)
+        self.assertEqual(partial["settings"]["criticalRatio"], 0.6)
+        self.assertEqual(partial["settings"]["handoffBudgetTokens"], 8000)
+        self.assertEqual(
+            agent_chat._set_context_settings({"unknownKey": 1})["settings"],
+            partial["settings"])
+
+        for body in ("bad", [], None, 42):
+            with self.assertRaises(agent_chat.AgentChatError) as ctx:
+                agent_chat._set_context_settings(body)
+            self.assertEqual(ctx.exception.code, "invalid_settings")
+            self.assertEqual(ctx.exception.status, 400)
+            self.assertIn("设置必须是对象", str(ctx.exception))
+        for body in (
+            {"budgetTokens": 0},
+            {"budgetTokens": 1023},
+            {"budgetTokens": 2000001},
+            {"budgetTokens": "1"},
+            {"budgetTokens": True},
+            {"handoffBudgetTokens": 1023},
+            {"handoffBudgetTokens": 200001},
+            {"warnRatio": 0.05},
+            {"warnRatio": 0.96},
+            {"criticalRatio": 0.1},
+            {"criticalRatio": 1.01},
+            {"warnRatio": 0.9},
+            {"warnRatio": 0.8, "criticalRatio": 0.8},
+        ):
+            with self.assertRaises(agent_chat.AgentChatError) as ctx:
+                agent_chat._set_context_settings(body)
+            self.assertEqual(ctx.exception.code, "invalid_settings", body)
+            self.assertEqual(ctx.exception.status, 400, body)
+        # Failed saves leave the persisted settings untouched.
+        self.assertEqual(
+            agent_chat._context_settings()["settings"], partial["settings"])
+
+        class Handler:
+            browser = True
+
+            def __init__(self, body=None):
+                self._body = {} if body is None else body
+                self.sent = None
+
+            def read_json(self):
+                return self._body
+
+            def send_json(self, payload, status=200):
+                self.sent = (payload, status)
+
+        handler = Handler()
+        agent_chat.handle_http(
+            handler, "GET", "/agent-sessions/context/settings")
+        self.assertEqual(handler.sent, (
+            {"ok": True, "settings": partial["settings"]}, 200))
+
+        handler = Handler({"budgetTokens": 48000})
+        agent_chat.handle_http(
+            handler, "POST", "/agent-sessions/context/settings")
+        payload, status = handler.sent
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["settings"]["budgetTokens"], 48000)
+        self.assertEqual(payload["settings"]["warnRatio"], 0.5)
+
+        handler = Handler({"budgetTokens": 0})
+        agent_chat.handle_http(
+            handler, "POST", "/agent-sessions/context/settings")
+        payload, status = handler.sent
+        self.assertEqual(status, 400)
+        self.assertEqual(payload["code"], "invalid_settings")
+        self.assertIn("budgetTokens", payload["error"])
+
+        # Unconfigured state directory returns 503 not_configured.
+        original_state_dir = agent_chat._CONFIG.get("state_dir")
+        agent_chat._CONFIG["state_dir"] = None
+        try:
+            with self.assertRaises(agent_chat.AgentChatError) as ctx:
+                agent_chat._context_settings()
+            self.assertEqual(ctx.exception.code, "not_configured")
+            self.assertEqual(ctx.exception.status, 503)
+            self.assertIn("上下文设置服务未配置", str(ctx.exception))
+            with self.assertRaises(agent_chat.AgentChatError) as ctx:
+                agent_chat._set_context_settings({"budgetTokens": 16000})
+            self.assertEqual(ctx.exception.code, "not_configured")
+            self.assertEqual(ctx.exception.status, 503)
+            handler = Handler()
+            agent_chat.handle_http(
+                handler, "GET", "/agent-sessions/context/settings")
+            payload, status = handler.sent
+            self.assertEqual(status, 503)
+            self.assertEqual(payload["code"], "not_configured")
+        finally:
+            agent_chat._CONFIG["state_dir"] = original_state_dir
+
+    def test_session_context_get_uses_saved_settings(self):
+        session_id = "ags-0123456789ab"
+        self._write_context_session(session_id, [
+            {"seq": 1, "type": "user_message", "text": "请检查上下文"},
+            {"seq": 2, "type": "turn_complete",
+             "usage": {"input_tokens": 900, "output_tokens": 30},
+             "costUsd": 0.02, "durationMs": 500},
+        ])
+
+        default = agent_chat._session_context_get(session_id)
+        self.assertTrue(default["ok"])
+        context = default["context"]
+        self.assertEqual(context["budgetTokens"], 16000)
+        self.assertEqual(context["warnRatio"], 0.7)
+        self.assertEqual(context["criticalRatio"], 0.9)
+        self.assertEqual(context["estimatedTokens"], 900)
+        self.assertEqual(context["usageRatio"], round(900 / 16000.0, 4))
+        self.assertEqual(context["level"], "ok")
+        self.assertEqual(context["recommendedAction"], "none")
+        self.assertEqual(context["ledger"]["turns"], 1)
+        self.assertEqual(context["ledger"]["inputTokens"], 900)
+        self.assertEqual(context["ledger"]["outputTokens"], 30)
+
+        agent_chat._set_context_settings({
+            "budgetTokens": 1024,
+            "warnRatio": 0.7,
+            "criticalRatio": 0.8,
+        })
+        critical = agent_chat._session_context_get(session_id)["context"]
+        self.assertEqual(critical["budgetTokens"], 1024)
+        self.assertEqual(critical["warnRatio"], 0.7)
+        self.assertEqual(critical["criticalRatio"], 0.8)
+        self.assertEqual(critical["usageRatio"], round(900 / 1024.0, 4))
+        self.assertEqual(critical["level"], "critical")
+        self.assertEqual(critical["recommendedAction"], "handoff_now")
+        self.assertEqual(critical["estimatedTokens"], 900)
+
+        agent_chat._set_context_settings({
+            "budgetTokens": 2048,
+            "warnRatio": 0.4,
+            "criticalRatio": 0.8,
+        })
+        warn = agent_chat._session_context_get(session_id)["context"]
+        self.assertEqual(warn["budgetTokens"], 2048)
+        self.assertEqual(warn["warnRatio"], 0.4)
+        self.assertEqual(warn["criticalRatio"], 0.8)
+        self.assertEqual(warn["usageRatio"], round(900 / 2048.0, 4))
+        self.assertEqual(warn["level"], "warn")
+        self.assertEqual(warn["recommendedAction"], "consider_handoff")
+
+        class Handler:
+            browser = True
+
+            def __init__(self):
+                self.sent = None
+
+            def read_json(self):
+                return {}
+
+            def send_json(self, payload, status=200):
+                self.sent = (payload, status)
+
+        handler = Handler()
+        agent_chat.handle_http(
+            handler, "GET", "/agent-sessions/%s/context" % session_id)
+        payload, status = handler.sent
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["context"]["budgetTokens"], 2048)
+        self.assertEqual(payload["context"]["level"], "warn")
+        self.assertEqual(payload["context"]["recommendedAction"],
+                         "consider_handoff")
+
+    def test_session_handoff_uses_settings_budget_and_explicit_override(self):
+        session_id = "ags-ba9876543210"
+        self._write_context_session(session_id, [
+            {"seq": 1, "type": "user_message", "text": "交接原请求"},
+            {"seq": 2, "type": "assistant_text", "text": "已经完成检查"},
+        ])
+
+        default = agent_chat._session_handoff(session_id, {})
+        self.assertEqual(default["handoff"]["budgetTokens"], 16000)
+
+        agent_chat._set_context_settings({"handoffBudgetTokens": 2048})
+        from_settings = agent_chat._session_handoff(session_id, {})
+        self.assertEqual(from_settings["handoff"]["budgetTokens"], 2048)
+        self.assertIn("交接原请求", from_settings["handoff"]["text"])
+
+        explicit_tokens = agent_chat._session_handoff(
+            session_id, {"budgetTokens": 4096})
+        self.assertEqual(explicit_tokens["handoff"]["budgetTokens"], 4096)
+        explicit_budget = agent_chat._session_handoff(
+            session_id, {"budget": 3072})
+        self.assertEqual(explicit_budget["handoff"]["budgetTokens"], 3072)
+
+        with self.assertRaises(agent_chat.AgentChatError) as ctx:
+            agent_chat._session_handoff(session_id, {"budgetTokens": 512})
+        self.assertEqual(ctx.exception.code, "bad_handoff_budget")
+        self.assertEqual(ctx.exception.status, 400)
+
+        class Handler:
+            browser = True
+
+            def __init__(self, body=None):
+                self._body = {} if body is None else body
+                self.sent = None
+
+            def read_json(self):
+                return self._body
+
+            def send_json(self, payload, status=200):
+                self.sent = (payload, status)
+
+        handler = Handler({})
+        agent_chat.handle_http(
+            handler, "POST", "/agent-sessions/%s/handoff" % session_id)
+        payload, status = handler.sent
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["handoff"]["budgetTokens"], 2048)
+
+        handler = Handler({"budgetTokens": 8192})
+        agent_chat.handle_http(
+            handler, "POST", "/agent-sessions/%s/handoff" % session_id)
+        payload, status = handler.sent
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["handoff"]["budgetTokens"], 8192)
+
     def test_auto_allow_all_safe_mode_keeps_high_risk_manual(self):
         sid = self.create()["id"]
         enabled = agent_chat._set_permission_settings({

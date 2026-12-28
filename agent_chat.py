@@ -1959,12 +1959,54 @@ def _session_context_record(session_id: str) -> Dict[str, Any]:
         raise
 
 
+def _context_settings() -> Dict[str, Any]:
+    module = _session_context_module()
+    state_dir = _CONFIG.get("state_dir")
+    if not state_dir:
+        raise AgentChatError("上下文设置服务未配置", "not_configured", 503)
+    try:
+        settings = module.load_context_settings(state_dir)
+    except module.SessionContextError as exc:
+        raise _session_context_error(exc)
+    return {"ok": True, "settings": settings}
+
+
+def _set_context_settings(body: Any) -> Dict[str, Any]:
+    if not isinstance(body, dict):
+        raise AgentChatError("设置必须是对象", "invalid_settings", 400)
+    module = _session_context_module()
+    state_dir = _CONFIG.get("state_dir")
+    if not state_dir:
+        raise AgentChatError("上下文设置服务未配置", "not_configured", 503)
+    try:
+        settings = module.save_context_settings(state_dir, body)
+    except module.SessionContextError as exc:
+        raise AgentChatError(str(exc), "invalid_settings", 400)
+    return {"ok": True, "settings": settings}
+
+
+def _loaded_context_settings() -> Dict[str, Any]:
+    module = _session_context_module()
+    state_dir = _CONFIG.get("state_dir")
+    if not state_dir:
+        return module.context_settings_defaults()
+    try:
+        return module.load_context_settings(state_dir)
+    except module.SessionContextError:
+        return module.context_settings_defaults()
+
+
 def _session_context_get(session_id: str) -> Dict[str, Any]:
     module = _session_context_module()
     _session_context_record(session_id)
     try:
         events = _session_events_all(session_id)
-        context = module.estimate_context(events)
+        settings = _loaded_context_settings()
+        context = module.estimate_context(
+            events,
+            budget_tokens=settings.get("budgetTokens"),
+            warn_ratio=settings.get("warnRatio"),
+            critical_ratio=settings.get("criticalRatio"))
     except module.SessionContextError as exc:
         raise _session_context_error(exc)
     return {"ok": True, "context": context}
@@ -1988,11 +2030,14 @@ def _session_quick_ask(session_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
 def _session_handoff(session_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
     module = _session_context_module()
     record = _session_context_record(session_id)
+    body = body if isinstance(body, dict) else {}
     try:
         events = _session_events_all(session_id)
         raw_budget = (
             body.get("budgetTokens") if "budgetTokens" in body
             else body.get("budget"))
+        if raw_budget is None:
+            raw_budget = _loaded_context_settings().get("handoffBudgetTokens")
         result = module.build_handoff(record, events, budget=raw_budget)
     except module.SessionContextError as exc:
         raise _session_context_error(exc)
@@ -2095,6 +2140,9 @@ def handle_http(handler: Any, method: str, path: str, qs: Optional[Dict[str, Any
             if len(parts) == 3 and parts[1] == "permissions" and parts[2] == "settings":
                 send(_permission_settings())
                 return
+            if len(parts) == 3 and parts[1] == "context" and parts[2] == "settings":
+                send(_context_settings())
+                return
             if len(parts) == 3 and parts[1] == "permissions" and parts[2] == "forecast":
                 params = qs or {}
                 raw_session = params.get("sessionId")
@@ -2183,6 +2231,9 @@ def handle_http(handler: Any, method: str, path: str, qs: Optional[Dict[str, Any
                 return
             if len(parts) == 3 and parts[1] == "permissions" and parts[2] == "settings":
                 send(_set_permission_settings(body))
+                return
+            if len(parts) == 3 and parts[1] == "context" and parts[2] == "settings":
+                send(_set_context_settings(body))
                 return
             if len(parts) == 3 and parts[2] == "messages":
                 send(_send_message(parts[1], body))
