@@ -60,16 +60,27 @@
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
 
+## 2.25.0 验收证据（2026-12-28）
+
+- **数据治理**：`data_governance.py` 存储快照 12 类目与提示；`apply_governance` 归档/备份/桥状态保守清理 + 数据库 VACUUM；`retention.DEFAULT_POLICY` 新策略与校验；`/data/retention/storage`、`/data/retention/run`（`categories`、dryRun、报告新字段）。
+- **上下文治理**：`agent-context-settings.json` 设置默认/校验/容错/0600；`GET/POST /agent-sessions/context/settings`；`estimate_context` 的 `level`/`recommendedAction`/`ledger`；`_session_handoff` 使用 `handoffBudgetTokens`。
+- **前端**：`HealthPanel` 数据治理区（总量/类目/提示/预览/执行/报告/错误）；`ContextMeter` 等级、账本、建议与交接入口；`ContextBudgetModal` 预设/校验/保存/刷新；CSS 仅用 `var(--ao-*)`；不改 `App.tsx`。
+- **工作台作业**：T2250-1（`disp-be9f68f2f85a`）、T2250-2（`disp-4d461561846a`）、T2250-3（`disp-91d8c9fb0c07`）由 Claude Code Worker 并行完成，主线程在独立 worktree 复测并手动 merge（主仓库被并行会话占用导致自动合入 `worktree_dirty`）。
+- **独立复验（2026-12-28）**：待回填。
+- **发布门禁与部署**：待回填。
+- **尚未完成（如实列出）**：待回填。
+
 ## 2.24.0 验收证据（2026-12-28）
 
 - **信任阶梯**：设置 v2（`autoAllowAll` 默认 `false`、`autoAllowHighRisk` 默认 `true`、`trustUntil`、`lastReceipt`；独立 `agent-permissions-settings.json` 0600）；安全档 `autoAllowHighRisk=false` 仅自动放行低/中风险，高风险仍人工确认；限时信任 `ttlMinutes` 1..1440 到期生效为关闭，`expire_trust_if_due` 自动结算并写 `auto_allow_all off(reason=expired)` 审计。
 - **推演与回执**：`permission_forecast`（窗口/范围回退/按工具/人工平均等待/置信度/两种策略预测）；回执对照推演 vs 实际（`predictedRequests/HighRisk`、`actualAutoAllowed/HighRisk`、`byTool`、`durationSeconds`、`reason`），持久化 `lastReceipt`。
 - **API / Host**：`GET /agent-sessions/permissions/settings`、`GET /agent-sessions/permissions/forecast`、`POST /agent-sessions/permissions/settings`（严格校验 400 `invalid_settings`；开启按策略清理等待中请求）；Host `_auto_allow_policy` 门控（安全档高风险走人工确认）；`bridge.py` 未改动。
 - **前端**：`PermissionPolicyModal` 信任阶梯（三档、三时限、倒计时、到期提示、推演卡片、回执卡片）；`MainSessionView` Composer 快捷开关 + 信任徽标/倒计时/到期提示/回执 + 安全档自动应答过滤；CSS 仅用 `var(--ao-*)`；保留 v2.23.0 全部 testid。
+- **部署后真实入口复验发现并修复**：自动允许开启时，主会话视图会对已退出旧会话（如 `ags-bb27e0b14b3f`，`exited`）历史残留的未解决权限条目发起自动 `allow` → 宿主已不在 `POST …/permissions/<id>` 503 控制台噪音（探测脚本 `consoleErrors` 0→1）。修复 `e18aee5`：自动应答兜底仅在当前会话 `status === "waiting_permission"` 时触发；新增 1 项回归测试（mainsession 32 文件 / 395 项）。
 - **工作台作业**：T2240-1（`disp-a1d35ff97838` → `3a23802`，5 文件 +1591 -66）、T2240-2（`disp-0baf8ea641c6` → `819c5ea`，10 文件 +2128 -41）由 Claude Code Worker 并行完成并经主线程复测 accept。
-- **独立复验（2026-12-28，干净 worktree，提交 `9f77c42`）**：`python3 -m unittest discover -s tests` **1286 项 OK（704.665s）**；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564，work.html 14009 ≤ 14009）；`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1690 项 Vitest**（+19）、lint OK、format:check、build、mock E2E + **20 套真实 bridge E2E**、EXIT=0；第 1 次失败为新功能 E2E 的 Goal 状态 UI 时序竞态 `已暂停`≠`进行中`，第 2 次为黄金流程全部断言通过后 teardown `fs.rmSync` 报 `ENOTEMPTY`，均与权限改动无关，第 3 次全绿）；Worker 复测：后端 59 项 OK（`test_agent_permissions+test_agent_chat+test_agent_chat_v187+test_needs_you`）、前端 `mainsession` 32 文件 / 394 项 OK。主线程测试稳定性修复（不改产品代码）：`bf04022`（新增测试实时时钟 `episodeSeconds` 跨秒边界断言 0→1）、`824512d`（`test_tunnel` 4 个 `url_timeout=10` fast-fail 上界 4.0→8.0s，仍远小于 10s 超时/30s 脚本 sleep）。
-- **发布门禁与部署**：待回填。
-- **尚未完成（如实列出）**：待回填。
+- **独立复验（2026-12-28，干净 worktree）**：`python3 -m unittest discover -s tests` 在提交 `9f77c42` 上 **1286 项 OK（704.665s）**；此后仅测试稳定性修复 `bf04022`（新增测试实时时钟跨秒断言）/`824512d`（`test_tunnel` 4 个 `url_timeout=10` fast-fail 上界 4.0→8.0s，仍远小于 10s/30s）与前端兜底修复 `e18aee5`（不改 Python 产品代码）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564，work.html 14009 ≤ 14009）；`bash scripts/check-web.sh` 在最终提交 `e18aee5` 上全绿（typecheck、**131 个测试文件 / 1691 项 Vitest**（+20）、lint OK、format:check、build、mock E2E + **20 套真实 bridge E2E**、EXIT=0；此前运行曾遇 Goal UI 状态时序竞态、黄金流程全部断言通过后 teardown `ENOTEMPTY` 等环境型 flake，重跑全绿）；Worker 复测：后端 59 项 OK（`test_agent_permissions+test_agent_chat+test_agent_chat_v187+test_needs_you`）、前端 `mainsession` 32 文件 / 395 项 OK。
+- **发布门禁与部署（2026-12-28）**：`release-gate.sh` 在最终提交 `76dc9ca` 的干净 worktree 上 `RELEASE GATE: PASS (2.24.0)` **3/3 轮**（约 50.0 分钟；Python 三轮 1286 项 OK 693.557s / 681.926s / 730.298s、45/45 浏览器自检页 63.0s / 61.1s / 58.1s、S8 bootId=3f94f00c；此前尝试遇 `test_tunnel` fast-fail 负载时序 flake、新增测试实时时钟跨秒断言、`test_session_ui` 临时占用 5174 与 S2 端口检测竞态，详见 GLOBAL_CHECK）。从干净 worktree `76dc9ca` 执行 `sync-local.sh` 同步 2.24.0，重启 bridge/serve；`/health` `ok=true version=2.24.0`（bootId 依次 `fd45144860a08b6a` → 兜底修复后 `6e97e6fdb60d9576` → final_sweep 重连后 `d50849ea79f569f3`），根页面 200。真实部署 5173 只读走查（保留用户当时已手动开启的自动允许状态，设置文件原样未动）：设置 API → `autoAllowAll=true, autoAllowHighRisk=true, trustUntil=null, trustRemainingSeconds=null, trustExpired=false`（var 2 视图兼容读取 v2.23.0 version 1 文件）；主会话快捷开关 aria=true、徽标「含高风险」；面板「已开启」+ 含高风险警示、5 个阶梯控件（全部档/不限时 aria-pressed=true）；推演卡片显示「按过去 7 天（本会话）N 次请求推演：开启后约自动放行 N 次，其中高风险 M 次；过去人工平均等待 X 秒」+ 置信度「高」；控制台错误 0（修复后）。完整状态切换（临时 state 的真实 bridge + 同版安装构建产物，`wt/func/verify_v2240.cjs`）：默认关闭 → 开启全部 → 切安全档（警示「低 / 中风险…高风险仍需你确认」）→ 30 分钟时限（面板倒计时 29:59、API `trustUntil` 非空 remaining≈1798）→ 关闭面板后 Composer「仅低 / 中风险」+ 倒计时 29:58 → 快捷开关关闭（回执「推演 0 · 实际放行 0」、`lastReceipt.reason=user`）→ 面板回执「持续 2 秒」→ 1 分钟限时到期（首次 GET `trustExpired=true, remaining=0, reason=expired`；再次 GET `trustExpired=false` 回执持久化）→ 恢复默认；空样本推演显示「暂无权限请求记录，暂无可推演的样本」；控制台错误 0。回归：`verify_2140…2200` 符合（consoleErrors 0）；`final_sweep.sh` 全绿（full_walk 17/17 errors=0、ux_audit 13 界面 unnamed=0/overflow=0、perf tNav=129ms、verify_230_reconnect 离线/重连正常、全部探测 consoleErrors=0、SWEEP_EXIT=0）；截图 8 张见 `docs/evidence/workbench/v2.24.0/`。
+- **尚未完成（如实列出）**：信任/推演只覆盖主会话与后台 Agent 会话的工具权限请求（不覆盖 worker dispatch、发布门禁等其它审批）；推演是基于过去审计窗口的频次统计（非模型预测），样本 <3 低置信度、0 无样本；限时信任最小 1 分钟（`ttlMinutes` 1..1440，0=不限时）；到期结算发生在下一次 settings 读取/写入（host 判定即时生效）；升级前已启动的旧版 host 进程对新请求仍按旧逻辑弹确认（但每次现读总开关与限时有效状态）；`bridge.py` 未改动；旧 `dev-*.html` 与兼容页未改。**并行会话冲突**：另一会话在本仓库同时提交 `b441c67`（v2.24.1 批次，改 VERSION/CHANGELOG 等）并留有未提交 `web/` 改动；v2.24.0 最终文档与 tag 位于分支 `release/v2.24.0`（基于 `9cee2d5`，树为 2.24.0，不含 `b441c67`），本地 `dev` 含双方提交且未推送，待协调后推送。
 
 ## 2.23.0 验收证据（2026-12-26）
 

@@ -1,0 +1,61 @@
+{
+  "version": "2.24.0",
+  "sessionId": "ags-6aca9e97759b",
+  "source": "Agent Office workbench /agent-sessions/<id>/workers",
+  "note": "v2.24.0 信任阶梯 + 推演（「星辰记录过去，而我推演未来」）：T2240-1 后端（设置 v2/安全档/限时信任/到期结算/推演/回执/API/host 门控）、T2240-2 前端（权限面板信任阶梯+推演卡片+回执、Composer 信任徽标/倒计时/到期提示/回执、安全档自动应答过滤）由 Claude Code Worker 并行完成，主线程复测 accept（mergedToBase=true）。",
+  "workers": [
+    {
+      "title": "T2240-1 · 后端信任阶梯与推演",
+      "dispatchId": "disp-a1d35ff97838",
+      "runId": "run-4ca175fb387e",
+      "taskId": "otask-51a7e9bb58f5",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-5ebf6697a1",
+      "baseBranch": "feature/v2.24.0-trust-ladder",
+      "diffStat": "5 files changed, +1591 -66",
+      "changedFiles": [
+        "agent_chat.py",
+        "agent_chat_host.py",
+        "agent_permissions.py",
+        "tests/test_agent_chat.py",
+        "tests/test_agent_permissions.py"
+      ],
+      "error": "",
+      "createdAt": "2026-12-28T02:53:49Z",
+      "endedAt": "2026-12-28T02:58:55Z",
+      "elapsedMs": 306000
+    },
+    {
+      "title": "T2240-2 · 前端信任阶梯与推演",
+      "dispatchId": "disp-0baf8ea641c6",
+      "runId": "run-f9e5ddca6bea",
+      "taskId": "otask-dc1ec2f64510",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-e6c2765ec3",
+      "baseBranch": "feature/v2.24.0-trust-ladder",
+      "diffStat": "10 files changed, +2128 -41",
+      "changedFiles": [
+        "web/src/api/client.ts",
+        "web/src/api/types.ts",
+        "web/src/components/mainsession/MainSessionView.test.tsx",
+        "web/src/components/mainsession/MainSessionView.tsx",
+        "web/src/components/mainsession/PermissionPolicyModal.test.tsx",
+        "web/src/components/mainsession/PermissionPolicyModal.tsx",
+        "web/src/components/mainsession/mainsession.css",
+        "web/src/components/mainsession/permissionPanels.css",
+        "web/src/components/mainsession/permissionPanelsUtils.test.ts",
+        "web/src/components/mainsession/permissionPanelsUtils.ts"
+      ],
+      "error": "",
+      "createdAt": "2026-12-28T02:53:53Z",
+      "endedAt": "2026-12-28T03:00:58Z",
+      "elapsedMs": 424000
+    }
+  ]
+}
