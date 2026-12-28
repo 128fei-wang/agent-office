@@ -681,3 +681,13 @@ bash scripts/deep-check.sh
 - 三轮发布门禁（2026-12-26，修复提交 `7d59804`）：`RELEASE GATE: PASS (2.23.0)` **3/3 轮**一次通过（约 35.3 分钟；S1 行数预算 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1270 项 OK 501.516s；S2 隔离 bridge 3/3 页面 1.5s；S5 安装副本 3/3 页面 1.3s；S6 三轮 1270 项 OK 498.001s / 500.377s / 497.108s（OK skipped=1）+ 45/45 浏览器自检页 37.3s / 37.2s / 36.3s；S8 health version=2.23.0 bootId=a0b8f969；S9 通过）。注：首轮门禁（提交 `de70f3b`，1268 项）已 3/3 PASS（45.7 分钟），因真实入口复验发现旧 host 重写丢失 settings 的缺陷而修复并重跑，以本行为准。
 - 部署与真实入口走查（2026-12-26）：`sync-local.sh` 同步 2.23.0，重启 bridge/serve；`/health` `ok=true version=2.23.0 bootId=009a035d5e73422b`，根页面 200；真实入口 5173（`verify_v2230.cjs`）：初始 API `autoAllowAll=false`、面板「已关闭」、Composer 快捷开关关；面板开启 → 「已开启」+「含高风险」警示、API `true`、`agent-permissions-settings.json`（0600）`{"version":1,"autoAllowAll":true}`（旧 host 写回审计后仍为 `true`，修复生效）、快捷开关同步开；快捷关闭 → API/文件 `false`、面板回「已关闭」；开启时等待中的高风险 `Bash` 请求（会话 `ags-7fd124896ccb`，只读 `ls` 命令）被自动放行，审计 `auto_allow_all(on/off)` + `resolved(allow, once)`；最终保持关闭；`verify_2140…2200` 符合；`final_sweep.sh` 全绿（full_walk 17/17 errors=0、ux_audit 13 界面 unnamed=0/overflow=0、perf tNav=77ms、重连后 bootId=f49fff63e14872b6）；截图 6 张见 `docs/evidence/workbench/v2.23.0/`。首轮验证控制台 1 条瞬时 503（重启后首次代理请求），复跑失败响应 0 条。
 - 2.23.0 尚未完成：同 ACCEPTANCE（升级前已启动的旧 host 进程不原生自动放行、前端兜底仅当前选中会话；高风险含在自动放行内；旧 host 写回不影响独立设置文件；未改 `bridge.py` 与 `rules/audit`；其它同 v2.22.0）。
+
+## 2.24.0（2026-12-28）
+
+最近一次本机结果（2026-12-28，2.24.0）：Python 全量待回填；前端待回填；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在干净 worktree 执行。
+- 新增（2.24.0，信任阶梯 + 推演）：设置 v2（`autoAllowAll` / `autoAllowHighRisk` / `trustUntil` / `lastReceipt`）；安全档（高风险仍确认）与限时信任（到期生效为关闭 + 自动结算）；`permission_forecast` 推演与信任回执（推演 vs 实际）；`GET /agent-sessions/permissions/forecast` 与扩展的 settings API；Host `_auto_allow_policy` 门控；前端信任阶梯卡片、推演卡片、倒计时/到期提示/回执、Composer 信任徽标与安全档自动应答过滤；`bridge.py` 未改动。
+- Python 全量（2026-12-28）：待回填。
+- 前端检查（2026-12-28）：待回填。
+- 三轮发布门禁（2026-12-28）：待回填。
+- 部署与真实入口走查（2026-12-28）：待回填。
+- 2.24.0 尚未完成：待回填。
