@@ -8,7 +8,10 @@ into bounded, deterministic views that are safe to hand to a lightweight LLM.
 from __future__ import annotations
 
 import json
+import os
+import tempfile
 import time
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import handoff
@@ -21,6 +24,20 @@ DEFAULT_HANDOFF_BUDGET = 16000
 MIN_HANDOFF_BUDGET = 1024
 MAX_HANDOFF_BUDGET = 64000
 MAX_SCAN_EVENTS = 2000
+
+DEFAULT_WARN_RATIO = 0.7
+DEFAULT_CRITICAL_RATIO = 0.9
+CONTEXT_SETTINGS_FILENAME = "agent-context-settings.json"
+CONTEXT_SETTINGS_VERSION = 1
+MIN_CONTEXT_BUDGET = 1024
+MAX_CONTEXT_BUDGET = 2000000
+MIN_CONTEXT_HANDOFF_BUDGET = 1024
+MAX_CONTEXT_HANDOFF_BUDGET = 200000
+MIN_WARN_RATIO = 0.1
+MAX_WARN_RATIO = 0.95
+MIN_CRITICAL_RATIO = 0.15
+MAX_CRITICAL_RATIO = 1.0
+LEDGER_HISTORY_LIMIT = 12
 
 MAX_PACK_MESSAGES = 6
 MAX_PACK_MESSAGE_CHARS = 1200
@@ -176,6 +193,17 @@ def usage_input_tokens(usage: Any) -> int:
     return int(round(total))
 
 
+def usage_output_tokens(usage: Any) -> int:
+    """Read provider-reported output tokens from a turn usage object."""
+    if not isinstance(usage, dict):
+        return 0
+    for key in ("output_tokens", "completion_tokens"):
+        value = _float_value(usage.get(key))
+        if value > 0:
+            return int(round(value))
+    return 0
+
+
 def _number_or_none(value: Any) -> Optional[float]:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
@@ -189,6 +217,159 @@ def _int_or_zero(value: Any) -> int:
         return int(value or 0)
     except (TypeError, ValueError):
         return 0
+
+
+# ------------------------------------------------------- context settings
+def context_settings_defaults() -> Dict[str, Any]:
+    return {
+        "budgetTokens": DEFAULT_CONTEXT_BUDGET,
+        "warnRatio": DEFAULT_WARN_RATIO,
+        "criticalRatio": DEFAULT_CRITICAL_RATIO,
+        "handoffBudgetTokens": DEFAULT_HANDOFF_BUDGET,
+    }
+
+
+def _context_settings_path(state_dir: Any) -> Path:
+    return Path(state_dir) / CONTEXT_SETTINGS_FILENAME
+
+
+def _is_plain_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _valid_int_setting(value: Any, low: int, high: int) -> bool:
+    return (
+        isinstance(value, int) and not isinstance(value, bool) and
+        low <= value <= high
+    )
+
+
+def _valid_ratio_setting(value: Any, low: float, high: float) -> bool:
+    if not _is_plain_number(value):
+        return False
+    number = float(value)
+    if number != number or number in (float("inf"), float("-inf")):
+        return False
+    return low <= number <= high
+
+
+def _atomic_write_settings(path: Path, payload: Dict[str, Any]) -> None:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(str(path.parent), 0o700)
+    except OSError:
+        pass
+    fd, tmp = tempfile.mkstemp(prefix="." + path.name + ".", dir=str(path.parent))
+    try:
+        os.chmod(tmp, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, ensure_ascii=False, sort_keys=True)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, str(path))
+    except Exception:
+        try:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def load_context_settings(state_dir: Any) -> Dict[str, Any]:
+    """Load context governance settings from disk, falling back per field."""
+    settings = context_settings_defaults()
+    if not state_dir:
+        return settings
+    path = _context_settings_path(state_dir)
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            raw = json.load(handle)
+    except Exception:
+        return settings
+    if not isinstance(raw, dict):
+        return settings
+    if _valid_int_setting(raw.get("budgetTokens"),
+                           MIN_CONTEXT_BUDGET, MAX_CONTEXT_BUDGET):
+        settings["budgetTokens"] = int(raw["budgetTokens"])
+    if _valid_int_setting(raw.get("handoffBudgetTokens"),
+                          MIN_CONTEXT_HANDOFF_BUDGET, MAX_CONTEXT_HANDOFF_BUDGET):
+        settings["handoffBudgetTokens"] = int(raw["handoffBudgetTokens"])
+    if _valid_ratio_setting(raw.get("warnRatio"),
+                            MIN_WARN_RATIO, MAX_WARN_RATIO):
+        settings["warnRatio"] = float(raw["warnRatio"])
+    if _valid_ratio_setting(raw.get("criticalRatio"),
+                            MIN_CRITICAL_RATIO, MAX_CRITICAL_RATIO):
+        settings["criticalRatio"] = float(raw["criticalRatio"])
+    if settings["criticalRatio"] <= settings["warnRatio"]:
+        settings["criticalRatio"] = round(
+            min(MAX_CRITICAL_RATIO, settings["warnRatio"] + 0.05), 4)
+    return settings
+
+
+def _require_int_setting(patch: Dict[str, Any], key: str, label: str,
+                         low: int, high: int) -> Optional[int]:
+    if key not in patch:
+        return None
+    value = patch.get(key)
+    if not _valid_int_setting(value, low, high):
+        raise SessionContextError(
+            "%s 需为 %d–%d 之间的整数" % (label, low, high),
+            "invalid_settings", 400)
+    return int(value)
+
+
+def _require_ratio_setting(patch: Dict[str, Any], key: str, label: str,
+                           low: float, high: float) -> Optional[float]:
+    if key not in patch:
+        return None
+    value = patch.get(key)
+    if not _valid_ratio_setting(value, low, high):
+        raise SessionContextError(
+            "%s 需为 %.2f–%.2f 之间的数值" % (label, low, high),
+            "invalid_settings", 400)
+    return float(value)
+
+
+def save_context_settings(state_dir: Any, patch: Any) -> Dict[str, Any]:
+    """Validate and atomically persist a partial context settings patch."""
+    if not isinstance(patch, dict):
+        raise SessionContextError("设置必须是对象", "invalid_settings", 400)
+    if not state_dir:
+        raise SessionContextError(
+            "上下文设置服务未配置", "not_configured", 503)
+    updated = load_context_settings(state_dir)
+    budget = _require_int_setting(
+        patch, "budgetTokens", "budgetTokens",
+        MIN_CONTEXT_BUDGET, MAX_CONTEXT_BUDGET)
+    if budget is not None:
+        updated["budgetTokens"] = budget
+    handoff_budget = _require_int_setting(
+        patch, "handoffBudgetTokens", "handoffBudgetTokens",
+        MIN_CONTEXT_HANDOFF_BUDGET, MAX_CONTEXT_HANDOFF_BUDGET)
+    if handoff_budget is not None:
+        updated["handoffBudgetTokens"] = handoff_budget
+    warn = _require_ratio_setting(
+        patch, "warnRatio", "warnRatio", MIN_WARN_RATIO, MAX_WARN_RATIO)
+    if warn is not None:
+        updated["warnRatio"] = warn
+    critical = _require_ratio_setting(
+        patch, "criticalRatio", "criticalRatio",
+        MIN_CRITICAL_RATIO, MAX_CRITICAL_RATIO)
+    if critical is not None:
+        updated["criticalRatio"] = critical
+    if updated["criticalRatio"] <= updated["warnRatio"]:
+        raise SessionContextError(
+            "criticalRatio 必须大于 warnRatio（criticalRatio=%.2f, warnRatio=%.2f）" % (
+                updated["criticalRatio"], updated["warnRatio"]),
+            "invalid_settings", 400)
+    payload = {"version": CONTEXT_SETTINGS_VERSION}
+    payload.update(updated)
+    _atomic_write_settings(_context_settings_path(state_dir), payload)
+    return updated
 
 
 def _pending_permissions(session: Dict[str, Any], events: List[Dict[str, Any]]) -> List[Any]:
@@ -240,7 +421,72 @@ def _status_summary(session: Dict[str, Any], events: List[Dict[str, Any]]) -> st
 
 
 # -------------------------------------------------------------- estimation
-def estimate_context(events: Any, budget_tokens: Any = DEFAULT_CONTEXT_BUDGET) -> Dict[str, Any]:
+def _ratio_or_default(value: Any, default: float) -> float:
+    if not _is_plain_number(value):
+        return float(default)
+    number = float(value)
+    if number != number or number in (float("inf"), float("-inf")):
+        return float(default)
+    return number
+
+
+def _build_context_ledger(scanned: List[Dict[str, Any]]) -> Dict[str, Any]:
+    turns = 0
+    input_total = 0
+    output_total = 0
+    cost_total = 0.0
+    peak_input = 0
+    last_input = 0
+    history_all: List[Dict[str, Any]] = []
+    for row in scanned:
+        if str(_field(row, "type") or "") != "turn_complete":
+            continue
+        usage = _field(row, "usage")
+        if not isinstance(usage, dict):
+            continue
+        input_tokens = usage_input_tokens(usage)
+        output_tokens = usage_output_tokens(usage)
+        cost = _number_or_none(_field(row, "costUsd"))
+        duration = _number_or_none(_field(row, "durationMs"))
+        turns += 1
+        input_total += input_tokens
+        output_total += output_tokens
+        if cost is not None:
+            cost_total += float(cost)
+        if input_tokens > peak_input:
+            peak_input = input_tokens
+        last_input = input_tokens
+        history_all.append({
+            "seq": _seq_of(row),
+            "inputTokens": int(input_tokens),
+            "outputTokens": int(output_tokens),
+            "totalTokens": int(input_tokens + output_tokens),
+            "costUsd": cost,
+            "durationMs": duration,
+        })
+    history = sorted(
+        history_all, key=lambda item: int(item.get("seq") or 0)
+    )[-LEDGER_HISTORY_LIMIT:]
+    return {
+        "turns": turns,
+        "inputTokens": int(input_total),
+        "outputTokens": int(output_total),
+        "totalTokens": int(input_total + output_total),
+        "costUsd": round(cost_total, 6),
+        "peakInputTokens": int(peak_input),
+        "avgInputTokens": (
+            round(float(input_total) / turns, 1) if turns else 0.0),
+        "lastInputTokens": int(last_input),
+        "history": history,
+    }
+
+
+def estimate_context(
+    events: Any,
+    budget_tokens: Any = DEFAULT_CONTEXT_BUDGET,
+    warn_ratio: Any = DEFAULT_WARN_RATIO,
+    critical_ratio: Any = DEFAULT_CRITICAL_RATIO,
+) -> Dict[str, Any]:
     """Estimate current context usage from the event log (read-only)."""
     ordered, scanned = _scan_events(events)
     estimated_by_text = 0
@@ -277,14 +523,31 @@ def estimate_context(events: Any, budget_tokens: Any = DEFAULT_CONTEXT_BUDGET) -
     else:
         estimated = int(estimated_by_text)
         source = "estimate"
+    warn = _ratio_or_default(warn_ratio, DEFAULT_WARN_RATIO)
+    critical = _ratio_or_default(critical_ratio, DEFAULT_CRITICAL_RATIO)
+    exact_ratio = float(estimated) / float(budget)
+    if exact_ratio >= critical:
+        level = "critical"
+        recommended_action = "handoff_now"
+    elif exact_ratio >= warn:
+        level = "warn"
+        recommended_action = "consider_handoff"
+    else:
+        level = "ok"
+        recommended_action = "none"
     return {
         "estimatedTokens": estimated,
         "budgetTokens": budget,
-        "usageRatio": round(float(estimated) / float(budget), 4),
+        "usageRatio": round(exact_ratio, 4),
         "source": source,
         "lastTurn": last_turn,
         "eventCount": len(ordered),
         "scannedEvents": len(scanned),
+        "warnRatio": warn,
+        "criticalRatio": critical,
+        "level": level,
+        "recommendedAction": recommended_action,
+        "ledger": _build_context_ledger(scanned),
     }
 
 
