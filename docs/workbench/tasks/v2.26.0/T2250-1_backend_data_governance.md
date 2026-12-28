@@ -1,6 +1,6 @@
 # T2250-1 · 后端：数据膨胀治理（存储快照 + 留存扩展）
 
-先读 `docs/workbench/tasks/v2.25.0/README.md` 的 §A（A1–A4），严格按契约实现。只改以下文件，不 commit / 不 push，不碰真实 `~/.agent-office`（测试全用临时目录）：
+先读 `docs/workbench/tasks/v2.26.0/README.md` 的 §A（A1–A4），严格按契约实现。只改以下文件，不 commit / 不 push，不碰真实 `~/.agent-office`（测试全用临时目录）：
 
 - `data_governance.py`（新）
 - `retention.py`

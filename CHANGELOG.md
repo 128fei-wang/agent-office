@@ -1,15 +1,15 @@
 # Changelog
 
-## [2.25.0] - 2026-12-28
+## [2.26.0] - 2026-12-28
 
-### 数据膨胀治理 + 上下文治理（v2.25.0）
+### 数据膨胀治理 + 上下文治理（v2.26.0；任务编号沿用 T2250-*，版本号避开并行会话的 v2.25.0）
 
 - **数据治理快照**：新增 `data_governance.py` 与 `GET /data/retention/storage`，按类目统计 `~/.agent-office` 占用（worktrees / logs / archives / backups / sessions / uploads / deliveries / orchestration / databases / bridgeState / permissions / other），标注可治理项与提示（如工作树指向「工作树看板 → 清理旧工作树」）。
 - **留存扩展**：`retention.DEFAULT_POLICY` 新增 `archiveKeepCount` / `archiveMaxAgeDays` / `backupKeepUpdater` / `backupKeepOthers` / `backupMaxAgeDays` / `bridgeStateMaxAgeDays` / `vacuumDatabases`；`apply_governance` 按保守规则清理归档 / 备份 / 过期桥状态并 VACUUM 数据库；`/data/retention/run` 支持 `categories` 过滤、dryRun 零破坏、报告新增 `governanceFreedBytes` / `governanceWouldFreeBytes` / 归档·备份·桥状态·数据库明细。
 - **上下文预算设置**：新增 `agent-context-settings.json`（0600，`budgetTokens` 1024..2000000 默认 16000、`handoffBudgetTokens` 1024..200000 默认 16000、`warnRatio` 0.1..0.95 默认 0.7、`criticalRatio` 0.15..1.0 默认 0.9 且 > warnRatio）；`GET/POST /agent-sessions/context/settings`；`estimate_context` 读取设置并新增 `level`（ok/warn/critical）、`recommendedAction`、`ledger`（回合数、输入/输出/总 tokens、累计费用、峰值/平均/最近输入、最近 12 回合历史）；`_session_handoff` 默认用 `handoffBudgetTokens`。
 - **前端**：`HealthPanel` 新增「数据治理」区（占用总量、类目列表与提示、刷新、预览清理、确认执行、报告与错误）；`ContextMeter` 新增等级徽标/进度条分级、用量账本与历史条、建议动作与交接高亮、预算设置入口；新增 `ContextBudgetModal`（预设 16K/32K/64K/128K/200K、保存校验、刷新账本）；`bridge.py` 未改动。
 - **开发作业**：T2250-1（`disp-be9f68f2f85a`）、T2250-2（`disp-4d461561846a`）、T2250-3（`disp-91d8c9fb0c07`）由 Claude Code Worker 并行完成；主线程在独立 worktree 复测合并。
-- **验证（2.25.0）**：待回填。
+- **验证（2.26.0）**：待回填。
 
 ## [2.24.1] - 2026-12-28
 

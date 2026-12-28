@@ -60,7 +60,7 @@
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
 
-## 2.25.0 验收证据（2026-12-28）
+## 2.26.0 验收证据（2026-12-28）
 
 - **数据治理**：`data_governance.py` 存储快照 12 类目与提示；`apply_governance` 归档/备份/桥状态保守清理 + 数据库 VACUUM；`retention.DEFAULT_POLICY` 新策略与校验；`/data/retention/storage`、`/data/retention/run`（`categories`、dryRun、报告新字段）。
 - **上下文治理**：`agent-context-settings.json` 设置默认/校验/容错/0600；`GET/POST /agent-sessions/context/settings`；`estimate_context` 的 `level`/`recommendedAction`/`ledger`；`_session_handoff` 使用 `handoffBudgetTokens`。

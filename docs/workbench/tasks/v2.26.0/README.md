@@ -1,4 +1,4 @@
-# v2.25.0 · 数据膨胀治理 + 上下文治理（任务单）
+# v2.26.0 · 数据膨胀治理 + 上下文治理（任务单）
 
 > 主题：把「数据膨胀」和「上下文膨胀」从被动手工清理升级为**可见、可预览、可执行、可配置的治理能力**。
 >
@@ -124,4 +124,4 @@ API 类型与客户端、HealthPanel 内「数据治理」区（快照/预览/�
 
 通用规则：Worker 只改白名单文件、不 commit/push；不联网；不碰真实 `~/.agent-office`（测试用临时目录 / 临时 state）；Python 3.9 语法；不改 `bridge.py`；前端 CSS 只用 `var(--ao-*)`（不新增 hex/rgba）；保留既有 testid、可访问名与既有测试。
 
-主线程发布：在独立 worktree 手动 merge 三个 Worker 分支 → 独立复验（全量 unittest / check-web）→ release-gate 3 轮 → 部署 → 真实入口走查（数据治理预览/执行；上下文预算设置/账本/预警）→ 证据与 tag v2.25.0。
+主线程发布：在独立 worktree 手动 merge 三个 Worker 分支 → 独立复验（全量 unittest / check-web）→ release-gate 3 轮 → 部署 → 真实入口走查（数据治理预览/执行；上下文预算设置/账本/预警）→ 证据与 tag v2.26.0。

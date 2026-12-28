@@ -1,6 +1,6 @@
 # T2250-3 · 前端：数据治理区 + 上下文治理（等级/账本/预算设置）
 
-先读 `docs/workbench/tasks/v2.25.0/README.md` 的 §A2（响应形状）与 §C。只改以下文件，不 commit / 不 push：
+先读 `docs/workbench/tasks/v2.26.0/README.md` 的 §A2（响应形状）与 §C。只改以下文件，不 commit / 不 push：
 
 - `web/src/api/types.ts`
 - `web/src/api/client.ts`

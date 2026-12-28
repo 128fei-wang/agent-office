@@ -1,6 +1,6 @@
 # T2250-2 · 后端：上下文治理（预算设置 + 用量账本 + 预警 + 交接联动）
 
-先读 `docs/workbench/tasks/v2.25.0/README.md` 的 §B（B1–B3），严格按契约实现。只改以下文件，不 commit / 不 push，不碰真实 `~/.agent-office`（测试全用临时目录）：
+先读 `docs/workbench/tasks/v2.26.0/README.md` 的 §B（B1–B3），严格按契约实现。只改以下文件，不 commit / 不 push，不碰真实 `~/.agent-office`（测试全用临时目录）：
 
 - `session_context.py`
 - `agent_chat.py`

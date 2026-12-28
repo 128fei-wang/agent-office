@@ -693,12 +693,12 @@ bash scripts/deep-check.sh
 - 部署与真实入口走查（2026-12-28）：从干净 worktree `76dc9ca` 同步 2.24.0，重启 bridge/serve；`/health` `ok=true version=2.24.0`（bootId `fd45144860a08b6a` → 兜底修复后 `6e97e6fdb60d9576` → final_sweep 重连后 `d50849ea79f569f3`），根页面 200。真实部署 5173 只读走查（保留用户当时已手动开启的自动允许状态，设置文件原样未动）：设置 API `autoAllowAll=true, autoAllowHighRisk=true, trustUntil=null`（v2 视图兼容读取 v2.23.0 version 1 文件）；主会话快捷开关 aria=true、徽标「含高风险」；面板「已开启」+ 含高风险警示、5 个阶梯控件、推演卡片「按过去 7 天（本会话）N 次请求推演：开启后约自动放行 N 次，其中高风险 M 次；过去人工平均等待 X 秒」+ 置信度「高」；控制台错误 0（修复后）。完整状态切换（临时 state 的真实 bridge + 同版安装构建产物，`verify_v2240.cjs`）：默认关闭 → 开启全部 → 切安全档 → 30 分钟时限（倒计时 29:59、API remaining≈1798）→ Composer「仅低 / 中风险」+ 倒计时 29:58 → 快捷关闭（回执「推演 0 · 实际放行 0」，`reason=user`）→ 面板回执 → 1 分钟限时到期（首次 GET `trustExpired=true, remaining=0, reason=expired`；再次 GET `trustExpired=false` 回执持久化）→ 恢复默认；空样本推演文案正确；控制台错误 0。回归：`verify_2140…2200` 符合（consoleErrors 0）；`final_sweep.sh` 全绿（full_walk 17/17 errors=0、ux_audit 13 界面 unnamed=0/overflow=0、perf tNav=129ms、verify_230_reconnect 正常、全部探测 consoleErrors=0、SWEEP_EXIT=0）；截图 8 张见 `docs/evidence/workbench/v2.24.0/`。
 - 2.24.0 尚未完成：同 ACCEPTANCE（覆盖范围限于主/后台 Agent 会话工具权限；推演为窗口频次统计；限时最小 1 分钟；到期在下次 settings 读写时结算；旧版 host 对新请求仍按旧逻辑）；另有并行会话冲突：另一会话提交的 `b441c67`（v2.24.1）与未提交 `web/` 改动存在同一仓库，v2.24.0 最终文档与 tag 位于 `release/v2.24.0`（基于 `9cee2d5`），本地 `dev` 含双方提交且未推送。
 
-## 2.25.0（2026-12-28）
+## 2.26.0（2026-12-28）
 
-最近一次本机结果（2026-12-28，2.25.0）：Python 全量待回填；前端待回填；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在干净 worktree 执行。
-- 新增（2.25.0，数据膨胀治理 + 上下文治理）：`data_governance.py` 存储快照 + 归档/备份/桥状态清理 + 数据库 VACUUM；`retention` 策略扩展与 `/data/retention/storage`；`agent-context-settings.json` 预算/预警/交接设置 + `GET/POST /agent-sessions/context/settings`；`estimate_context` 等级/账本/建议；`HealthPanel` 数据治理区、`ContextMeter` 升级与 `ContextBudgetModal`；`bridge.py` 未改动。
+最近一次本机结果（2026-12-28，2.26.0）：Python 全量待回填；前端待回填；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在干净 worktree 执行。
+- 新增（2.26.0，数据膨胀治理 + 上下文治理）：`data_governance.py` 存储快照 + 归档/备份/桥状态清理 + 数据库 VACUUM；`retention` 策略扩展与 `/data/retention/storage`；`agent-context-settings.json` 预算/预警/交接设置 + `GET/POST /agent-sessions/context/settings`；`estimate_context` 等级/账本/建议；`HealthPanel` 数据治理区、`ContextMeter` 升级与 `ContextBudgetModal`；`bridge.py` 未改动。
 - Python 全量（2026-12-28）：待回填。
 - 前端检查（2026-12-28）：待回填。
 - 三轮发布门禁（2026-12-28）：待回填。
 - 部署与真实入口走查（2026-12-28）：待回填。
-- 2.25.0 尚未完成：待回填。
+- 2.26.0 尚未完成：待回填。
