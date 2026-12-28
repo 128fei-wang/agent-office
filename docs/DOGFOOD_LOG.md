@@ -52,6 +52,7 @@
 | 2026-12-26 | Observatory UI 独立复验：`check-web.sh` external-agent E2E | Worker 皮肤给 Needs You 分组标题加 `text-transform: uppercase`，浏览器 `innerText` 变为「外部 AGENT 结果」与 E2E「外部 Agent 结果」不匹配 | 移除皮肤段 14 处 `text-transform: uppercase`，保留原始大小写 | 中 | v2.22.0（主线程 QA `aedb681`） | 已修复（check-web 20/20 真实 bridge E2E 全绿；门禁 3/3） | `wt/v2220-checkweb3.log`、`wt/v2220-gate.log` |
 | 2026-12-26 | 自动允许总开关首轮部署后真实入口验证（5173） | 开启总开关后旧版 host 进程（v2.22.0 内存代码，会话 `ags-7fd124896ccb`）写回权限审计时重写 `agent-permissions.json`，旧 `_load/_save` 丢失内嵌 `settings`，总开关被静默重置为关闭 | 总开关改存独立 `agent-permissions-settings.json`（0600），旧内嵌 `settings` 仅兼容回退；补 2 项回归测试 | 高 | v2.23.0（主线程修复 `425bbbe`） | 已修复（真实入口复验：开启后旧 host 写回审计仍为 `true`；关闭恢复 `false`；门禁 3/3） | `wt/func/verify_v2230.cjs`、`wt/v2230-gate2.log` |
 | 2026-12-28 | v2.24.0 部署后真实入口走查（5173，用户已手动开启自动允许） | 主会话视图对已退出旧会话历史里残留的未解决权限条目也发起自动 allow，宿主不在 → `POST …/permissions/<id>` 返回 503 控制台噪音（探测 `consoleErrors` 0→1） | 前端自动应答兜底仅对 `status === "waiting_permission"` 的当前会话生效，并加回归测试 | 中 | v2.24.0（主线程修复 `e18aee5`） | 已修复（重新部署后只读走查与 final_sweep 全部 `consoleErrors=0`；最终门禁 3/3） | `wt/func/verify_v2240.cjs`、`wt/v2240-gate6.log` |
+| 2026-12-28 | v2.26.0 数据治理 + 上下文治理独立复验（check-web 第 1–3 次运行） | 前三次分别遇 legacy 工作台 Composer 发送 `waitForResponse` 20s 超时、黄金流程全部断言通过后 teardown `fs.rmSync` `ENOTEMPTY`、既有 Inspector 用例负载偶发（单跑 16/16 通过） | 记录为环境型 flake；第四次 check-web 全绿（132 文件 / 1715 项 + 20 套真实 bridge E2E）；门禁 3/3 一次通过 | 低 | 无代码改动 | 已确认（第 4 次全绿；门禁 3/3） | `wt/v2260-checkweb4.log`、`wt/v2260-gate.log` |
 
 ## 开工前预判观察项（重点验证，未发生不记入上表）
 
