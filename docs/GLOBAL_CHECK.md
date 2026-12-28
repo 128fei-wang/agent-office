@@ -684,10 +684,11 @@ bash scripts/deep-check.sh
 
 ## 2.24.0（2026-12-28）
 
-最近一次本机结果（2026-12-28，2.24.0）：Python 全量 1286 项 OK；前端 131 文件 / 1690 项 Vitest + 20 套真实 bridge E2E 通过、lint OK；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在提交 `9f77c42` 的干净 worktree 执行。
+最近一次本机结果（2026-12-28，2.24.0）：Python 全量 1286 项 OK；前端 131 文件 / 1691 项 Vitest + 20 套真实 bridge E2E 通过、lint OK；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在干净 worktree 执行，最终提交 `e18aee5`。
+- 部署后真实入口复验发现并修复（2026-12-28）：开启自动允许后，主会话视图会对已退出旧会话（如 `ags-bb27e0b14b3f`，`exited`）残留的未解决权限条目发起自动 `allow` → 宿主机已不在，`POST …/permissions/<id>` 返回 503（控制台噪音，探测 `consoleErrors` 0→1）；修复 `e18aee5`：自动应答兜底仅在当前会话 `status === "waiting_permission"` 时触发，新增 1 项回归测试（mainsession 32 文件 / 395 项）。
 - 新增（2.24.0，信任阶梯 + 推演）：设置 v2（`autoAllowAll` / `autoAllowHighRisk` / `trustUntil` / `lastReceipt`）；安全档（高风险仍确认）与限时信任（到期生效为关闭 + 自动结算）；`permission_forecast` 推演与信任回执（推演 vs 实际）；`GET /agent-sessions/permissions/forecast` 与扩展的 settings API；Host `_auto_allow_policy` 门控；前端信任阶梯卡片、推演卡片、倒计时/到期提示/回执、Composer 信任徽标与安全档自动应答过滤；`bridge.py` 未改动。
 - Python 全量（2026-12-28）：`python3 -m unittest discover -s tests` **1286 项 OK（704.665s）**（较 v2.22.0 +25：v2.23.0 权限总开关 9 项 + v2.24.0 信任阶梯/限时到期/回执/推演 16 项）。
-- 前端检查（2026-12-28）：`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1690 项 Vitest**（+19）、lint OK、format:check、build、mock E2E + **20 套真实 bridge E2E**、EXIT=0）；前两次运行分别遇新功能 E2E 的 Goal 状态 UI 时序竞态（`已暂停`≠`进行中`）与黄金流程全部断言通过后的 teardown `fs.rmSync` `ENOTEMPTY`，均与本次权限改动无关，第三次全绿；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
+- 前端检查（2026-12-28）：`bash scripts/check-web.sh` 在最终提交 `e18aee5` 上全绿（typecheck、**131 个测试文件 / 1691 项 Vitest**（+20）、lint OK、format:check、build、mock E2E + **20 套真实 bridge E2E**、EXIT=0；期间曾遇新功能 E2E Goal 状态 UI 时序竞态、黄金流程全部断言通过后的 teardown `fs.rmSync` `ENOTEMPTY` 等环境型 flake，重跑全绿）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
 - 三轮发布门禁（2026-12-28，最终提交 `824512d`）：`RELEASE GATE: PASS (2.24.0)` **3/3 轮**（约 50.0 分钟；S1 行数预算 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1286 项 OK 714.147s；S2 隔离 bridge 3/3 页面 2.7s；S5 安装副本 3/3 页面 2.1s；S6 三轮 1286 项 OK 702.195s / 691.400s / 689.651s（OK skipped=1）+ 45/45 浏览器自检页 62.9s / 63.5s / 58.4s；S8 health version=2.24.0 bootId=ff3fec0c；S9 通过）。此前 3 次尝试均因环境负载型时序 flake 失败：① `e42c40f` 第 3 轮 `test_tunnel.FallbackProviderTest.test_auto_all_failed_reports_both_summaries` 4.77s > 4.0s；② `e42c40f` 第 1 轮新增测试 `test_auto_allow_all_settings_default_and_persistence` 实时时钟 `episodeSeconds` 跨秒 1≠0 → 修复 `bf04022`；③ `bf04022` 第 1 轮 `test_tunnel...test_auto_fallback_fast_fail_on_429` 5.59s > 4.0s → 4 处 `url_timeout=10` fast-fail 上界放宽至 8.0s（`824512d`）；第 4 次 3/3 通过。
 - 部署与真实入口走查（2026-12-28）：待回填。
 - 2.24.0 尚未完成：待回填。
