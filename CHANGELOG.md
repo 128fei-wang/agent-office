@@ -9,7 +9,7 @@
 - **上下文预算设置**：新增 `agent-context-settings.json`（0600，`budgetTokens` 1024..2000000 默认 16000、`handoffBudgetTokens` 1024..200000 默认 16000、`warnRatio` 0.1..0.95 默认 0.7、`criticalRatio` 0.15..1.0 默认 0.9 且 > warnRatio）；`GET/POST /agent-sessions/context/settings`；`estimate_context` 读取设置并新增 `level`（ok/warn/critical）、`recommendedAction`、`ledger`（回合数、输入/输出/总 tokens、累计费用、峰值/平均/最近输入、最近 12 回合历史）；`_session_handoff` 默认用 `handoffBudgetTokens`。
 - **前端**：`HealthPanel` 新增「数据治理」区（占用总量、类目列表与提示、刷新、预览清理、确认执行、报告与错误）；`ContextMeter` 新增等级徽标/进度条分级、用量账本与历史条、建议动作与交接高亮、预算设置入口；新增 `ContextBudgetModal`（预设 16K/32K/64K/128K/200K、保存校验、刷新账本）；`bridge.py` 未改动。
 - **开发作业**：T2250-1（`disp-be9f68f2f85a`）、T2250-2（`disp-4d461561846a`）、T2250-3（`disp-91d8c9fb0c07`）由 Claude Code Worker 并行完成；主线程在独立 worktree 复测合并。
-- **验证（2.26.0）**：待回填。
+- **验证（2.26.0）**：干净 worktree 独立复验——`python3 -m unittest discover -s tests` **1321 项 OK（705.856s，skipped=1）**；`bash scripts/check-web.sh` 全绿（typecheck、**132 个测试文件 / 1715 项 Vitest**（+24）、lint OK、format:check、build、mock E2E + **20 套真实 bridge E2E**；前三次运行分别遇 legacy Composer 发送 `waitForResponse` 超时、黄金流程全部断言通过后的 teardown `ENOTEMPTY`、既有 Inspector 用例负载下偶发（单独重跑 16/16 通过），第四次全绿）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）；三轮发布门禁与部署见 `docs/ACCEPTANCE.md` / `docs/GLOBAL_CHECK.md`。
 
 ## [2.24.1] - 2026-12-28
 

@@ -66,7 +66,7 @@
 - **上下文治理**：`agent-context-settings.json` 设置默认/校验/容错/0600；`GET/POST /agent-sessions/context/settings`；`estimate_context` 的 `level`/`recommendedAction`/`ledger`；`_session_handoff` 使用 `handoffBudgetTokens`。
 - **前端**：`HealthPanel` 数据治理区（总量/类目/提示/预览/执行/报告/错误）；`ContextMeter` 等级、账本、建议与交接入口；`ContextBudgetModal` 预设/校验/保存/刷新；CSS 仅用 `var(--ao-*)`；不改 `App.tsx`。
 - **工作台作业**：T2250-1（`disp-be9f68f2f85a`）、T2250-2（`disp-4d461561846a`）、T2250-3（`disp-91d8c9fb0c07`）由 Claude Code Worker 并行完成，主线程在独立 worktree 复测并手动 merge（主仓库被并行会话占用导致自动合入 `worktree_dirty`）。
-- **独立复验（2026-12-28）**：待回填。
+- **独立复验（2026-12-28，干净 worktree）**：`python3 -m unittest discover -s tests` **1321 项 OK（705.856s，skipped=1）**（较 v2.24.0 的 1286 项 +35：数据治理 30 项 + 上下文治理 5 项新增/增补）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564，work.html 14009 ≤ 14009）；`bash scripts/check-web.sh` 全绿（typecheck、**132 个测试文件 / 1715 项 Vitest**（+24 相对 v2.24.0 的 1691）、lint OK、format:check、build、mock E2E + **20 套真实 bridge E2E**、EXIT=0；前三次运行遇 legacy Composer 发送超时、黄金流程全部断言通过后 teardown `ENOTEMPTY`、既有 Inspector 用例负载偶发（单跑 16/16 通过），第四次全绿）；Worker 复测：T2250-1 61 项 OK、T2250-2 58 项 OK、T2250-3 `health+mainsession` 35 文件 / 440 项 OK；合并后目标后端测试 119 项 OK。
 - **发布门禁与部署**：待回填。
 - **尚未完成（如实列出）**：待回填。
 
