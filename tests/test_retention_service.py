@@ -298,6 +298,256 @@ class RetentionServiceTest(unittest.TestCase):
             status["lastReport"]["logArchivePath"], str(archive_path))
         self.assertEqual(status["policy"]["logKeepFiles"], 1)
 
+    def test_policy_from_env_reads_governance_settings(self):
+        env = {
+            "AO_RETENTION_ARCHIVE_KEEP_COUNT": "7",
+            "AO_RETENTION_ARCHIVE_MAX_AGE_DAYS": "30",
+            "AO_RETENTION_BACKUP_KEEP_UPDATER": "2",
+            "AO_RETENTION_BACKUP_KEEP_OTHERS": "4",
+            "AO_RETENTION_BACKUP_MAX_AGE_DAYS": "21",
+            "AO_RETENTION_BRIDGE_STATE_MAX_AGE_DAYS": "9",
+        }
+        with mock.patch.dict(os.environ, env, clear=False):
+            policy = retention_service.policy_from_env()
+        self.assertEqual(policy["archiveKeepCount"], 7)
+        self.assertEqual(policy["archiveMaxAgeDays"], 30)
+        self.assertEqual(policy["backupKeepUpdater"], 2)
+        self.assertEqual(policy["backupKeepOthers"], 4)
+        self.assertEqual(policy["backupMaxAgeDays"], 21)
+        self.assertEqual(policy["bridgeStateMaxAgeDays"], 9)
+        self.assertIs(policy["vacuumDatabases"], True)
+        negative = {
+            "AO_RETENTION_ARCHIVE_KEEP_COUNT": "-1",
+            "AO_RETENTION_BRIDGE_STATE_MAX_AGE_DAYS": "-5",
+        }
+        with mock.patch.dict(os.environ, negative, clear=False):
+            defaults = retention_service.policy_from_env()
+        self.assertEqual(defaults["archiveKeepCount"], 20)
+        self.assertEqual(defaults["bridgeStateMaxAgeDays"], 7)
+
+    def test_summary_report_includes_governance_fields(self):
+        empty = retention_service._summary_report({})
+        for key in (
+                "governanceFreedBytes", "governanceWouldFreeBytes",
+                "archivesPruned", "archivesWouldPrune",
+                "backupsPruned", "backupsWouldPrune",
+                "bridgeStatesPruned", "bridgeStatesWouldPrune",
+                "databasesVacuumed", "databaseBytesBefore",
+                "databaseBytesAfter"):
+            self.assertEqual(empty[key], 0, key)
+        summary = retention_service._summary_report({
+            "dryRun": False,
+            "governanceFreedBytes": 123,
+            "governanceWouldFreeBytes": 456,
+            "governance": {
+                "archives": {
+                    "deleted": ["a.tar.gz", "b.tar.gz"], "wouldDelete": 2,
+                },
+                "backups": {"deleted": ["c.gz"], "wouldDelete": 1},
+                "bridgeStates": {"deleted": [], "wouldDelete": 3},
+                "databases": {
+                    "vacuumed": 2, "bytesBefore": 1000, "bytesAfter": 600,
+                },
+            },
+        })
+        self.assertEqual(summary["governanceFreedBytes"], 123)
+        self.assertEqual(summary["governanceWouldFreeBytes"], 456)
+        self.assertEqual(summary["archivesPruned"], 2)
+        self.assertEqual(summary["archivesWouldPrune"], 2)
+        self.assertEqual(summary["backupsPruned"], 1)
+        self.assertEqual(summary["backupsWouldPrune"], 1)
+        self.assertEqual(summary["bridgeStatesPruned"], 0)
+        self.assertEqual(summary["bridgeStatesWouldPrune"], 3)
+        self.assertEqual(summary["databasesVacuumed"], 2)
+        self.assertEqual(summary["databaseBytesBefore"], 1000)
+        self.assertEqual(summary["databaseBytesAfter"], 600)
+        fallback = retention_service._summary_report({
+            "governance": {
+                "freedBytes": 7,
+                "wouldFreeBytes": 9,
+                "archives": {"deleted": [], "wouldDelete": 0},
+                "backups": {"deleted": [], "wouldDelete": 0},
+                "bridgeStates": {"deleted": [], "wouldDelete": 0},
+                "databases": {
+                    "vacuumed": 0, "bytesBefore": 0, "bytesAfter": 0,
+                },
+            },
+        })
+        self.assertEqual(fallback["governanceFreedBytes"], 7)
+        self.assertEqual(fallback["governanceWouldFreeBytes"], 9)
+
+    def test_run_once_dry_run_does_not_delete_governance_files(self):
+        env = {
+            "AO_RETENTION_ENABLED": "1",
+            "AO_RETENTION_KEEP_RUNS": "1",
+            "AO_RETENTION_INITIAL_DELAY_SEC": "9999",
+            "AO_RETENTION_INTERVAL_SEC": "21600",
+            "AO_RETENTION_LOG_MAX_BYTES": "1048576",
+            "AO_RETENTION_LOG_BACKUPS": "2",
+            "AO_RETENTION_ARCHIVE_KEEP_COUNT": "1",
+            "AO_RETENTION_ARCHIVE_MAX_AGE_DAYS": "10",
+        }
+        with mock.patch.dict(os.environ, env, clear=False):
+            retention_service.configure(
+                self.state,
+                orchestration_getter=lambda: self.orchestration)
+        archive_dir = self.state / "archive"
+        archive_dir.mkdir(mode=0o700)
+        newer = archive_dir / "release-new.tar.gz"
+        newer.write_bytes(b"n" * 20)
+        os.utime(str(newer), (NOW_EPOCH - 20 * 86400,
+                              NOW_EPOCH - 20 * 86400))
+        older = archive_dir / "release-old.tar.gz"
+        older.write_bytes(b"o" * 30)
+        os.utime(str(older), (NOW_EPOCH - 40 * 86400,
+                              NOW_EPOCH - 40 * 86400))
+        state_before = self.state_file.read_bytes()
+
+        dry = retention_service.run_once(dry_run=True, now=NOW_TEXT)
+        self.assertTrue(dry["dryRun"])
+        self.assertEqual(dry["governanceFreedBytes"], 0)
+        self.assertGreater(dry["governanceWouldFreeBytes"], 0)
+        self.assertEqual(dry["archivesPruned"], 0)
+        self.assertEqual(dry["archivesWouldPrune"], 1)
+        self.assertTrue(newer.exists())
+        self.assertTrue(older.exists())
+        self.assertEqual(self.state_file.read_bytes(), state_before)
+
+        applied = retention_service.run_once(
+            dry_run=False, confirm=True, now=NOW_TEXT)
+        self.assertTrue(applied["ok"], applied["errors"])
+        self.assertEqual(applied["archivesPruned"], 1)
+        self.assertEqual(applied["archivesWouldPrune"], 0)
+        self.assertEqual(applied["governanceFreedBytes"], 30)
+        self.assertEqual(applied["governanceWouldFreeBytes"], 30)
+        self.assertTrue(newer.exists())
+        self.assertFalse(older.exists())
+
+    def test_run_once_categories_filter_governance_actions(self):
+        env = {
+            "AO_RETENTION_ENABLED": "1",
+            "AO_RETENTION_KEEP_RUNS": "1",
+            "AO_RETENTION_INITIAL_DELAY_SEC": "9999",
+            "AO_RETENTION_INTERVAL_SEC": "21600",
+            "AO_RETENTION_LOG_MAX_BYTES": "1048576",
+            "AO_RETENTION_LOG_BACKUPS": "2",
+            "AO_RETENTION_ARCHIVE_KEEP_COUNT": "1",
+            "AO_RETENTION_ARCHIVE_MAX_AGE_DAYS": "10",
+            "AO_RETENTION_BRIDGE_STATE_MAX_AGE_DAYS": "7",
+        }
+        with mock.patch.dict(os.environ, env, clear=False):
+            retention_service.configure(
+                self.state,
+                orchestration_getter=lambda: self.orchestration)
+        archive_dir = self.state / "archive"
+        archive_dir.mkdir(mode=0o700)
+        newer = archive_dir / "release-new.tar.gz"
+        newer.write_bytes(b"n" * 20)
+        os.utime(str(newer), (NOW_EPOCH - 20 * 86400,
+                              NOW_EPOCH - 20 * 86400))
+        older = archive_dir / "release-old.tar.gz"
+        older.write_bytes(b"o" * 30)
+        os.utime(str(older), (NOW_EPOCH - 40 * 86400,
+                              NOW_EPOCH - 40 * 86400))
+        bridge_old = self.state / ".bridge-state-old.json"
+        bridge_old.write_bytes(b"b" * 15)
+        os.utime(str(bridge_old), (NOW_EPOCH - 30 * 86400,
+                                   NOW_EPOCH - 30 * 86400))
+
+        summary = retention_service.run_once(
+            dry_run=False, confirm=True, now=NOW_TEXT,
+            categories=["bridgeState"])
+        self.assertTrue(summary["ok"], summary["errors"])
+        self.assertEqual(summary["bridgeStatesPruned"], 1)
+        self.assertEqual(summary["bridgeStatesWouldPrune"], 0)
+        self.assertEqual(summary["archivesPruned"], 0)
+        self.assertEqual(summary["archivesWouldPrune"], 0)
+        self.assertEqual(summary["governanceFreedBytes"], 15)
+        self.assertEqual(summary["governanceWouldFreeBytes"], 15)
+        self.assertFalse(bridge_old.exists())
+        self.assertTrue(newer.exists())
+        self.assertTrue(older.exists())
+
+    def test_http_storage_route_and_categories_passthrough(self):
+        class Handler:
+            browser = True
+
+            def __init__(self, body=None):
+                self.body = body or {}
+                self.sent = []
+
+            def send_json(self, payload, status=200):
+                self.sent.append((status, payload))
+
+            def read_json(self):
+                return self.body
+
+        archive_dir = self.state / "archive"
+        archive_dir.mkdir(mode=0o700)
+        archived = archive_dir / "orchestration-20260101T000000Z.json"
+        archived.write_bytes(b"a" * 12)
+        archived.chmod(0o600)
+
+        unauth = Handler()
+        unauth.browser = False
+        retention_service.handle_http(
+            unauth, "GET", "/data/retention/storage")
+        self.assertEqual(unauth.sent[-1][0], 401)
+
+        storage_handler = Handler()
+        retention_service.handle_http(
+            storage_handler, "GET", "/data/retention/storage")
+        status, payload = storage_handler.sent[-1]
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["ok"])
+        storage = payload["storage"]
+        self.assertIn("generatedAt", storage)
+        self.assertGreaterEqual(
+            storage["totalBytes"],
+            sum(item["bytes"] for item in storage["categories"]))
+        categories = {item["key"]: item for item in storage["categories"]}
+        self.assertEqual(categories["archives"]["bytes"], 12)
+        self.assertGreaterEqual(categories["logs"]["bytes"], 4096)
+        self.assertEqual(categories["orchestration"]["bytes"],
+                         self.state_file.stat().st_size)
+
+        with mock.patch.object(
+                retention_service, "run_once",
+                return_value={"ok": True, "dryRun": False}) as mocked:
+            run_handler = Handler({
+                "confirm": True,
+                "categories": ["archives", "bridgeState"],
+            })
+            retention_service.handle_http(
+                run_handler, "POST", "/data/retention/run")
+            self.assertEqual(run_handler.sent[-1][0], 200)
+            self.assertEqual(
+                run_handler.sent[-1][1]["report"],
+                {"ok": True, "dryRun": False})
+            mocked.assert_called_once_with(
+                dry_run=False, confirm=True,
+                categories=["archives", "bridgeState"])
+        with mock.patch.object(
+                retention_service, "run_once",
+                return_value={"ok": True}) as mocked:
+            string_handler = Handler({
+                "confirm": True, "categories": "archives",
+            })
+            retention_service.handle_http(
+                string_handler, "POST", "/data/retention/run")
+            mocked.assert_called_once_with(
+                dry_run=False, confirm=True, categories=None)
+        with mock.patch.object(
+                retention_service, "run_once",
+                return_value={"ok": True}) as mocked:
+            bad_handler = Handler({
+                "dryRun": True, "categories": ["archives", 1],
+            })
+            retention_service.handle_http(
+                bad_handler, "POST", "/data/retention/run")
+            mocked.assert_called_once_with(
+                dry_run=True, confirm=False, categories=None)
+
 
 if __name__ == "__main__":
     unittest.main()

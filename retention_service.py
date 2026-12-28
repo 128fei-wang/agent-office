@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
+import data_governance
 import retention
 
 DEFAULT_INITIAL_DELAY_SECONDS = 300.0
@@ -76,6 +77,12 @@ def policy_from_env() -> Dict[str, Any]:
         "maxLogFiles": "AO_RETENTION_MAX_LOG_FILES",
         "logKeepFiles": "AO_RETENTION_LOG_KEEP_FILES",
         "logArchiveDays": "AO_RETENTION_LOG_ARCHIVE_DAYS",
+        "archiveKeepCount": "AO_RETENTION_ARCHIVE_KEEP_COUNT",
+        "archiveMaxAgeDays": "AO_RETENTION_ARCHIVE_MAX_AGE_DAYS",
+        "backupKeepUpdater": "AO_RETENTION_BACKUP_KEEP_UPDATER",
+        "backupKeepOthers": "AO_RETENTION_BACKUP_KEEP_OTHERS",
+        "backupMaxAgeDays": "AO_RETENTION_BACKUP_MAX_AGE_DAYS",
+        "bridgeStateMaxAgeDays": "AO_RETENTION_BRIDGE_STATE_MAX_AGE_DAYS",
     }
     for key, env_name in mapping.items():
         value = _env_int(env_name, None)
@@ -122,6 +129,34 @@ def _summary_report(report: Dict[str, Any]) -> Dict[str, Any]:
         log_archive_bytes = int(report.get("logArchiveBytes") or 0)
     else:
         log_archive_bytes = int(archived_bytes or would_archive_bytes or 0)
+    governance = (
+        report.get("governance")
+        if isinstance(report.get("governance"), dict) else {})
+    archives = (
+        governance.get("archives")
+        if isinstance(governance.get("archives"), dict) else {})
+    backups = (
+        governance.get("backups")
+        if isinstance(governance.get("backups"), dict) else {})
+    bridge_states = (
+        governance.get("bridgeStates")
+        if isinstance(governance.get("bridgeStates"), dict) else {})
+    databases = (
+        governance.get("databases")
+        if isinstance(governance.get("databases"), dict) else {})
+    governance_freed = report.get("governanceFreedBytes")
+    if governance_freed is None:
+        governance_freed = governance.get("freedBytes")
+    governance_would_free = report.get("governanceWouldFreeBytes")
+    if governance_would_free is None:
+        governance_would_free = governance.get("wouldFreeBytes")
+
+    def pruned_count(section):
+        deleted = section.get("deleted")
+        if isinstance(deleted, list):
+            return len(deleted)
+        return int(deleted or 0)
+
     return {
         "ok": bool(report.get("ok", not report.get("errors"))),
         "dryRun": bool(report.get("dryRun")),
@@ -141,12 +176,23 @@ def _summary_report(report: Dict[str, Any]) -> Dict[str, Any]:
         "logsWouldArchiveBytes": would_archive_bytes,
         "logArchiveBytes": log_archive_bytes,
         "logArchivePath": str(report.get("logArchivePath") or ""),
+        "governanceFreedBytes": int(governance_freed or 0),
+        "governanceWouldFreeBytes": int(governance_would_free or 0),
+        "archivesPruned": pruned_count(archives),
+        "archivesWouldPrune": int(archives.get("wouldDelete") or 0),
+        "backupsPruned": pruned_count(backups),
+        "backupsWouldPrune": int(backups.get("wouldDelete") or 0),
+        "bridgeStatesPruned": pruned_count(bridge_states),
+        "bridgeStatesWouldPrune": int(bridge_states.get("wouldDelete") or 0),
+        "databasesVacuumed": int(databases.get("vacuumed") or 0),
+        "databaseBytesBefore": int(databases.get("bytesBefore") or 0),
+        "databaseBytesAfter": int(databases.get("bytesAfter") or 0),
         "errors": [str(item)[:300] for item in (report.get("errors") or [])][:20],
     }
 
 
 def run_once(dry_run: bool = False, confirm: bool = False,
-             now: Any = None) -> Dict[str, Any]:
+             now: Any = None, categories: Optional[Any] = None) -> Dict[str, Any]:
     with _LOCK:
         if not is_configured():
             raise RetentionServiceError("retention service is not configured",
@@ -165,7 +211,8 @@ def run_once(dry_run: bool = False, confirm: bool = False,
             lock.acquire()
         try:
             report = retention.apply_retention(
-                state_dir, log_dir, policy=policy, now=now, dry_run=bool(dry_run))
+                state_dir, log_dir, policy=policy, now=now,
+                dry_run=bool(dry_run), categories=categories)
             if (not dry_run and orchestration is not None and
                     isinstance(report.get("state"), dict) and
                     report["state"].get("changed")):
@@ -292,6 +339,17 @@ def handle_http(handler: Any, method: str, path: str) -> None:
         if method == "GET" and path in ("/data/retention", "/retention"):
             send({"ok": True, "retention": status_payload()})
             return
+        if method == "GET" and path in (
+                "/data/retention/storage", "/retention/storage"):
+            if not is_configured():
+                raise RetentionServiceError(
+                    "retention service is not configured",
+                    "not_configured", 503)
+            with _LOCK:
+                state_dir = Path(_CONFIG["state_dir"])
+            storage = data_governance.storage_snapshot(state_dir)
+            send({"ok": True, "storage": storage})
+            return
         if method == "POST" and path in ("/data/retention/run", "/retention/run"):
             try:
                 body = handler.read_json()
@@ -299,7 +357,15 @@ def handle_http(handler: Any, method: str, path: str) -> None:
                 raise RetentionServiceError("请求体不是有效的 JSON", "bad_request", 400)
             body = body if isinstance(body, dict) else {}
             dry = bool(body.get("dryRun")) or bool(_CONFIG.get("dry_run"))
-            summary = run_once(dry_run=dry, confirm=body.get("confirm") is True)
+            raw_categories = body.get("categories")
+            if (isinstance(raw_categories, list) and
+                    all(isinstance(item, str) for item in raw_categories)):
+                categories = list(raw_categories)
+            else:
+                categories = None
+            summary = run_once(
+                dry_run=dry, confirm=body.get("confirm") is True,
+                categories=categories)
             send({"ok": True, "report": summary})
             return
         send({"error": "not found", "code": "not_found"}, 404)
