@@ -712,6 +712,7 @@ class CodeWorkspaceStore:
         self._save_version = 0
         self._runner_procs = {}
         self.data = self._load()
+        self.orphanApprovalsExpired = self.expire_orphan_approvals()
 
     # ---------------------------------------------------------------- storage
 
@@ -2754,6 +2755,17 @@ class CodeWorkspaceStore:
         if (active_state in ("starting", "queued", "running") and
                 process_liveness.get("state") != "exited"):
             retain("active_run", process_proof or active_state)
+        if (active_state == "waiting_approval" and
+                not merged and
+                not run.get("acceptedAt") and
+                not run.get("mergedAt") and
+                not already_released):
+            # The worktree is the merge source of a run that is still waiting
+            # for a human decision; releasing it would leave an approval that
+            # can never be executed.
+            retain(
+                "pending_approval",
+                "run is waiting for approval; its worktree is the merge source")
 
         if project_mode == "folder":
             state = "folder"
@@ -2795,6 +2807,48 @@ class CodeWorkspaceStore:
             "checkedAt": now,
             "error": "; ".join(details)[:1000] if status_error else "",
         }
+
+    def expire_orphan_approvals(self):
+        """Fail approvals whose merge source was released or deleted.
+
+        A ``waiting_approval`` run whose worktree is gone can never be
+        merged, so keeping it queued shows a decision the owner cannot make.
+        The repair is idempotent and only touches runs that are provably
+        unmergeable: no worktree directory, no live runner process, not
+        accepted and not merged. Returns the ids it changed.
+        """
+        expired = []
+        with self.lock:
+            changed = False
+            for run in self.data.get("runs") or []:
+                if str(run.get("status") or "").lower() != "waiting_approval":
+                    continue
+                if run.get("acceptedAt") or run.get("mergedAt"):
+                    continue
+                if run.get("approvalExpiredAt"):
+                    continue
+                path = self._resolved_path(run.get("worktree"))
+                if path and path.is_dir():
+                    continue
+                try:
+                    if self._runner_liveness(run).get("alive"):
+                        continue
+                except Exception:
+                    continue
+                now = _now()
+                run["status"] = "failed"
+                run["failReason"] = "worktree_released_before_approval"
+                run["approvalExpiredAt"] = now
+                run["approvalExpiredReason"] = "worktree_missing"
+                run["worktreeState"] = "released"
+                run["worktreeCheckedAt"] = now
+                run["endedAt"] = run.get("endedAt") or now
+                run["updatedAt"] = now
+                changed = True
+                expired.append(str(run.get("id") or ""))
+            if changed:
+                self._save()
+        return expired
 
     def inspect_worktree(self, run_id):
         """Read-only view of the actual worktree for one Code Workspace run."""

@@ -1,5 +1,19 @@
 # Changelog
 
+## [2.24.1] - 2026-12-28
+
+### 工程级复核修复（审批/worktree 一致性、评测可复算、更新包校验）
+
+- **审批与 worktree 互斥**：`_inspect_worktree_locked` 对「`waiting_approval` 且未 accept/未 merge/未释放」的 run 追加保留原因 `pending_approval`，释放路径返回 `retained`，不再删掉合并源；新增 `CodeWorkspaceStore.expire_orphan_approvals()` 启动对账，把「待审批 + worktree 不存在 + 无存活 runner + 未 accept/merge」的 run 幂等置为 `failed`，写 `failReason=worktree_released_before_approval`、`approvalExpiredAt/approvalExpiredReason`。真实状态副本验证：只修复 5 条（`cr-5d31ec89ab`/`cr-99e41b154d`/`cr-63549d3fc7`/`cr-fc8d39bb62`/`cr-82a080e260`），201 条已释放历史 run 不受影响。
+- **黑盒评测脚本**：`scripts/eval_phase1.py` 区分 `PY`（原始解释器路径，供 `args=[...]`）与 `PYSH`（`shlex.quote` 后供 shell 命令），15 处 `-c` 命令改用 `PYSH`；修复解释器路径含空格时 12 例假失败（`exit_code=126`）。同一代码分别用含空格的沙箱解释器与 `/usr/bin/python3` 运行：**34/34 通过**。
+- **更新包字节校验**：`fetch_latest_release` 读取 GitHub release asset 的 `digest: sha256:…`，有摘要时优先下载该 asset，并由 `verify_archive_digest` 在解包前校验；不匹配 → `bad_archive` 502。无摘要的旧发布保持原行为（HTTPS + 大小 + 结构校验）。
+- **测试确定性**：`tests/test_api_contracts.py` 停机等待改为 `terminate → wait(5) → kill → wait(10)`，信号被忽略/负载高时不再把环境问题当产品失败。
+- **新增测试**：`tests/test_worktree_approval_guard.py` 4 项（待审批保留、释放后到期、worktree 存在不误伤、终态不触碰）；`tests/test_updater.py` +1 项（摘要命中/缺失/不匹配）。
+- **验证**：`bash scripts/check.sh` 通过（`bridge.py 21564 ≤ 21564`）；定向回归 12 模块 **187 项 OK（72.105s）**；全量 `discover -s tests` 在本机沙箱为 **1291 项 / 4 失败 / 6 错误**，失败项全部落在依赖 SIGTERM 的停机用例，同一批用例在未修改的 dev 基线快照上同样失败——本机执行沙箱把 SIGTERM 设为 ignore 且全量 signal 屏蔽（`signal.getsignal(SIGTERM)=SIG_IGN`、`pthread_sigmask` 全屏蔽），属环境限制，不是本批次回归；干净宿主上的基线为 1286 项 OK（704.665s，v2.24.0）。
+- **未完成（如实列出）**：`bridge.py` 仍为 21564 行单文件（结构调整需独立批次）；App 仍 ad-hoc 签名，对外分发需 Developer ID + 公证；本版本未打 tag。
+
+
+
 ## [2.24.0] - 2026-12-28
 
 ### 信任阶梯 + 推演（v2.24.0）

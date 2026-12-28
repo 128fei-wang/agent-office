@@ -1115,7 +1115,13 @@ class ApiContractsRestartTest(unittest.TestCase):
         self.assertNotIn("coordinatorToken", json.dumps(first))
 
         proc.terminate()
-        proc.wait(timeout=5)
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            # A loaded host can need longer than 5s to unwind; never leave the
+            # child behind and never turn host load into a product failure.
+            proc.kill()
+            proc.wait(timeout=10)
         _proc2, base2 = self.start_bridge()
         status, replay = self.request(
             base2,

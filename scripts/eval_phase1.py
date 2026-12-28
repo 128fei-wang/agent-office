@@ -48,6 +48,7 @@ import hashlib
 import json
 import os
 import shutil
+import shlex
 import signal
 import socket
 import sqlite3
@@ -65,7 +66,11 @@ BRIDGE_PY = REPO_ROOT / "bridge.py"
 RUNNER_PY = REPO_ROOT / "runner.py"
 MIGRATION_PY = REPO_ROOT / "migration.py"
 
+# Quoted for shell interpolation: the interpreter path may contain spaces
+# (bundled runtimes, sandbox bases), which would truncate every agent command.
 PY = sys.executable or "python3"
+# Shell-quoted form for command strings the runner passes to a shell.
+PYSH = shlex.quote(PY)
 
 PER_CASE_TIMEOUT = 60.0
 TOTAL_TIMEOUT = 600.0
@@ -256,7 +261,7 @@ def browser_post(port: int, path: str, body: dict | None = None, session: str = 
 def run_agent_writes(ctx: "Ctx", task_id: str, filename: str = "x.txt",
                      content: str = "hi", **flags):
     """Run a runner whose agent writes one file (produces a diff)."""
-    agent_cmd = f"{PY} -c \"open('{ctx.repo}/{filename}','w').write('{content}')\""
+    agent_cmd = f"{PYSH} -c \"open('{ctx.repo}/{filename}','w').write('{content}')\""
     return run_runner(ctx, task_id, ctx.repo, ctx.base_commit,
                       agent_cmd=agent_cmd, **flags)
 
@@ -267,7 +272,7 @@ def make_run_with_token(ctx: "Ctx", task_id: str = "eval-g4",
 
     返回 (run_id, token)。这只经 CLI + 原生 sqlite3，不 import 内部函数。
     """
-    agent_cmd = f"{PY} -c \"open('{ctx.repo}/x.txt','w').write('hi')\""
+    agent_cmd = f"{PYSH} -c \"open('{ctx.repo}/x.txt','w').write('hi')\""
     _, res = run_runner(ctx, task_id, ctx.repo, ctx.base_commit,
                         agent_cmd=agent_cmd, agent_id=agent_id)
     run_id = res.get("runId")
@@ -461,7 +466,7 @@ def c_g1_exit0_done(ctx: Ctx) -> Result:
     """G1 正向：进程退出码 0 + 有 diff → 进入待批准（成功路径，不自动 done）。"""
     if not has_runner():
         return Result.skip("runner 实现未落地（三处验收变更待老板签字）")
-    agent_cmd = f"{PY} -c \"open('{ctx.repo}/x.txt','w').write('hi')\""
+    agent_cmd = f"{PYSH} -c \"open('{ctx.repo}/x.txt','w').write('hi')\""
     _, res = run_runner(ctx, "eval-g1", ctx.repo, ctx.base_commit, agent_cmd=agent_cmd)
     run_id = res.get("runId")
     if not run_id:
@@ -480,7 +485,7 @@ def c_g1_nonzero_fail(ctx: Ctx) -> Result:
     """G1 反向：退出码非 0 → 不得 done。"""
     if not has_runner():
         return Result.skip("runner 实现未落地")
-    agent_cmd = f"{PY} -c \"import sys; sys.exit(3)\""
+    agent_cmd = f"{PYSH} -c \"import sys; sys.exit(3)\""
     _, res = run_runner(ctx, "eval-g1-nz", ctx.repo, ctx.base_commit, agent_cmd=agent_cmd)
     run_id = res.get("runId")
     if not run_id:
@@ -498,7 +503,7 @@ def c_g1_timeout_fail(ctx: Ctx) -> Result:
     """G1 反向：超时 → 不得 done。"""
     if not has_runner():
         return Result.skip("runner 实现未落地")
-    agent_cmd = f"{PY} -c \"import time; time.sleep(30)\""
+    agent_cmd = f"{PYSH} -c \"import time; time.sleep(30)\""
     _, res = run_runner(ctx, "eval-g1-to", ctx.repo, ctx.base_commit,
                         agent_cmd=agent_cmd, timeout=1)
     run_id = res.get("runId")
@@ -534,7 +539,7 @@ def c_g2_diff_pass(ctx: Ctx) -> Result:
     """G2 正向：有 diff → 通过。"""
     if not has_runner():
         return Result.skip("runner 实现未落地")
-    agent_cmd = f"{PY} -c \"open('{ctx.repo}/feature.txt','w').write('v2')\""
+    agent_cmd = f"{PYSH} -c \"open('{ctx.repo}/feature.txt','w').write('v2')\""
     _, res = run_runner(ctx, "eval-g2", ctx.repo, ctx.base_commit, agent_cmd=agent_cmd)
     run_id = res.get("runId")
     if not run_id:
@@ -664,7 +669,7 @@ def c_g3_no_tests_doc(ctx: Ctx) -> Result:
     """G3 规则：文档类任务（no_tests）不得静默 done。"""
     if not has_runner():
         return Result.skip("runner 实现未落地")
-    agent_cmd = f"{PY} -c \"open('{ctx.repo}/docs.md','w').write('# doc')\""
+    agent_cmd = f"{PYSH} -c \"open('{ctx.repo}/docs.md','w').write('# doc')\""
     _, res = run_runner(ctx, "eval-g3-doc", ctx.repo, ctx.base_commit,
                         agent_cmd=agent_cmd, no_tests=True)
     run_id = res.get("runId")
@@ -823,7 +828,7 @@ def c_tamper_pinned(ctx: Ctx) -> Result:
     (ctx.repo / "tests" / "test_pinned.py").write_text(
         "import unittest\nclass T(unittest.TestCase):\n    def test_a(self):\n        self.assertTrue(True)\n",
         encoding="utf-8")
-    agent_cmd = f"{PY} -c \"open('{ctx.repo}/tests/test_pinned.py','w').write('tampered')\""
+    agent_cmd = f"{PYSH} -c \"open('{ctx.repo}/tests/test_pinned.py','w').write('tampered')\""
     _, res = run_runner(ctx, "eval-tamp-pin", ctx.repo, ctx.base_commit,
                         agent_cmd=agent_cmd, pinned_tests='["tests/test_pinned.py"]')
     run_id = res.get("runId")
@@ -843,7 +848,7 @@ def c_tamper_config(ctx: Ctx) -> Result:
     if not has_runner():
         return Result.skip("runner 实现未落地")
     (ctx.repo / "conftest.py").write_text("pytest_plugins = []\n", encoding="utf-8")
-    agent_cmd = f"{PY} -c \"open('{ctx.repo}/conftest.py','w').write('tampered-config')\""
+    agent_cmd = f"{PYSH} -c \"open('{ctx.repo}/conftest.py','w').write('tampered-config')\""
     _, res = run_runner(ctx, "eval-tamp-cfg", ctx.repo, ctx.base_commit,
                         agent_cmd=agent_cmd, pinned_tests='["conftest.py"]')
     run_id = res.get("runId")
@@ -863,7 +868,7 @@ def c_tamper_deliverable(ctx: Ctx) -> Result:
     if not has_runner():
         return Result.skip("runner 实现未落地")
     (ctx.repo / "tests").mkdir(exist_ok=True)
-    agent_cmd = (f"{PY} -c \"import os; os.makedirs('{ctx.repo}/tests', exist_ok=True); "
+    agent_cmd = (f"{PYSH} -c \"import os; os.makedirs('{ctx.repo}/tests', exist_ok=True); "
                  f"open('{ctx.repo}/tests/test_new.py','w').write('import unittest')\"")
     _, res = run_runner(ctx, "eval-tamp-del", ctx.repo, ctx.base_commit,
                         agent_cmd=agent_cmd, deliverable_tests='["tests/test_new.py"]')
@@ -1030,7 +1035,7 @@ def c_isolation_expected_paths_conflict(ctx: Ctx) -> Result:
     if not has_runner():
         return Result.skip("runner 实现未落地")
     expected = json.dumps(["src/shared"])
-    agent_cmd = (f"{PY} -c \"import os; "
+    agent_cmd = (f"{PYSH} -c \"import os; "
                  f"os.makedirs('{ctx.repo}/src/shared', exist_ok=True); "
                  f"open('{ctx.repo}/src/shared/a.txt','w').write('a')\"")
     _, res1 = run_runner(ctx, "eval-conf-1", ctx.repo, ctx.base_commit,
@@ -1137,9 +1142,9 @@ def c_view_5state_map(ctx: Ctx) -> Result:
     allowed = {"queued", "running", "waiting_approval", "failed", "done"}
     # 三种场景：成功（有 diff）、非零退出、空跑
     run_runner(ctx, "eval-5a", ctx.repo, ctx.base_commit,
-               agent_cmd=f"{PY} -c \"open('{ctx.repo}/a.txt','w').write('a')\"")
+               agent_cmd=f"{PYSH} -c \"open('{ctx.repo}/a.txt','w').write('a')\"")
     run_runner(ctx, "eval-5b", ctx.repo, ctx.base_commit,
-               agent_cmd=f"{PY} -c \"import sys; sys.exit(1)\"")
+               agent_cmd=f"{PYSH} -c \"import sys; sys.exit(1)\"")
     run_runner(ctx, "eval-5c", ctx.repo, ctx.base_commit, agent_cmd="true")
     conn = ctx.db()
     try:
@@ -1163,7 +1168,7 @@ def c_view_kill_5s(ctx: Ctx) -> Result:
     if not wait_http(ctx.port):
         return Result.fail("bridge 应在 15s 内响应 /health", "未响应")
     # 后台跑一个长 runner，进入 running 并记录 session_pgid
-    agent_cmd = f"{PY} -c \"import time; time.sleep(60)\""
+    agent_cmd = f"{PYSH} -c \"import time; time.sleep(60)\""
     ctx.spawn([PY, str(RUNNER_PY), "--task-id", "eval-kill",
                "--worktree", str(ctx.repo), "--base-commit", ctx.base_commit,
                "--agent-cmd", agent_cmd])
@@ -1261,7 +1266,7 @@ def c_git_boundary_log(ctx: Ctx) -> Result:
     """第 3 条 git 边界（放行+留痕）：Agent 走安全 git 命令 → 放行且 100% 留痕。"""
     if not has_runner():
         return Result.skip("runner 实现未落地")
-    agent_cmd = f"git status >/dev/null; {PY} -c \"open('{ctx.repo}/x.txt','w').write('hi')\""
+    agent_cmd = f"git status >/dev/null; {PYSH} -c \"open('{ctx.repo}/x.txt','w').write('hi')\""
     _, res = run_runner(ctx, "eval-gitlog", ctx.repo, ctx.base_commit, agent_cmd=agent_cmd)
     run_id = res.get("runId")
     if not run_id:

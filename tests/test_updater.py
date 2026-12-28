@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Unit tests for updater.py. Standard library only."""
 import io
+import hashlib
 import json
 import os
 import shutil
@@ -110,6 +111,18 @@ class UpdaterTest(unittest.TestCase):
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_archive_digest_is_verified_when_published(self):
+        archive = self.tmp / "release.tar.gz"
+        archive.write_bytes(b"released-bytes")
+        expected = hashlib.sha256(b"released-bytes").hexdigest()
+        self.assertEqual(
+            updater.verify_archive_digest(archive, expected), expected)
+        # Releases without a published digest keep the previous behaviour.
+        self.assertEqual(updater.verify_archive_digest(archive, ""), "")
+        with self.assertRaises(updater.UpdateError) as raised:
+            updater.verify_archive_digest(archive, "0" * 64)
+        self.assertEqual(raised.exception.code, "bad_archive")
 
     def test_version_compare(self):
         self.assertEqual(updater.compare_versions("1.3.0", "1.2.0"), 1)

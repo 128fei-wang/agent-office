@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -160,6 +161,23 @@ def fetch_latest_release():
     notes = str(data.get("body") or "")
     if len(notes) > 20000:
         notes = notes[:20000] + "\n…"
+    digest, asset_url, asset_size = "", "", 0
+    assets = data.get("assets")
+    if isinstance(assets, list):
+        for asset in assets:
+            if not isinstance(asset, dict):
+                continue
+            candidate = str(asset.get("digest") or "").strip()
+            url = str(asset.get("browser_download_url") or "").strip()
+            if not candidate.startswith("sha256:") or not url:
+                continue
+            digest = candidate.split(":", 1)[1].strip().lower()
+            asset_url = url
+            try:
+                asset_size = int(asset.get("size") or 0)
+            except (TypeError, ValueError):
+                asset_size = 0
+            break
     return {
         "tag": tag,
         "version": version,
@@ -167,6 +185,9 @@ def fetch_latest_release():
         "notes": notes,
         "url": str(data.get("html_url") or ""),
         "tarballUrl": tarball,
+        "assetUrl": asset_url,
+        "assetSize": asset_size,
+        "sha256": digest,
         "publishedAt": str(data.get("published_at") or ""),
     }
 
@@ -526,6 +547,34 @@ def _archive_root(extracted):
     raise UpdateError("archive does not contain an Agent Office app", "bad_archive", 502)
 
 
+def _sha256_file(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def verify_archive_digest(path, expected):
+    """Check a downloaded archive against the digest GitHub published.
+
+    GitHub's release API exposes ``digest: sha256:<hex>`` for uploaded
+    assets. When the release carries one, the bytes are verified before
+    anything is extracted; releases without a digest keep the previous
+    behaviour (HTTPS + size + structure checks) and return "".
+    """
+    expected = str(expected or "").strip().lower()
+    if not expected:
+        return ""
+    actual = _sha256_file(path)
+    if actual != expected:
+        raise UpdateError(
+            "release archive digest mismatch (%s != %s)" % (
+                actual[:12], expected[:12]),
+            "bad_archive", 502)
+    return actual
+
+
 def _download(url, destination):
     if not _url_allowed(url):
         raise UpdateError("update download must use HTTPS", "bad_source", 400)
@@ -647,7 +696,9 @@ def _archive_apply(root, target, release, archive_path, progress):
         archive = Path(archive_path) if archive_path else Path(temp_dir) / "release.tar.gz"
         if not archive_path:
             _progress(progress, "fetching", 35, "downloading release")
-            _download(release["tarballUrl"], archive)
+            _download(release.get("assetUrl") or release["tarballUrl"],
+                      archive)
+            verify_archive_digest(archive, release.get("sha256"))
         _progress(progress, "extracting", 55, "extracting release")
         stage = _safe_extract(archive, Path(temp_dir) / "extract")
         source = _archive_root(stage)
