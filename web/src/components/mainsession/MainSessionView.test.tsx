@@ -1747,6 +1747,28 @@ describe('MainSessionView', () => {
     expect(apiMocks.respondAgentSessionPermission).toHaveBeenCalledTimes(2);
   });
 
+  it('自动允许开启时不向已退出会话的残留权限条目自动应答', async () => {
+    const session = makeSession({ status: 'exited', lastSeq: 1 });
+    const events = [
+      makeEvent(1, 'permission_request', {
+        requestId: 'p-stale',
+        toolName: 'Bash',
+        input: { command: 'ls' }
+      })
+    ];
+    apiMocks.getPermissionSettings.mockResolvedValue({
+      ok: true,
+      settings: { autoAllowAll: true }
+    });
+    apiMocks.listAgentSessions.mockResolvedValue({ ok: true, sessions: [session] });
+    apiMocks.getAgentSessionEvents.mockResolvedValue(eventsResponse(session, events));
+
+    render(<MainSessionView workspaces={workspaces} />);
+    await screen.findByTestId('main-session-auto-allow-switch');
+    await flushMicrotasks(12);
+    expect(apiMocks.respondAgentSessionPermission).not.toHaveBeenCalled();
+  });
+
   it('总开关关闭时不自动应答，权限卡片仍可手动允许', async () => {
     const session = makeSession({ status: 'waiting_permission', lastSeq: 1 });
     const events = [

@@ -1078,8 +1078,14 @@ export function MainSessionView({
     };
   }, [selectedSessionId, applyPermissionSettings]);
 
+  const selectedSessionStatus = selectedSession?.status || '';
+
   useEffect(() => {
     if (!autoAllowAll || !selectedSessionId) return;
+    // Only a live host waiting for a decision can accept an automatic
+    // response; historical entries from exited/archived sessions would POST
+    // to a gone host (503 console noise) and must be left untouched.
+    if (selectedSessionStatus !== 'waiting_permission') return;
     const skipHighRisk = autoAllowHighRisk === false;
     const pending = extractPermissionEntries(events).filter((entry) => {
       if (entry.resolved || autoPermissionSubmittedRef.current.has(entry.requestId)) return false;
@@ -1090,7 +1096,14 @@ export function MainSessionView({
       autoPermissionSubmittedRef.current.add(entry.requestId);
       void respondPermission(entry.requestId, 'allow').catch(() => {});
     }
-  }, [autoAllowAll, autoAllowHighRisk, events, respondPermission, selectedSessionId]);
+  }, [
+    autoAllowAll,
+    autoAllowHighRisk,
+    events,
+    respondPermission,
+    selectedSessionId,
+    selectedSessionStatus
+  ]);
 
   const trustUntilMs = trustUntil ? Date.parse(trustUntil) : Number.NaN;
   const hasTrustUntil = Boolean(trustUntil) && Number.isFinite(trustUntilMs);
