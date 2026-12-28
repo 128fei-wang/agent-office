@@ -4,6 +4,7 @@ import {
   checkDisplayName,
   checkStatusLabel,
   countHealthSection,
+  formatBytes,
   formatExtraHealthCounts,
   formatGeneratedAt,
   formatHealthCounts,
@@ -14,6 +15,7 @@ import {
   overallStatus,
   sectionOverallStatus,
   sectionTitle,
+  summarizeGovernanceReport,
   summarizeHealthChecks
 } from './healthUtils';
 
@@ -231,5 +233,74 @@ describe('healthUtils', () => {
     expect(formatted).toContain('"self": "[循环引用]"');
     expect(formatted).toContain('"big": "12"');
     expect(formatted).not.toContain('[object Object]');
+  });
+
+  it('formatBytes 覆盖 B/KB/MB/GB 与 0 边界', () => {
+    expect(formatBytes(0)).toBe('0 B');
+    expect(formatBytes(1)).toBe('1 B');
+    expect(formatBytes(1023)).toBe('1023 B');
+    expect(formatBytes(1024)).toBe('1 KB');
+    expect(formatBytes(1536)).toBe('1.5 KB');
+    expect(formatBytes(1024 * 1024)).toBe('1 MB');
+    expect(formatBytes(1024 * 1024 * 1.25)).toBe('1.3 MB');
+    expect(formatBytes(1024 * 1024 * 1024)).toBe('1 GB');
+    expect(formatBytes(-10)).toBe('0 B');
+    expect(formatBytes('2048')).toBe('2 KB');
+    expect(formatBytes(null)).toBe('0 B');
+  });
+
+  it('summarizeGovernanceReport 生成预览、执行与带 errors 的文案', () => {
+    expect(
+      summarizeGovernanceReport({
+        ok: true,
+        dryRun: true,
+        governanceWouldFreeBytes: 2048,
+        archivesWouldPrune: 2,
+        backupsWouldPrune: 1,
+        bridgeStatesWouldPrune: 3,
+        logsWouldArchive: 4,
+        logsRotated: 5,
+        errors: []
+      })
+    ).toBe('预览：可释放 2 KB（归档 2、备份 1、桥状态 3）；日志将归档 4 个 / 轮转 5 个');
+
+    expect(
+      summarizeGovernanceReport({
+        ok: true,
+        dryRun: false,
+        governanceFreedBytes: 1024,
+        archivesPruned: 1,
+        backupsPruned: 1,
+        bridgeStatesPruned: 1,
+        databasesVacuumed: 1,
+        databaseBytesBefore: 4096,
+        databaseBytesAfter: 2048,
+        logsArchived: 2,
+        logsRotated: 3,
+        errors: ['archive failed', 'vacuum skipped']
+      })
+    ).toBe(
+      '已释放 1 KB（归档 1、备份 1、桥状态 1、数据库 VACUUM 1：4 KB → 2 KB）；日志归档 2 个、轮转 3 个；错误：archive failed；vacuum skipped'
+    );
+
+    expect(
+      summarizeGovernanceReport({
+        dryRun: true,
+        governance: {
+          wouldFreeBytes: 4096,
+          archives: { wouldDelete: 1 },
+          backups: { wouldDelete: 2 },
+          bridgeStates: { wouldDelete: 3 },
+          errors: ['governance warning']
+        },
+        logsWouldArchive: 0,
+        logsRotated: 1,
+        errors: []
+      })
+    ).toBe(
+      '预览：可释放 4 KB（归档 1、备份 2、桥状态 3）；日志将归档 0 个 / 轮转 1 个；错误：governance warning'
+    );
+
+    expect(summarizeGovernanceReport(null)).toBe('');
   });
 });

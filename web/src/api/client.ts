@@ -130,6 +130,12 @@ import type {
   PermissionRuleResponse,
   PermissionAuditResponse,
   AgentSessionContextResponse,
+  AgentContextSettings,
+  AgentContextSettingsResponse,
+  RetentionStorageResponse,
+  RetentionRunBody,
+  RetentionRunResponse,
+  RetentionStatusResponse,
   QuickAskAgentSessionRequest,
   QuickAskAgentSessionResponse,
   AgentSessionHandoffResponse,
@@ -610,6 +616,16 @@ export const api = {
   getDataHealth: () =>
     request<{ ok?: boolean; report?: unknown; [key: string]: unknown }>('/data/health', {
       timeoutMs: 45000
+    }),
+  getRetentionStorage: () =>
+    request<RetentionStorageResponse>('/data/retention/storage', { timeoutMs: 45000 }),
+  getRetentionStatus: () =>
+    request<RetentionStatusResponse>('/data/retention', { timeoutMs: 15000 }),
+  runRetention: (body: RetentionRunBody) =>
+    request<RetentionRunResponse>('/data/retention/run', {
+      method: 'POST',
+      body,
+      timeoutMs: 60000
     }),
   listGitHubIssues: (params: ListGitHubIssuesParams) => {
     const query = new URLSearchParams();
@@ -1167,6 +1183,16 @@ export const api = {
     request<AgentPermissionSettingsResponse>('/agent-sessions/permissions/settings', {
       method: 'POST',
       body,
+      timeoutMs: 15000
+    }),
+  getContextSettings: () =>
+    request<AgentContextSettingsResponse>('/agent-sessions/context/settings', {
+      timeoutMs: 15000
+    }),
+  setContextSettings: (patch: Partial<AgentContextSettings>) =>
+    request<AgentContextSettingsResponse>('/agent-sessions/context/settings', {
+      method: 'POST',
+      body: patch,
       timeoutMs: 15000
     }),
   getPermissionForecast: (params: { sessionId?: string; windowDays?: number } = {}) => {

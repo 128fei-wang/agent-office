@@ -2425,6 +2425,32 @@ export interface AgentSessionContextLastTurn {
   durationMs?: number;
 }
 
+export type AgentContextLevel = 'ok' | 'warn' | 'critical';
+
+export type AgentContextRecommendedAction = 'none' | 'consider_handoff' | 'handoff_now';
+
+export interface AgentContextLedgerTurn {
+  seq?: number | null;
+  inputTokens?: number | null;
+  outputTokens?: number | null;
+  totalTokens?: number | null;
+  costUsd?: number | null;
+  durationMs?: number | null;
+  [key: string]: unknown;
+}
+
+export interface AgentContextLedger {
+  turns?: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  totalTokens?: number;
+  costUsd?: number;
+  peakInputTokens?: number;
+  avgInputTokens?: number;
+  lastInputTokens?: number;
+  history?: AgentContextLedgerTurn[];
+}
+
 export interface AgentSessionContext {
   estimatedTokens: number;
   budgetTokens: number;
@@ -2433,11 +2459,98 @@ export interface AgentSessionContext {
   lastTurn?: AgentSessionContextLastTurn | null;
   eventCount: number;
   scannedEvents: number;
+  level?: AgentContextLevel;
+  warnRatio?: number;
+  criticalRatio?: number;
+  recommendedAction?: AgentContextRecommendedAction;
+  ledger?: AgentContextLedger | null;
 }
 
 export interface AgentSessionContextResponse {
   ok?: boolean;
   context: AgentSessionContext;
+}
+
+export interface AgentContextSettings {
+  version?: number;
+  budgetTokens?: number;
+  warnRatio?: number;
+  criticalRatio?: number;
+  handoffBudgetTokens?: number;
+}
+
+export interface AgentContextSettingsResponse {
+  ok?: boolean;
+  settings: AgentContextSettings;
+  error?: string;
+  code?: string;
+}
+
+export interface RetentionStorageCategory {
+  key: string;
+  label: string;
+  bytes: number;
+  files: number;
+  count: number;
+  actionable: boolean;
+  hint?: string;
+  [key: string]: unknown;
+}
+
+export interface RetentionStorageSnapshot {
+  generatedAt?: string;
+  totalBytes: number;
+  totalFiles: number;
+  categories: RetentionStorageCategory[];
+}
+
+export interface RetentionStorageResponse {
+  ok?: boolean;
+  storage: RetentionStorageSnapshot;
+  error?: string;
+  code?: string;
+}
+
+export interface RetentionRunBody {
+  dryRun: boolean;
+  confirm?: boolean;
+  categories?: string[];
+}
+
+export interface RetentionRunReport {
+  ok?: boolean;
+  dryRun?: boolean;
+  governanceFreedBytes?: number;
+  governanceWouldFreeBytes?: number;
+  archivesPruned?: number;
+  archivesWouldPrune?: number;
+  backupsPruned?: number;
+  backupsWouldPrune?: number;
+  bridgeStatesPruned?: number;
+  bridgeStatesWouldPrune?: number;
+  databasesVacuumed?: number;
+  databaseBytesBefore?: number;
+  databaseBytesAfter?: number;
+  logsArchived?: number;
+  logsWouldArchive?: number;
+  logsRotated?: number;
+  errors?: string[];
+  governance?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+export interface RetentionRunResponse {
+  ok?: boolean;
+  report: RetentionRunReport;
+  error?: string;
+  code?: string;
+}
+
+export interface RetentionStatusResponse {
+  ok?: boolean;
+  retention: Record<string, unknown>;
+  error?: string;
+  code?: string;
 }
 
 export interface QuickAskAgentSessionRequest {
