@@ -1,0 +1,87 @@
+{
+  "version": "2.26.0",
+  "sessionId": "ags-6aca9e97759b",
+  "source": "Agent Office workbench /agent-sessions/<id>/workers",
+  "note": "v2.26.0 数据膨胀治理 + 上下文治理（任务编号沿用派发时的 T2250-*，版本号 v2.26.0 以避开并行会话的 v2.25.0）：T2250-1 后端数据治理、T2250-2 后端上下文治理、T2250-3 前端治理面板与上下文由 Claude Code Worker 并行完成。因主仓库被并行会话占用（未提交改动 / dev 检出），bridge 的自动 base 合入会报 worktree_dirty，主线程在独立 worktree 复核、提交并手动 merge 三个 ao/cr-* 分支（任务状态保持 review）。",
+  "workers": [
+    {
+      "title": "T2250-1 · 后端数据膨胀治理",
+      "dispatchId": "disp-be9f68f2f85a",
+      "runId": "run-b642409dd859",
+      "taskId": "otask-7cb2101a0407",
+      "status": "completed",
+      "taskStatus": "review",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-4d7e436bba",
+      "baseBranch": "feature/v2.25.0-data-context-governance",
+      "diffStat": "6 files changed, +2050 -5",
+      "changedFiles": [
+        "data_governance.py",
+        "retention.py",
+        "retention_service.py",
+        "scripts/check.sh",
+        "tests/test_data_governance.py",
+        "tests/test_retention_service.py"
+      ],
+      "error": "",
+      "createdAt": "2026-12-28T07:52:26Z",
+      "endedAt": "2026-12-28T07:59:06Z",
+      "elapsedMs": 400000
+    },
+    {
+      "title": "T2250-2 · 后端上下文治理",
+      "dispatchId": "disp-4d461561846a",
+      "runId": "run-e7374bfddaa7",
+      "taskId": "otask-71f9c27e98d4",
+      "status": "completed",
+      "taskStatus": "review",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-71f745c258",
+      "baseBranch": "feature/v2.25.0-data-context-governance",
+      "diffStat": "4 files changed, +990 -3",
+      "changedFiles": [
+        "agent_chat.py",
+        "session_context.py",
+        "tests/test_agent_chat.py",
+        "tests/test_session_context.py"
+      ],
+      "error": "",
+      "createdAt": "2026-12-28T07:52:31Z",
+      "endedAt": "2026-12-28T07:56:24Z",
+      "elapsedMs": 233000
+    },
+    {
+      "title": "T2250-3 · 前端数据治理与上下文",
+      "dispatchId": "disp-91d8c9fb0c07",
+      "runId": "run-5b0580e47e53",
+      "taskId": "otask-1cb45d877f44",
+      "status": "completed",
+      "taskStatus": "review",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-5f844fcd32",
+      "baseBranch": "feature/v2.25.0-data-context-governance",
+      "diffStat": "12 files changed, +2439 -63",
+      "changedFiles": [
+        "web/src/api/client.ts",
+        "web/src/api/types.ts",
+        "web/src/components/health/HealthPanel.test.tsx",
+        "web/src/components/health/HealthPanel.tsx",
+        "web/src/components/health/health.css",
+        "web/src/components/health/healthUtils.test.ts",
+        "web/src/components/health/healthUtils.ts",
+        "web/src/components/mainsession/ContextBudgetModal.test.tsx",
+        "web/src/components/mainsession/ContextBudgetModal.tsx",
+        "web/src/components/mainsession/ContextMeter.test.tsx",
+        "web/src/components/mainsession/ContextMeter.tsx",
+        "web/src/components/mainsession/quickAsk.css"
+      ],
+      "error": "",
+      "createdAt": "2026-12-28T07:52:33Z",
+      "endedAt": "2026-12-28T07:59:44Z",
+      "elapsedMs": 431000
+    }
+  ]
+}
