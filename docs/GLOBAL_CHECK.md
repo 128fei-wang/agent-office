@@ -699,6 +699,6 @@ bash scripts/deep-check.sh
 - 新增（2.26.0，数据膨胀治理 + 上下文治理）：`data_governance.py` 存储快照 + 归档/备份/桥状态清理 + 数据库 VACUUM；`retention` 策略扩展与 `/data/retention/storage`；`agent-context-settings.json` 预算/预警/交接设置 + `GET/POST /agent-sessions/context/settings`；`estimate_context` 等级/账本/建议；`HealthPanel` 数据治理区、`ContextMeter` 升级与 `ContextBudgetModal`；`bridge.py` 未改动。
 - Python 全量（2026-12-28）：`python3 -m unittest discover -s tests` **1321 项 OK（705.856s，skipped=1）**（较 v2.24.0 +35：`test_data_governance` 新增、`test_retention_service` 增补、`test_session_context`/`test_agent_chat` 增补）。
 - 前端检查（2026-12-28）：`bash scripts/check-web.sh` 全绿（typecheck、**132 个测试文件 / 1715 项 Vitest**（+24）、lint OK、format:check、build、mock E2E + **20 套真实 bridge E2E**、EXIT=0）；前三次运行遇 legacy Composer 发送 `waitForResponse` 超时、黄金流程全部断言通过后 teardown `ENOTEMPTY`、既有 Inspector 用例负载偶发（单跑 16/16 通过），第四次全绿；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
-- 三轮发布门禁（2026-12-28）：待回填。
+- 三轮发布门禁（最终提交 `a8d7576`）：`RELEASE GATE: PASS (2.26.0)` **3/3 轮**一次通过（约 50.2 分钟；S1 行数预算 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1321 项 OK 708.353s；S2 隔离 bridge 3/3 页面 2.6s；S5 安装副本 3/3 页面 2.2s；S6 三轮 1321 项 OK 697.707s / 690.636s / 696.142s（OK skipped=1）+ 45/45 浏览器自检页 68.6s / 64.2s / 68.6s；S8 health version=2.26.0 bootId=d55ec64c；S9 通过）。
 - 部署与真实入口走查（2026-12-28）：待回填。
 - 2.26.0 尚未完成：待回填。
