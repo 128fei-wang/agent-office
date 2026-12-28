@@ -8,7 +8,7 @@ if command -v python3 >/dev/null 2>&1; then
   # Compile in memory instead of py_compile: py_compile writes .pyc next to the
   # sources (or under PYTHONPYCACHEPREFIX), which fails on read-only checkouts
   # and in restricted sandboxes whose cache prefix is not writable.
-  python3 - bridge.py terminal.py local_agents.py updater.py missions.py workflow.py delivery.py verification.py execution.py evidence.py pricing.py runner.py agentdb.py native_coder.py clawchat_migrate.py agent_office_connect.py code_workspace.py people_bindings.py orchestration.py api_contracts.py machine_migration.py timeline.py log_events.py scripts/render-svg.py examples/ecommerce-ops/server.py <<'PY'
+  python3 - bridge.py terminal.py local_agents.py updater.py missions.py workflow.py delivery.py verification.py execution.py evidence.py pricing.py runner.py agentdb.py data_governance.py native_coder.py clawchat_migrate.py agent_office_connect.py code_workspace.py people_bindings.py orchestration.py api_contracts.py machine_migration.py timeline.py log_events.py scripts/render-svg.py examples/ecommerce-ops/server.py <<'PY'
 import sys
 
 failed = []

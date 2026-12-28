@@ -18,6 +18,8 @@ import os
 import stat
 import tarfile
 import tempfile
+
+import data_governance
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
@@ -38,6 +40,18 @@ DEFAULT_LOG_BACKUPS = 3
 DEFAULT_LOG_PATTERNS = ("*.log",)
 DEFAULT_LOG_KEEP_FILES = 120
 DEFAULT_LOG_ARCHIVE_DAYS = 14
+DEFAULT_ARCHIVE_KEEP_COUNT = 20
+DEFAULT_ARCHIVE_MAX_AGE_DAYS = 60
+DEFAULT_BACKUP_KEEP_UPDATER = 1
+DEFAULT_BACKUP_KEEP_OTHERS = 3
+DEFAULT_BACKUP_MAX_AGE_DAYS = 14
+DEFAULT_BRIDGE_STATE_MAX_AGE_DAYS = 7
+MAX_ARCHIVE_KEEP_COUNT = 500
+MAX_ARCHIVE_MAX_AGE_DAYS = 3650
+MAX_BACKUP_KEEP_UPDATER = 10
+MAX_BACKUP_KEEP_OTHERS = 50
+MAX_BACKUP_MAX_AGE_DAYS = 3650
+MAX_BRIDGE_STATE_MAX_AGE_DAYS = 365
 MAX_LOG_FILES = 500
 
 DEFAULT_POLICY = {
@@ -52,6 +66,13 @@ DEFAULT_POLICY = {
     "maxLogFiles": MAX_LOG_FILES,
     "logKeepFiles": DEFAULT_LOG_KEEP_FILES,
     "logArchiveDays": DEFAULT_LOG_ARCHIVE_DAYS,
+    "archiveKeepCount": DEFAULT_ARCHIVE_KEEP_COUNT,
+    "archiveMaxAgeDays": DEFAULT_ARCHIVE_MAX_AGE_DAYS,
+    "backupKeepUpdater": DEFAULT_BACKUP_KEEP_UPDATER,
+    "backupKeepOthers": DEFAULT_BACKUP_KEEP_OTHERS,
+    "backupMaxAgeDays": DEFAULT_BACKUP_MAX_AGE_DAYS,
+    "bridgeStateMaxAgeDays": DEFAULT_BRIDGE_STATE_MAX_AGE_DAYS,
+    "vacuumDatabases": True,
 }
 
 TERMINAL_RUN_STATUSES = frozenset({
@@ -105,6 +126,14 @@ _POLICY_ALIASES = {
     "logArchiveDays": (
         "logArchiveDays", "log_archive_days", "logMaxAgeDays",
         "log_max_age_days"),
+    "archiveKeepCount": ("archiveKeepCount", "archive_keep_count"),
+    "archiveMaxAgeDays": ("archiveMaxAgeDays", "archive_max_age_days"),
+    "backupKeepUpdater": ("backupKeepUpdater", "backup_keep_updater"),
+    "backupKeepOthers": ("backupKeepOthers", "backup_keep_others"),
+    "backupMaxAgeDays": ("backupMaxAgeDays", "backup_max_age_days"),
+    "bridgeStateMaxAgeDays": (
+        "bridgeStateMaxAgeDays", "bridge_state_max_age_days"),
+    "vacuumDatabases": ("vacuumDatabases", "vacuum_databases"),
 }
 
 _TOP_LEVEL_KINDS = (
@@ -220,6 +249,31 @@ def _normalize_patterns(value: Any) -> Tuple[str, ...]:
     return tuple(item.strip() for item in patterns)
 
 
+def _normalize_bool(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        raw = value.strip().lower()
+        if raw in ("1", "true", "yes", "on"):
+            return True
+        if raw in ("0", "false", "no", "off", ""):
+            return False
+        return bool(raw)
+    return bool(value)
+
+
+def _normalize_bounded_limit(
+        value: Any, name: str, minimum: int, maximum: int) -> int:
+    limit = _coerce_limit(value, name)
+    assert limit is not None
+    if limit < minimum:
+        raise RetentionError(
+            "%s must be at least %d" % (name, minimum),
+            code="invalid_policy",
+        )
+    return min(int(limit), int(maximum))
+
+
 def _normalize_policy(policy: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
     if policy is None:
         supplied: Mapping[str, Any] = {}
@@ -254,6 +308,26 @@ def _normalize_policy(policy: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
             "maxLogFiles must be at least 1", code="invalid_policy")
     normalized["maxLogFiles"] = min(
         int(normalized["maxLogFiles"]), MAX_LOG_FILES)
+    normalized["archiveKeepCount"] = _normalize_bounded_limit(
+        normalized["archiveKeepCount"], "archiveKeepCount",
+        1, MAX_ARCHIVE_KEEP_COUNT)
+    normalized["archiveMaxAgeDays"] = _normalize_bounded_limit(
+        normalized["archiveMaxAgeDays"], "archiveMaxAgeDays",
+        1, MAX_ARCHIVE_MAX_AGE_DAYS)
+    normalized["backupKeepUpdater"] = _normalize_bounded_limit(
+        normalized["backupKeepUpdater"], "backupKeepUpdater",
+        1, MAX_BACKUP_KEEP_UPDATER)
+    normalized["backupKeepOthers"] = _normalize_bounded_limit(
+        normalized["backupKeepOthers"], "backupKeepOthers",
+        0, MAX_BACKUP_KEEP_OTHERS)
+    normalized["backupMaxAgeDays"] = _normalize_bounded_limit(
+        normalized["backupMaxAgeDays"], "backupMaxAgeDays",
+        1, MAX_BACKUP_MAX_AGE_DAYS)
+    normalized["bridgeStateMaxAgeDays"] = _normalize_bounded_limit(
+        normalized["bridgeStateMaxAgeDays"], "bridgeStateMaxAgeDays",
+        1, MAX_BRIDGE_STATE_MAX_AGE_DAYS)
+    normalized["vacuumDatabases"] = _normalize_bool(
+        normalized["vacuumDatabases"])
     return normalized
 
 
@@ -2374,14 +2448,47 @@ def _empty_state_error_report(
     return report
 
 
+def _empty_governance_report(dry_run: bool) -> Dict[str, Any]:
+    def delete_section() -> Dict[str, Any]:
+        return {
+            "candidates": [],
+            "wouldDelete": 0,
+            "deleted": [],
+            "bytes": 0,
+            "errors": [],
+        }
+
+    return {
+        "ok": False,
+        "dryRun": bool(dry_run),
+        "categories": [],
+        "archives": delete_section(),
+        "backups": delete_section(),
+        "bridgeStates": delete_section(),
+        "databases": {
+            "candidates": [],
+            "vacuumed": 0,
+            "skipped": 0,
+            "bytesBefore": 0,
+            "bytesAfter": 0,
+            "errors": [],
+        },
+        "freedBytes": 0,
+        "wouldFreeBytes": 0,
+        "errors": [],
+    }
+
+
 def apply_retention(
         state_dir: Any,
         log_dir: Any = None,
         policy: Optional[Mapping[str, Any]] = None,
         now: Any = None,
         dry_run: bool = False,
+        categories: Any = None,
 ) -> Dict[str, Any]:
-    """Run state archive/pruning, bounded log rotation and old-log archiving.
+    """Run state archive/pruning, bounded log rotation and old-log archiving
+    followed by data-governance cleanup.
 
     A failure in one log file (or even in state archival) is captured in
     ``errors`` so the remaining tasks continue.  ``dry_run`` writes nothing.
@@ -2485,12 +2592,43 @@ def apply_retention(
             if isinstance(detail, dict):
                 error_details.append(dict(detail))
 
+    try:
+        governance_report = data_governance.apply_governance(
+            state_dir,
+            normalized,
+            now=moment,
+            dry_run=bool(dry_run),
+            categories=categories,
+        )
+    except Exception as exc:
+        message = "governance failed: %s" % _safe_exception_summary(exc)
+        errors.append(message)
+        error_details.append({
+            "stage": "governance",
+            "code": getattr(exc, "code", "governance_error"),
+            "message": message,
+        })
+        governance_report = _empty_governance_report(dry_run)
+    else:
+        for message in governance_report.get("errors") or []:
+            errors.append(str(message))
+            error_details.append({
+                "stage": "governance",
+                "code": "governance_error",
+                "message": str(message),
+            })
+
     report: Dict[str, Any] = {
         "ok": not errors,
         "dryRun": bool(dry_run),
         "policy": _policy_json(normalized),
         "state": state_report,
         "logs": log_reports,
+        "governance": governance_report,
+        "governanceFreedBytes": int(
+            governance_report.get("freedBytes") or 0),
+        "governanceWouldFreeBytes": int(
+            governance_report.get("wouldFreeBytes") or 0),
         "errors": errors,
         "errorDetails": error_details,
     }
