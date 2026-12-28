@@ -584,15 +584,25 @@ class SessionOwner:
             except Exception:
                 return False
 
-    def _auto_allow_all_enabled(self) -> bool:
-        """Read the global auto-allow switch fresh on every request."""
+    def _auto_allow_policy(self) -> Dict[str, Any]:
+        """Read the global auto-allow policy fresh on every request."""
         store = self.permission_store
         if store is None:
-            return False
+            return {"enabled": False, "allowHighRisk": False}
         try:
-            return bool(store.auto_allow_all())
+            policy = store.auto_allow_policy()
+            if not isinstance(policy, dict):
+                return {"enabled": False, "allowHighRisk": False}
+            return {
+                "enabled": bool(policy.get("enabled")),
+                "allowHighRisk": bool(policy.get("allowHighRisk")),
+            }
         except Exception:
-            return False
+            return {"enabled": False, "allowHighRisk": False}
+
+    def _auto_allow_all_enabled(self) -> bool:
+        """Compatibility wrapper: effective switch state."""
+        return bool(self._auto_allow_policy().get("enabled"))
 
     def _resolve_auto_allow_all_locked(
             self, request_id: str, tool_input: Dict[str, Any], tool_key: str,
@@ -751,7 +761,10 @@ class SessionOwner:
                         resourcePreview=classification["resourceLabel"])
                 except Exception:
                     pass
-            if (self._auto_allow_all_enabled() and
+            policy = self._auto_allow_policy()
+            if (policy.get("enabled") and
+                    (policy.get("allowHighRisk") or
+                     classification.get("risk") != "high") and
                     self._resolve_auto_allow_all_locked(
                         request_id, tool_input, tool_key, classification)):
                 return
