@@ -5,6 +5,7 @@ import errno
 import json
 import os
 import shutil
+import sqlite3
 import stat
 import tarfile
 import tempfile
@@ -1415,6 +1416,9 @@ class LogArchiveTest(RetentionTestBase):
         self.assertEqual(retention.DEFAULT_LOG_ARCHIVE_DAYS, 14)
         self.assertEqual(retention.DEFAULT_POLICY["logKeepFiles"], 120)
         self.assertEqual(retention.DEFAULT_POLICY["logArchiveDays"], 14)
+        self.assertEqual(retention.DEFAULT_POLICY["evidenceKeepDays"], 14)
+        self.assertEqual(retention.DEFAULT_EVIDENCE_KEEP_DAYS, 14)
+        self.assertEqual(retention.MAX_EVIDENCE_KEEP_DAYS, 3650)
         normalized = retention._normalize_policy({
             "log_keep_files": 30, "log_archive_days": 7,
         })
@@ -1433,9 +1437,16 @@ class LogArchiveTest(RetentionTestBase):
         })
         self.assertEqual(zero["logKeepFiles"], 0)
         self.assertEqual(zero["logArchiveDays"], 0)
+        evidence = retention._normalize_policy({"evidence_keep_days": 7})
+        self.assertEqual(evidence["evidenceKeepDays"], 7)
+        self.assertEqual(
+            retention._normalize_policy(
+                {"evidenceKeepDays": 99999})["evidenceKeepDays"], 3650)
         for bad in (
                 {"logKeepFiles": -1}, {"logArchiveDays": -1},
-                {"logKeepFiles": True}, {"logArchiveDays": "14"}):
+                {"logKeepFiles": True}, {"logArchiveDays": "14"},
+                {"evidenceKeepDays": 0}, {"evidenceKeepDays": -1},
+                {"evidenceKeepDays": True}, {"evidenceKeepDays": "7"}):
             with self.assertRaises(retention.RetentionError):
                 retention._normalize_policy(bad)
 
@@ -1998,6 +2009,117 @@ class LogArchiveTest(RetentionTestBase):
             for detail in report["errorDetails"]))
         self.assertEqual(report["logsArchived"], 0)
         self.assertFalse(report["logs"][0]["ok"])
+
+
+class RetentionEvidenceIntegrationTest(RetentionTestBase):
+    def create_evidence_db(self):
+        path = self.state / "agent-office.db"
+        connection = sqlite3.connect(str(path))
+        connection.execute(
+            "CREATE TABLE runs (id TEXT PRIMARY KEY, status TEXT NOT NULL)")
+        connection.execute(
+            "CREATE TABLE run_evidence ("
+            "id TEXT PRIMARY KEY, run_id TEXT NOT NULL, kind TEXT NOT NULL, "
+            "content TEXT, binary BLOB, collected_by TEXT, "
+            "created_at TEXT NOT NULL)")
+        connection.executemany(
+            "INSERT INTO runs (id, status) VALUES (?, ?)",
+            [("run-done", "done"), ("run-wait", "waiting_approval")])
+        connection.executemany(
+            "INSERT INTO run_evidence "
+            "(id, run_id, kind, content, binary, collected_by, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [
+                ("ev-old-1", "run-done", "diff", "a" * 30, None,
+                 "bridge", "2026-12-01T00:00:00Z"),
+                ("ev-old-2", "run-missing", "diff", "b" * 50, None,
+                 "bridge", "2026-12-02T00:00:00Z"),
+                ("ev-wait", "run-wait", "diff", "c" * 70, None,
+                 "bridge", "2026-12-03T00:00:00Z"),
+            ])
+        connection.commit()
+        connection.close()
+        path.chmod(0o600)
+        return path
+
+    def write_minimal_state(self):
+        return self.write_state({
+            "version": 1,
+            "runs": [], "tasks": [], "dispatches": [], "messages": [],
+            "gates": [], "handoffs": [], "coordinatorBindings": {},
+        })
+
+    def test_apply_retention_includes_evidence_in_governance_report(self):
+        self.write_minimal_state()
+        self.create_evidence_db()
+
+        dry = retention.apply_retention(
+            self.state, self.logs,
+            policy={"evidenceKeepDays": 14},
+            now=self.now, dry_run=True)
+        self.assertTrue(dry["ok"], dry["errors"])
+        governance = dry["governance"]
+        self.assertIn("evidence", governance)
+        self.assertEqual(governance["evidence"], {
+            "candidates": 2,
+            "wouldDelete": 2,
+            "deleted": 0,
+            "bytes": 80,
+            "errors": [],
+        })
+        self.assertEqual(dry["governanceFreedBytes"], 0)
+        self.assertEqual(dry["governanceWouldFreeBytes"], 80)
+
+        applied = retention.apply_retention(
+            self.state, self.logs,
+            policy={"evidenceKeepDays": 14},
+            now=self.now, dry_run=False)
+        self.assertTrue(applied["ok"], applied["errors"])
+        governance = applied["governance"]
+        self.assertEqual(governance["evidence"]["deleted"], 2)
+        self.assertEqual(governance["evidence"]["wouldDelete"], 0)
+        self.assertEqual(governance["evidence"]["bytes"], 80)
+        self.assertEqual(governance["evidence"]["errors"], [])
+        self.assertEqual(applied["governanceWouldFreeBytes"], 80)
+        db_reclaimed = max(
+            0, governance["databases"]["bytesBefore"] -
+            governance["databases"]["bytesAfter"])
+        self.assertEqual(
+            applied["governanceFreedBytes"], 80 + db_reclaimed)
+        connection = sqlite3.connect(str(self.state / "agent-office.db"))
+        try:
+            remaining = [
+                row[0] for row in connection.execute(
+                    "SELECT id FROM run_evidence ORDER BY id")
+            ]
+        finally:
+            connection.close()
+        self.assertEqual(remaining, ["ev-wait"])
+
+    def test_empty_governance_report_includes_evidence(self):
+        for dry_run in (True, False):
+            report = retention._empty_governance_report(dry_run)
+            self.assertIs(report["dryRun"], dry_run)
+            self.assertEqual(report["evidence"], {
+                "candidates": 0,
+                "wouldDelete": 0,
+                "deleted": 0,
+                "bytes": 0,
+                "errors": [],
+            })
+        with mock.patch.object(
+                retention.data_governance, "apply_governance",
+                side_effect=RuntimeError("boom")):
+            report = retention.apply_retention(
+                self.state, self.logs, now=self.now, dry_run=True)
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["governance"]["evidence"], {
+            "candidates": 0,
+            "wouldDelete": 0,
+            "deleted": 0,
+            "bytes": 0,
+            "errors": [],
+        })
 
 
 if __name__ == "__main__":

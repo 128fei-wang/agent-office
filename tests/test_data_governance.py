@@ -68,6 +68,52 @@ class GovernanceTestBase(unittest.TestCase):
         connection.close()
         return path, int(free)
 
+    def create_evidence_db(self, relative="agent-office.db", runs=None,
+                           evidence=None, free_pages=False, rows=240,
+                           payload_size=1000):
+        path = self.state / relative
+        connection = sqlite3.connect(str(path))
+        if free_pages:
+            connection.execute(
+                "CREATE TABLE blob_rows (id INTEGER PRIMARY KEY, body TEXT)")
+            payload = "x" * payload_size
+            connection.executemany(
+                "INSERT INTO blob_rows (body) VALUES (?)",
+                [(payload,) for _ in range(rows)],
+            )
+            connection.commit()
+            connection.execute("DELETE FROM blob_rows WHERE id != 1")
+        connection.execute(
+            "CREATE TABLE runs (id TEXT PRIMARY KEY, status TEXT NOT NULL)")
+        connection.execute(
+            "CREATE TABLE run_evidence ("
+            "id TEXT PRIMARY KEY, run_id TEXT NOT NULL, "
+            "kind TEXT NOT NULL, content TEXT, binary BLOB, "
+            "collected_by TEXT, created_at TEXT NOT NULL)")
+        for run_id, status in (runs or []):
+            connection.execute(
+                "INSERT INTO runs (id, status) VALUES (?, ?)",
+                (run_id, status))
+        for row in (evidence or []):
+            connection.execute(
+                "INSERT INTO run_evidence "
+                "(id, run_id, kind, content, binary, collected_by, "
+                "created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                row)
+        connection.commit()
+        connection.close()
+        path.chmod(0o600)
+        return path
+
+    def evidence_ids(self, relative="agent-office.db"):
+        connection = sqlite3.connect(str(self.state / relative))
+        try:
+            rows = connection.execute(
+                "SELECT id FROM run_evidence ORDER BY id").fetchall()
+        finally:
+            connection.close()
+        return [row[0] for row in rows]
+
 
 class StorageSnapshotTest(GovernanceTestBase):
     def test_snapshot_reports_all_categories(self):
@@ -100,7 +146,7 @@ class StorageSnapshotTest(GovernanceTestBase):
         self.assertEqual(keys, [
             "worktrees", "logs", "archives", "backups", "sessions",
             "uploads", "deliveries", "orchestration", "databases",
-            "bridgeState", "permissions", "other",
+            "evidence", "bridgeState", "permissions", "other",
         ])
         categories = {
             item["key"]: item for item in snapshot["categories"]
@@ -118,6 +164,9 @@ class StorageSnapshotTest(GovernanceTestBase):
             "deliveries": (13, 1, 1, False, "", "交付物"),
             "orchestration": (17, 1, 1, True, "按保留策略归档 / 裁剪", "编排状态"),
             "databases": (15, 3, 1, True, "清理后 VACUUM 回收空闲页", "数据库"),
+            "evidence": (0, 0, 0, True,
+                         "清理超期终态运行（done / failed）的 diff / 输出证据（保留待审批运行）",
+                         "运行证据"),
             "bridgeState": (15, 2, 2, True, "清理过期临时状态快照", "桥临时状态"),
             "permissions": (19, 3, 3, False, "哈希审计链只增不删", "权限审计"),
             "other": (3, 1, 1, False, "", "其它"),
@@ -131,19 +180,28 @@ class StorageSnapshotTest(GovernanceTestBase):
             self.assertIs(entry["actionable"], actionable, key)
             self.assertEqual(entry["hint"], hint, key)
             self.assertEqual(entry["label"], label, key)
-        category_sum = sum(item["bytes"] for item in snapshot["categories"])
+        category_sum = sum(
+            item["bytes"] for item in snapshot["categories"]
+            if item["key"] != "evidence")
         self.assertEqual(snapshot["totalBytes"], category_sum)
-        self.assertGreaterEqual(snapshot["totalBytes"], category_sum)
         self.assertEqual(
             snapshot["totalFiles"],
-            sum(item["files"] for item in snapshot["categories"]))
+            sum(item["files"] for item in snapshot["categories"]
+                if item["key"] != "evidence"))
 
     def test_snapshot_missing_paths_return_zero_categories(self):
         snapshot = data_governance.storage_snapshot(self.state, now=NOW_DT)
         self.assertEqual(snapshot["generatedAt"], NOW_TEXT)
         self.assertEqual(snapshot["totalBytes"], 0)
         self.assertEqual(snapshot["totalFiles"], 0)
-        self.assertEqual(len(snapshot["categories"]), 12)
+        self.assertEqual(len(snapshot["categories"]), 13)
+        categories = {
+            item["key"]: item for item in snapshot["categories"]
+        }
+        self.assertEqual(categories["evidence"]["bytes"], 0)
+        self.assertEqual(categories["evidence"]["files"], 0)
+        self.assertEqual(categories["evidence"]["count"], 0)
+        self.assertIs(categories["evidence"]["actionable"], True)
         for entry in snapshot["categories"]:
             self.assertEqual(entry["bytes"], 0, entry["key"])
             self.assertEqual(entry["files"], 0, entry["key"])
@@ -187,8 +245,84 @@ class StorageSnapshotTest(GovernanceTestBase):
         self.assertEqual(categories["worktrees"]["count"], 1)
         self.assertEqual(snapshot["totalBytes"], 8)
 
+    def test_snapshot_evidence_category_and_total_exclusion(self):
+        self.create_evidence_db(
+            runs=[("run-done", "done"), ("run-wait", "waiting_approval")],
+            evidence=[
+                ("ev-1", "run-done", "diff", "d" * 100, None,
+                 "bridge", "2026-12-01T00:00:00Z"),
+                ("ev-2", "run-wait", "output", "o" * 200, None,
+                 "bridge", "2026-12-02T00:00:00Z"),
+                ("ev-3", "missing-run", "diff", "m" * 50, None,
+                 "bridge", "2026-12-03T00:00:00Z"),
+            ])
+        db_path = self.state / "agent-office.db"
+        db_size = db_path.stat().st_size
+        self.assertGreater(db_size, 0)
+
+        snapshot = data_governance.storage_snapshot(self.state, now=NOW_TEXT)
+        keys = [item["key"] for item in snapshot["categories"]]
+        self.assertIn("evidence", keys)
+        self.assertLess(keys.index("databases"), keys.index("evidence"))
+        self.assertLess(keys.index("evidence"), keys.index("other"))
+        categories = {
+            item["key"]: item for item in snapshot["categories"]
+        }
+        evidence = categories["evidence"]
+        self.assertEqual(evidence["bytes"], 350)
+        self.assertEqual(evidence["files"], 3)
+        self.assertEqual(evidence["count"], 3)
+        self.assertIs(evidence["actionable"], True)
+        self.assertEqual(evidence["label"], "运行证据")
+        self.assertEqual(
+            evidence["hint"],
+            "清理超期终态运行（done / failed）的 diff / 输出证据（保留待审批运行）")
+        self.assertEqual(categories["databases"]["bytes"], db_size)
+        self.assertEqual(snapshot["totalBytes"], db_size)
+        self.assertEqual(
+            snapshot["totalBytes"],
+            sum(item["bytes"] for item in snapshot["categories"]
+                if item["key"] != "evidence"))
+        self.assertEqual(snapshot["totalFiles"], 1)
+
+    def test_snapshot_evidence_missing_table_or_corrupt_is_zero(self):
+        def evidence_entry():
+            snapshot = data_governance.storage_snapshot(
+                self.state, now=NOW_TEXT)
+            categories = {
+                item["key"]: item for item in snapshot["categories"]
+            }
+            return categories["evidence"]
+
+        # Missing database file.
+        evidence = evidence_entry()
+        self.assertEqual(
+            (evidence["bytes"], evidence["files"], evidence["count"]),
+            (0, 0, 0))
+
+        # Database exists but has no run_evidence table.
+        connection = sqlite3.connect(str(self.state / "agent-office.db"))
+        connection.execute("CREATE TABLE other_table (id TEXT)")
+        connection.commit()
+        connection.close()
+        evidence = evidence_entry()
+        self.assertEqual(
+            (evidence["bytes"], evidence["files"], evidence["count"]),
+            (0, 0, 0))
+
+        # Corrupt database file.
+        broken = self.state / "agent-office.db"
+        broken.write_bytes(b"not a sqlite database")
+        broken.chmod(0o600)
+        evidence = evidence_entry()
+        self.assertEqual(
+            (evidence["bytes"], evidence["files"], evidence["count"]),
+            (0, 0, 0))
+
 
 class ArchivesGovernanceTest(GovernanceTestBase):
+    """Archive retention tests."""
+
     def test_archives_conservative_candidates_dry_run_and_delete(self):
         files = {}
         mtimes = {
@@ -525,6 +659,194 @@ class DatabasesGovernanceTest(GovernanceTestBase):
         self.assertTrue(valid.is_file())
 
 
+class EvidenceGovernanceTest(GovernanceTestBase):
+    RUNS = [
+        ("run-done", "done"),
+        ("run-failed", "failed"),
+        ("run-waiting", "waiting_approval"),
+        ("run-running", "running"),
+    ]
+    EVIDENCE = [
+        ("ev-done-old", "run-done", "diff", "D" * 10, None,
+         "bridge", "2026-12-01T00:00:00Z"),
+        ("ev-failed-old", "run-failed", "test_output", "F" * 20, None,
+         "bridge", "2026-11-01T00:00:00Z"),
+        ("ev-waiting-old", "run-waiting", "diff", "W" * 30, None,
+         "bridge", "2026-11-01T00:00:00Z"),
+        ("ev-fresh", "run-done", "diff", "N" * 40, None,
+         "bridge", "2026-12-18T00:00:00Z"),
+        ("ev-orphan-old", "run-missing", "diff", "O" * 50, None,
+         "bridge", "2026-11-15T00:00:00Z"),
+        ("ev-running-old", "run-running", "diff", "R" * 60, None,
+         "bridge", "2026-11-15T00:00:00Z"),
+    ]
+
+    def make_db(self, free_pages=False, evidence=None):
+        return self.create_evidence_db(
+            runs=self.RUNS,
+            evidence=self.EVIDENCE if evidence is None else evidence,
+            free_pages=free_pages)
+
+    def test_evidence_candidates_dry_run_and_delete(self):
+        self.make_db()
+        policy = self.policy(evidenceKeepDays=14)
+
+        dry = data_governance.apply_governance(
+            self.state, policy, now=NOW_TEXT, dry_run=True,
+            categories=["evidence"])
+        self.assertTrue(dry["ok"], dry["errors"])
+        self.assertEqual(dry["categories"], ["evidence"])
+        self.assertEqual(dry["evidence"], {
+            "candidates": 3,
+            "wouldDelete": 3,
+            "deleted": 0,
+            "bytes": 80,
+            "errors": [],
+        })
+        self.assertEqual(dry["freedBytes"], 0)
+        self.assertEqual(dry["wouldFreeBytes"], 80)
+        self.assertEqual(dry["errors"], [])
+        self.assertEqual(len(self.evidence_ids()), 6)
+
+        applied = data_governance.apply_governance(
+            self.state, policy, now=NOW_TEXT, dry_run=False,
+            categories=["evidence"])
+        self.assertTrue(applied["ok"], applied["errors"])
+        self.assertEqual(applied["evidence"], {
+            "candidates": 3,
+            "wouldDelete": 0,
+            "deleted": 3,
+            "bytes": 80,
+            "errors": [],
+        })
+        self.assertEqual(applied["freedBytes"], 80)
+        self.assertEqual(applied["wouldFreeBytes"], 80)
+        self.assertEqual(
+            self.evidence_ids(),
+            ["ev-fresh", "ev-running-old", "ev-waiting-old"])
+
+    def test_evidence_category_isolation_boundaries_and_vacuum(self):
+        self.make_db(free_pages=True)
+        db_path = self.state / "agent-office.db"
+        before = db_path.stat().st_size
+
+        databases_only = data_governance.apply_governance(
+            self.state, self.policy(evidenceKeepDays=14),
+            now=NOW_TEXT, dry_run=False, categories=["databases"])
+        self.assertTrue(databases_only["ok"], databases_only["errors"])
+        self.assertEqual(databases_only["evidence"]["candidates"], 0)
+        self.assertEqual(databases_only["evidence"]["deleted"], 0)
+        self.assertEqual(len(self.evidence_ids()), 6)
+
+        # Recreate with free pages so evidence-only deletion does not vacuum.
+        db_path.unlink()
+        self.make_db(free_pages=True)
+        before = db_path.stat().st_size
+        evidence_only = data_governance.apply_governance(
+            self.state, self.policy(evidenceKeepDays=14),
+            now=NOW_TEXT, dry_run=False, categories=["evidence"])
+        self.assertTrue(evidence_only["ok"], evidence_only["errors"])
+        self.assertEqual(evidence_only["evidence"]["deleted"], 3)
+        self.assertEqual(evidence_only["databases"]["vacuumed"], 0)
+        self.assertEqual(evidence_only["freedBytes"], 80)
+        self.assertEqual(db_path.stat().st_size, before)
+        self.assertEqual(len(self.evidence_ids()), 3)
+
+        # evidenceKeepDays boundaries: 1 admits a 25h-old row, default 14
+        # does not, and policy resolution clamps into 1..3650.
+        resolved = data_governance._resolve_policy({
+            "evidenceKeepDays": 0, "archiveKeepCount": 1})
+        self.assertEqual(resolved["evidenceKeepDays"], 1)
+        self.assertEqual(
+            data_governance._resolve_policy(
+                {"evidenceKeepDays": 99999})["evidenceKeepDays"], 3650)
+        self.assertEqual(
+            data_governance._resolve_policy(
+                {"evidenceKeepDays": True})["evidenceKeepDays"], 14)
+        self.assertEqual(
+            data_governance._resolve_policy(
+                {"evidenceKeepDays": "7"})["evidenceKeepDays"], 14)
+
+        db_path.unlink()
+        self.create_evidence_db(
+            runs=[("run-done", "done")],
+            evidence=[
+                ("ev-25h", "run-done", "diff", "T" * 12, None,
+                 "bridge", "2026-12-17T11:00:00Z"),
+                ("ev-fresh", "run-done", "diff", "N" * 7, None,
+                 "bridge", "2026-12-18T11:30:00Z"),
+            ])
+        keep_one = data_governance.apply_governance(
+            self.state, self.policy(evidenceKeepDays=1),
+            now=NOW_TEXT, dry_run=True, categories=["evidence"])
+        self.assertEqual(keep_one["evidence"]["wouldDelete"], 1)
+        self.assertEqual(keep_one["evidence"]["bytes"], 12)
+        keep_two = data_governance.apply_governance(
+            self.state, self.policy(evidenceKeepDays=2),
+            now=NOW_TEXT, dry_run=True, categories=["evidence"])
+        self.assertEqual(keep_two["evidence"]["wouldDelete"], 0)
+        clamped_min = data_governance.apply_governance(
+            self.state, self.policy(evidenceKeepDays=0),
+            now=NOW_TEXT, dry_run=True, categories=["evidence"])
+        self.assertEqual(clamped_min["evidence"]["wouldDelete"], 1)
+
+    def test_evidence_deleted_before_database_vacuum_same_round(self):
+        self.make_db(free_pages=True)
+        db_path = self.state / "agent-office.db"
+        before = db_path.stat().st_size
+        report = data_governance.apply_governance(
+            self.state, self.policy(evidenceKeepDays=14),
+            now=NOW_TEXT, dry_run=False)
+        self.assertTrue(report["ok"], report["errors"])
+        self.assertEqual(
+            report["categories"],
+            ["archives", "backups", "bridgeState", "evidence",
+             "databases"])
+        self.assertEqual(report["evidence"]["deleted"], 3)
+        self.assertEqual(report["evidence"]["bytes"], 80)
+        self.assertGreaterEqual(report["databases"]["vacuumed"], 1)
+        self.assertEqual(report["databases"]["bytesBefore"], before)
+        self.assertLess(
+            report["databases"]["bytesAfter"],
+            report["databases"]["bytesBefore"])
+        db_reclaimed = (
+            report["databases"]["bytesBefore"] -
+            report["databases"]["bytesAfter"])
+        self.assertEqual(report["freedBytes"], 80 + db_reclaimed)
+        self.assertEqual(report["wouldFreeBytes"], 80)
+        self.assertEqual(
+            self.evidence_ids(),
+            ["ev-fresh", "ev-running-old", "ev-waiting-old"])
+
+    def test_evidence_errors_are_captured_without_raising(self):
+        broken = self.state / "agent-office.db"
+        broken.write_bytes(b"not a sqlite database")
+        broken.chmod(0o600)
+        report = data_governance.apply_governance(
+            self.state, self.policy(evidenceKeepDays=14),
+            now=NOW_TEXT, dry_run=False, categories=["evidence"])
+        self.assertFalse(report["ok"])
+        self.assertTrue(report["evidence"]["errors"])
+        self.assertEqual(report["errors"], report["evidence"]["errors"])
+        self.assertEqual(report["freedBytes"], 0)
+        self.assertEqual(report["wouldFreeBytes"], 0)
+
+        # Read-only database: deletion fails but is reported, not raised.
+        broken.unlink()
+        db_path = self.make_db()
+        db_path.chmod(0o400)
+        try:
+            readonly = data_governance.apply_governance(
+                self.state, self.policy(evidenceKeepDays=14),
+                now=NOW_TEXT, dry_run=False, categories=["evidence"])
+        finally:
+            db_path.chmod(0o600)
+        self.assertFalse(readonly["ok"])
+        self.assertTrue(readonly["evidence"]["errors"])
+        self.assertEqual(readonly["freedBytes"], 0)
+        self.assertEqual(len(self.evidence_ids()), 6)
+
+
 class GovernanceSemanticsTest(GovernanceTestBase):
     def test_combined_freed_would_free_and_ok_semantics(self):
         self.write_file("archive/release-new.tar.gz", b"n" * 20,
@@ -544,12 +866,12 @@ class GovernanceSemanticsTest(GovernanceTestBase):
         self.assertTrue(dry["ok"])
         self.assertEqual(
             dry["categories"],
-            ["archives", "backups", "bridgeState", "databases"])
+            ["archives", "backups", "bridgeState", "evidence", "databases"])
         self.assertEqual(dry["freedBytes"], 0)
         self.assertEqual(
             dry["wouldFreeBytes"],
             dry["archives"]["bytes"] + dry["backups"]["bytes"] +
-            dry["bridgeStates"]["bytes"])
+            dry["bridgeStates"]["bytes"] + dry["evidence"]["bytes"])
         self.assertEqual(dry["wouldFreeBytes"], 30 + 15)
         self.assertEqual(dry["databases"]["vacuumed"], 0)
         self.assertEqual(dry["databases"]["bytesBefore"], before_db)
@@ -585,7 +907,12 @@ class GovernanceSemanticsTest(GovernanceTestBase):
         self.assertIs(resolved["vacuumDatabases"], False)
         self.assertEqual(
             data_governance._normalize_categories([]),
-            ["archives", "backups", "bridgeState", "databases"])
+            ["archives", "backups", "bridgeState", "evidence",
+             "databases"])
+        self.assertEqual(
+            data_governance._normalize_categories(
+                ["databases", "evidence"]),
+            ["evidence", "databases"])
         self.assertEqual(
             data_governance._normalize_categories(
                 ["databases", "unknown", "archives"]),
@@ -780,6 +1107,9 @@ class RetentionGovernanceIntegrationTest(unittest.TestCase):
 
     def test_policy_new_keys_defaults_ranges_and_validation(self):
         defaults = retention.DEFAULT_POLICY
+        self.assertEqual(defaults["evidenceKeepDays"], 14)
+        self.assertEqual(retention.DEFAULT_EVIDENCE_KEEP_DAYS, 14)
+        self.assertEqual(retention.MAX_EVIDENCE_KEEP_DAYS, 3650)
         self.assertEqual(defaults["archiveKeepCount"], 20)
         self.assertEqual(defaults["archiveMaxAgeDays"], 60)
         self.assertEqual(defaults["backupKeepUpdater"], 1)
@@ -796,6 +1126,7 @@ class RetentionGovernanceIntegrationTest(unittest.TestCase):
                 "backupKeepOthers": 3,
                 "backupMaxAgeDays": 14,
                 "bridgeStateMaxAgeDays": 7,
+                "evidenceKeepDays": 14,
                 "vacuumDatabases": True,
             })
         normalized = retention._normalize_policy({
@@ -805,6 +1136,7 @@ class RetentionGovernanceIntegrationTest(unittest.TestCase):
             "backupKeepOthers": 0,
             "backupMaxAgeDays": 9,
             "bridgeStateMaxAgeDays": 5,
+            "evidenceKeepDays": 9,
             "vacuumDatabases": 0,
         })
         self.assertEqual(normalized["archiveKeepCount"], 3)
@@ -813,6 +1145,7 @@ class RetentionGovernanceIntegrationTest(unittest.TestCase):
         self.assertEqual(normalized["backupKeepOthers"], 0)
         self.assertEqual(normalized["backupMaxAgeDays"], 9)
         self.assertEqual(normalized["bridgeStateMaxAgeDays"], 5)
+        self.assertEqual(normalized["evidenceKeepDays"], 9)
         self.assertIs(normalized["vacuumDatabases"], False)
         self.assertIs(
             retention._policy_json(normalized)["vacuumDatabases"], False)
@@ -824,6 +1157,7 @@ class RetentionGovernanceIntegrationTest(unittest.TestCase):
             "backupKeepOthers": 99,
             "backupMaxAgeDays": 999999,
             "bridgeStateMaxAgeDays": 9999,
+            "evidenceKeepDays": 999999,
             "vacuumDatabases": "false",
         })
         self.assertEqual(clamped["archiveKeepCount"], 500)
@@ -832,6 +1166,7 @@ class RetentionGovernanceIntegrationTest(unittest.TestCase):
         self.assertEqual(clamped["backupKeepOthers"], 50)
         self.assertEqual(clamped["backupMaxAgeDays"], 3650)
         self.assertEqual(clamped["bridgeStateMaxAgeDays"], 365)
+        self.assertEqual(clamped["evidenceKeepDays"], 3650)
         self.assertIs(clamped["vacuumDatabases"], False)
         self.assertIs(
             retention._normalize_policy(
@@ -843,6 +1178,7 @@ class RetentionGovernanceIntegrationTest(unittest.TestCase):
             "backup_keep_others": 4,
             "backup_max_age_days": 11,
             "bridge_state_max_age_days": 6,
+            "evidence_keep_days": 8,
             "vacuum_databases": False,
         })
         self.assertEqual(aliased["archiveKeepCount"], 4)
@@ -851,6 +1187,7 @@ class RetentionGovernanceIntegrationTest(unittest.TestCase):
         self.assertEqual(aliased["backupKeepOthers"], 4)
         self.assertEqual(aliased["backupMaxAgeDays"], 11)
         self.assertEqual(aliased["bridgeStateMaxAgeDays"], 6)
+        self.assertEqual(aliased["evidenceKeepDays"], 8)
         self.assertIs(aliased["vacuumDatabases"], False)
 
         for bad in (
@@ -864,7 +1201,11 @@ class RetentionGovernanceIntegrationTest(unittest.TestCase):
                 {"backupKeepOthers": True},
                 {"backupMaxAgeDays": 0},
                 {"bridgeStateMaxAgeDays": 0},
-                {"bridgeStateMaxAgeDays": "7"}):
+                {"bridgeStateMaxAgeDays": "7"},
+                {"evidenceKeepDays": 0},
+                {"evidenceKeepDays": -1},
+                {"evidenceKeepDays": True},
+                {"evidenceKeepDays": "14"}):
             with self.assertRaises(retention.RetentionError):
                 retention._normalize_policy(bad)
 

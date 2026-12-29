@@ -46,12 +46,14 @@ DEFAULT_BACKUP_KEEP_UPDATER = 1
 DEFAULT_BACKUP_KEEP_OTHERS = 3
 DEFAULT_BACKUP_MAX_AGE_DAYS = 14
 DEFAULT_BRIDGE_STATE_MAX_AGE_DAYS = 7
+DEFAULT_EVIDENCE_KEEP_DAYS = 14
 MAX_ARCHIVE_KEEP_COUNT = 500
 MAX_ARCHIVE_MAX_AGE_DAYS = 3650
 MAX_BACKUP_KEEP_UPDATER = 10
 MAX_BACKUP_KEEP_OTHERS = 50
 MAX_BACKUP_MAX_AGE_DAYS = 3650
 MAX_BRIDGE_STATE_MAX_AGE_DAYS = 365
+MAX_EVIDENCE_KEEP_DAYS = 3650
 MAX_LOG_FILES = 500
 
 DEFAULT_POLICY = {
@@ -72,6 +74,7 @@ DEFAULT_POLICY = {
     "backupKeepOthers": DEFAULT_BACKUP_KEEP_OTHERS,
     "backupMaxAgeDays": DEFAULT_BACKUP_MAX_AGE_DAYS,
     "bridgeStateMaxAgeDays": DEFAULT_BRIDGE_STATE_MAX_AGE_DAYS,
+    "evidenceKeepDays": DEFAULT_EVIDENCE_KEEP_DAYS,
     "vacuumDatabases": True,
 }
 
@@ -133,6 +136,7 @@ _POLICY_ALIASES = {
     "backupMaxAgeDays": ("backupMaxAgeDays", "backup_max_age_days"),
     "bridgeStateMaxAgeDays": (
         "bridgeStateMaxAgeDays", "bridge_state_max_age_days"),
+    "evidenceKeepDays": ("evidenceKeepDays", "evidence_keep_days"),
     "vacuumDatabases": ("vacuumDatabases", "vacuum_databases"),
 }
 
@@ -326,6 +330,9 @@ def _normalize_policy(policy: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
     normalized["bridgeStateMaxAgeDays"] = _normalize_bounded_limit(
         normalized["bridgeStateMaxAgeDays"], "bridgeStateMaxAgeDays",
         1, MAX_BRIDGE_STATE_MAX_AGE_DAYS)
+    normalized["evidenceKeepDays"] = _normalize_bounded_limit(
+        normalized["evidenceKeepDays"], "evidenceKeepDays",
+        1, MAX_EVIDENCE_KEEP_DAYS)
     normalized["vacuumDatabases"] = _normalize_bool(
         normalized["vacuumDatabases"])
     return normalized
@@ -2465,6 +2472,13 @@ def _empty_governance_report(dry_run: bool) -> Dict[str, Any]:
         "archives": delete_section(),
         "backups": delete_section(),
         "bridgeStates": delete_section(),
+        "evidence": {
+            "candidates": 0,
+            "wouldDelete": 0,
+            "deleted": 0,
+            "bytes": 0,
+            "errors": [],
+        },
         "databases": {
             "candidates": [],
             "vacuumed": 0,
