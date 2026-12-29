@@ -2511,6 +2511,19 @@ export interface RetentionStorageResponse {
   code?: string;
 }
 
+export interface RetentionPolicySettings {
+  overrides: Record<string, number | boolean>;
+  effective: Record<string, number | boolean>;
+  defaults: Record<string, number | boolean>;
+  bounds: Record<string, [number, number]>;
+  settingsPath?: string;
+}
+
+export interface RetentionPolicySettingsResponse {
+  ok: boolean;
+  settings: RetentionPolicySettings;
+}
+
 export interface RetentionRunBody {
   dryRun: boolean;
   confirm?: boolean;
@@ -2528,6 +2541,8 @@ export interface RetentionRunReport {
   backupsWouldPrune?: number;
   bridgeStatesPruned?: number;
   bridgeStatesWouldPrune?: number;
+  evidenceWouldPrune?: number;
+  evidencePruned?: number;
   databasesVacuumed?: number;
   databaseBytesBefore?: number;
   databaseBytesAfter?: number;

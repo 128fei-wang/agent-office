@@ -1073,3 +1073,115 @@
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
+
+/* 治理管控：工作树释放 + 留存策略设置（v2.27.0） */
+.ao-health-governance-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ao-space-3);
+  min-width: 0;
+  padding-top: var(--ao-space-3);
+  border-top: 1px solid var(--ao-border-soft);
+}
+
+.ao-health-governance-block-head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ao-space-1);
+  min-width: 0;
+}
+
+.ao-health-governance-block-head h4 {
+  margin: 0;
+  color: var(--ao-text);
+  font-size: var(--ao-text-sm);
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.ao-health-governance-policy-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--ao-space-2);
+  min-width: 0;
+}
+
+.ao-health-policy-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ao-space-3);
+  min-width: 0;
+}
+
+.ao-health-policy-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: var(--ao-space-3);
+  min-width: 0;
+}
+
+.ao-health-policy-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ao-space-1);
+  min-width: 0;
+  color: var(--ao-text-2);
+  font-size: var(--ao-text-xs);
+  line-height: 1.45;
+}
+
+.ao-health-policy-field input {
+  min-width: 0;
+  min-height: calc(var(--ao-space-6) + var(--ao-space-2));
+  padding: var(--ao-space-1) var(--ao-space-2);
+  border: 1px solid var(--ao-border);
+  border-radius: var(--ao-radius-sm);
+  background: var(--ao-surface);
+  color: var(--ao-text);
+  font-family: var(--ao-font-sans);
+  font-size: var(--ao-text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.ao-health-policy-field input:focus-visible,
+.ao-health-policy-check input:focus-visible,
+.ao-health-governance-button:focus-visible {
+  outline: none;
+  box-shadow: var(--ao-focus-ring);
+}
+
+.ao-health-policy-field input:disabled,
+.ao-health-policy-check input:disabled {
+  background: var(--ao-surface-muted);
+  color: var(--ao-muted);
+}
+
+.ao-health-policy-field small {
+  color: var(--ao-muted);
+  font-size: var(--ao-text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.ao-health-policy-check {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ao-space-2);
+  min-width: 0;
+  color: var(--ao-text-2);
+  font-size: var(--ao-text-sm);
+  line-height: 1.45;
+}
+
+.ao-health-policy-check input {
+  flex: 0 0 auto;
+  margin: 0;
+  accent-color: var(--ao-accent);
+}
+
+.ao-health-governance-success {
+  border-color: var(--ao-success-soft);
+  background: var(--ao-success-soft);
+  color: var(--ao-success);
+}
