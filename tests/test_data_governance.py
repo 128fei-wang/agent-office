@@ -1127,8 +1127,29 @@ class RetentionGovernanceIntegrationTest(unittest.TestCase):
                 "backupMaxAgeDays": 14,
                 "bridgeStateMaxAgeDays": 7,
                 "evidenceKeepDays": 14,
+                "approvalLogArchiveDays": 7,
+                "approvalWorktreeArchiveDays": 14,
                 "vacuumDatabases": True,
             })
+        self.assertEqual(
+            data_governance._POLICY_RANGES["approvalLogArchiveDays"],
+            (0, 365))
+        self.assertEqual(
+            data_governance._POLICY_RANGES["approvalWorktreeArchiveDays"],
+            (0, 365))
+        approval_policy = data_governance._resolve_policy({
+            "approvalLogArchiveDays": 0,
+            "approvalWorktreeArchiveDays": 999,
+        })
+        self.assertEqual(approval_policy["approvalLogArchiveDays"], 0)
+        self.assertEqual(approval_policy["approvalWorktreeArchiveDays"], 365)
+        approval_clamped = data_governance._resolve_policy({
+            "approvalLogArchiveDays": -5,
+            "approvalWorktreeArchiveDays": "bad",
+        })
+        self.assertEqual(approval_clamped["approvalLogArchiveDays"], 0)
+        self.assertEqual(
+            approval_clamped["approvalWorktreeArchiveDays"], 14)
         normalized = retention._normalize_policy({
             "archiveKeepCount": 3,
             "archiveMaxAgeDays": 10,
@@ -1208,6 +1229,149 @@ class RetentionGovernanceIntegrationTest(unittest.TestCase):
                 {"evidenceKeepDays": "14"}):
             with self.assertRaises(retention.RetentionError):
                 retention._normalize_policy(bad)
+
+
+class GovernanceHistoryTest(GovernanceTestBase):
+    def history_path(self):
+        return self.state / data_governance.GOVERNANCE_HISTORY_FILENAME
+
+    def write_history_raw(self, text):
+        path = self.history_path()
+        path.write_text(text, encoding="utf-8")
+        path.chmod(0o600)
+        return path
+
+    def test_load_history_missing_corrupt_and_non_list(self):
+        self.assertEqual(
+            data_governance.load_governance_history(self.state), [])
+        cases = [
+            "{not valid json",
+            "[]",
+            '"text"',
+            json.dumps({"version": 1, "entries": "bad"}),
+            json.dumps({"version": 1, "entries": None}),
+            json.dumps({"version": 99, "entries": [{"ts": NOW_TEXT}]}),
+            json.dumps({"version": True, "entries": [{"ts": NOW_TEXT}]}),
+        ]
+        for raw in cases:
+            self.write_history_raw(raw)
+            self.assertEqual(
+                data_governance.load_governance_history(self.state), [], raw)
+        self.write_history_raw(json.dumps({
+            "version": 1,
+            "entries": [
+                {"ts": NOW_TEXT, "kind": "snapshot", "totalBytes": 1},
+                "ignored",
+                {"ts": NOW_TEXT, "kind": "cleanup", "totalBytes": 2},
+            ],
+        }))
+        loaded = data_governance.load_governance_history(self.state)
+        self.assertEqual([item["kind"] for item in loaded],
+                         ["snapshot", "cleanup"])
+
+    def test_append_history_trims_to_90_and_private_mode(self):
+        base = datetime.datetime(
+            2026, 12, 1, 0, 0, tzinfo=datetime.timezone.utc)
+        for index in range(95):
+            moment = base + datetime.timedelta(minutes=index)
+            entry = {
+                "ts": moment.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "kind": "snapshot" if index % 2 == 0 else "cleanup",
+                "totalBytes": 1000 + index,
+                "totalFiles": index,
+                "freedBytes": 0,
+                "categories": {"logs": index},
+            }
+            data_governance.append_governance_history(self.state, entry)
+        loaded = data_governance.load_governance_history(self.state)
+        self.assertEqual(len(loaded), 90)
+        self.assertEqual(loaded[0]["totalBytes"], 1005)
+        self.assertEqual(loaded[-1]["totalBytes"], 1094)
+        path = self.history_path()
+        self.assertTrue(path.is_file())
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        raw = json.loads(path.read_text("utf-8"))
+        self.assertEqual(raw["version"], 1)
+        self.assertEqual(len(raw["entries"]), 90)
+        leftovers = [
+            name for name in os.listdir(str(self.state))
+            if name.startswith(".data-governance-history")
+        ]
+        self.assertEqual(leftovers, [])
+
+    def test_governance_history_limit_and_ascending_order(self):
+        entries = [
+            {"ts": "2026-12-18T12:05:00Z", "kind": "snapshot",
+             "totalBytes": 3},
+            {"ts": "2026-12-18T12:00:00Z", "kind": "snapshot",
+             "totalBytes": 1},
+            {"ts": "2026-12-18T12:02:00Z", "kind": "cleanup",
+             "totalBytes": 2},
+        ]
+        self.write_history_raw(json.dumps({
+            "version": 1, "entries": entries,
+        }))
+        ordered = data_governance.governance_history(self.state)
+        self.assertEqual([item["totalBytes"] for item in ordered], [1, 2, 3])
+        self.assertEqual(
+            [item["totalBytes"]
+             for item in data_governance.governance_history(
+                 self.state, limit=2)],
+            [2, 3])
+        self.assertEqual(
+            data_governance.governance_history(self.state, limit=0), [])
+        self.assertEqual(
+            len(data_governance.governance_history(self.state, limit=10)),
+            3)
+        self.assertEqual(
+            data_governance.governance_history(self.state, limit=None),
+            ordered)
+
+    def test_history_entry_helper_and_write_failure(self):
+        storage = {
+            "totalBytes": 150,
+            "totalFiles": 4,
+            "categories": [
+                {"key": "worktrees", "bytes": 0},
+                {"key": "logs", "bytes": 40},
+                {"key": "evidence", "bytes": 10},
+                "ignored",
+            ],
+        }
+        self.assertEqual(
+            data_governance.storage_category_bytes(storage),
+            {"worktrees": 0, "logs": 40, "evidence": 10})
+        entry = data_governance.governance_history_entry(
+            storage, "snapshot", ts="2026-12-18T12:00:00Z")
+        self.assertEqual(entry, {
+            "ts": "2026-12-18T12:00:00Z",
+            "kind": "snapshot",
+            "totalBytes": 150,
+            "totalFiles": 4,
+            "freedBytes": 0,
+            "categories": {"worktrees": 0, "logs": 40, "evidence": 10},
+        })
+        cleanup = data_governance.governance_history_entry(
+            storage, "cleanup", ts="2026-12-18T12:05:00Z",
+            freed_bytes=75)
+        self.assertEqual(cleanup["kind"], "cleanup")
+        self.assertEqual(cleanup["freedBytes"], 75)
+        self.assertEqual(
+            data_governance.governance_history_entry(
+                storage, "cleanup", ts="2026-12-18T12:05:00Z",
+                freed_bytes=-3)["freedBytes"],
+            0)
+        with self.assertRaises(data_governance.GovernanceError) as ctx:
+            data_governance.append_governance_history(self.state, "bad")
+        self.assertEqual(ctx.exception.code, "invalid_history_entry")
+        with mock.patch.object(
+                data_governance, "_atomic_write_private_file",
+                side_effect=OSError("disk full")):
+            with self.assertRaises(data_governance.GovernanceError) as ctx:
+                data_governance.append_governance_history(
+                    self.state, entry)
+        self.assertEqual(ctx.exception.code, "history_write_failed")
+        self.assertIn("disk full", str(ctx.exception))
 
 
 if __name__ == "__main__":

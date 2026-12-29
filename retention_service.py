@@ -16,6 +16,8 @@ import retention
 DEFAULT_INITIAL_DELAY_SECONDS = 300.0
 DEFAULT_INTERVAL_SECONDS = 21600.0
 MAX_REPORT_BYTES = 240000
+SNAPSHOT_HISTORY_INTERVAL_SECONDS = 300.0
+SNAPSHOT_HISTORY_LIMIT = 30
 
 RETENTION_SETTINGS_FILENAME = "data-retention-settings.json"
 RETENTION_SETTINGS_VERSION = 1
@@ -36,6 +38,9 @@ _POLICY_SETTING_BOUNDS = {
     "backupMaxAgeDays": (1, retention.MAX_BACKUP_MAX_AGE_DAYS),
     "bridgeStateMaxAgeDays": (1, retention.MAX_BRIDGE_STATE_MAX_AGE_DAYS),
     "evidenceKeepDays": (1, retention.MAX_EVIDENCE_KEEP_DAYS),
+    "approvalLogArchiveDays": (0, retention.MAX_APPROVAL_ARCHIVE_DAYS),
+    "approvalWorktreeArchiveDays": (
+        0, retention.MAX_APPROVAL_ARCHIVE_DAYS),
 }
 _BOOL_SETTING_KEYS = ("vacuumDatabases",)
 _OVERRIDABLE_KEYS = tuple(_POLICY_SETTING_BOUNDS) + _BOOL_SETTING_KEYS
@@ -107,6 +112,10 @@ def policy_from_env() -> Dict[str, Any]:
         "backupMaxAgeDays": "AO_RETENTION_BACKUP_MAX_AGE_DAYS",
         "bridgeStateMaxAgeDays": "AO_RETENTION_BRIDGE_STATE_MAX_AGE_DAYS",
         "evidenceKeepDays": "AO_RETENTION_EVIDENCE_KEEP_DAYS",
+        "approvalLogArchiveDays":
+            "AO_RETENTION_APPROVAL_LOG_ARCHIVE_DAYS",
+        "approvalWorktreeArchiveDays":
+            "AO_RETENTION_APPROVAL_WORKTREE_ARCHIVE_DAYS",
     }
     for key, env_name in mapping.items():
         value = _env_int(env_name, None)
@@ -315,6 +324,56 @@ def _summary_report(report: Dict[str, Any]) -> Dict[str, Any]:
             return len(deleted)
         return int(deleted or 0)
 
+    approval = report.get("approval")
+    if not isinstance(approval, dict):
+        approval = {}
+    approval_logs = approval.get("logs")
+    if not isinstance(approval_logs, dict):
+        approval_logs = {}
+    approval_worktrees = approval.get("worktrees")
+    if not isinstance(approval_worktrees, dict):
+        approval_worktrees = {}
+
+    def approval_value(section, key, fallback_key):
+        if section:
+            try:
+                return int(section.get(key) or 0)
+            except (TypeError, ValueError):
+                return 0
+        try:
+            return int(report.get(fallback_key) or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    approval_logs_archived = approval_value(
+        approval_logs, "archived", "approvalLogsArchived")
+    approval_logs_would = approval_value(
+        approval_logs, "wouldArchive", "approvalLogsWouldArchive")
+    approval_worktrees_archived = approval_value(
+        approval_worktrees, "archived", "approvalWorktreesArchived")
+    approval_worktrees_would = approval_value(
+        approval_worktrees, "wouldArchive",
+        "approvalWorktreesWouldArchive")
+    approval_logs_path = str(
+        approval_logs.get("archivePath") or
+        report.get("approvalLogsArchivePath") or "")
+    approval_worktrees_path = str(
+        approval_worktrees.get("archivePath") or
+        report.get("approvalWorktreesArchivePath") or "")
+    worktree_bytes = approval_value(
+        approval_worktrees, "bytes", "approvalWorktreesBytes")
+    worktree_archive_bytes = approval_value(
+        approval_worktrees, "archiveBytes",
+        "approvalWorktreesArchiveBytes")
+    approval_freed = 0
+    if approval_worktrees_path:
+        approval_freed = max(0, worktree_bytes - worktree_archive_bytes)
+    approval_would_free = 0
+    if (approval_worktrees_would > 0 or
+            (bool(report.get("dryRun")) and
+             bool(approval_worktrees.get("candidates")))):
+        approval_would_free = max(0, worktree_bytes)
+
     return {
         "ok": bool(report.get("ok", not report.get("errors"))),
         "dryRun": bool(report.get("dryRun")),
@@ -334,6 +393,14 @@ def _summary_report(report: Dict[str, Any]) -> Dict[str, Any]:
         "logsWouldArchiveBytes": would_archive_bytes,
         "logArchiveBytes": log_archive_bytes,
         "logArchivePath": str(report.get("logArchivePath") or ""),
+        "approvalLogsArchived": approval_logs_archived,
+        "approvalLogsWouldArchive": approval_logs_would,
+        "approvalWorktreesArchived": approval_worktrees_archived,
+        "approvalWorktreesWouldArchive": approval_worktrees_would,
+        "approvalFreedBytes": approval_freed,
+        "approvalWouldFreeBytes": approval_would_free,
+        "approvalLogsArchivePath": approval_logs_path,
+        "approvalWorktreesArchivePath": approval_worktrees_path,
         "governanceFreedBytes": int(governance_freed or 0),
         "governanceWouldFreeBytes": int(governance_would_free or 0),
         "archivesPruned": pruned_count(archives),
@@ -349,6 +416,81 @@ def _summary_report(report: Dict[str, Any]) -> Dict[str, Any]:
         "databaseBytesAfter": int(databases.get("bytesAfter") or 0),
         "errors": [str(item)[:300] for item in (report.get("errors") or [])][:20],
     }
+
+
+def _record_snapshot_history(
+        state_dir: Any, storage: Any, now: Any = None) -> bool:
+    """Append a throttled ``snapshot`` history entry when due.
+
+    Entries are written when history is empty, the last entry is not a
+    snapshot, or at least 300 seconds have elapsed since the last snapshot.
+    Failures are swallowed so read-only endpoints keep responding.
+    """
+    try:
+        moment = data_governance._coerce_now(now)
+    except Exception:
+        return False
+    try:
+        entries = data_governance.load_governance_history(state_dir)
+    except Exception:
+        entries = []
+    if entries:
+        last = entries[-1]
+        if isinstance(last, dict) and last.get("kind") == "snapshot":
+            last_moment = None
+            try:
+                last_moment = data_governance._coerce_now(last.get("ts"))
+            except Exception:
+                last_moment = None
+            if last_moment is not None:
+                try:
+                    elapsed = (moment - last_moment).total_seconds()
+                except Exception:
+                    elapsed = None
+                if (elapsed is not None and
+                        elapsed < SNAPSHOT_HISTORY_INTERVAL_SECONDS):
+                    return False
+    entry = data_governance.governance_history_entry(
+        storage, "snapshot", ts=moment, freed_bytes=0)
+    try:
+        data_governance.append_governance_history(state_dir, entry)
+    except Exception:
+        return False
+    return True
+
+
+def _record_cleanup_history(
+        state_dir: Any, before_storage: Any, now: Any, summary: Dict[str, Any],
+) -> bool:
+    """Append a ``cleanup`` entry when the just-finished run changed storage."""
+    if not isinstance(before_storage, dict):
+        return False
+    try:
+        after_storage = data_governance.storage_snapshot(state_dir, now=now)
+    except Exception:
+        return False
+    changed = (
+        int(after_storage.get("totalBytes") or 0) !=
+        int(before_storage.get("totalBytes") or 0)
+        or int(summary.get("bytesSaved") or 0) != 0
+        or int(summary.get("governanceFreedBytes") or 0) != 0
+        or int(summary.get("approvalLogsArchived") or 0) != 0
+        or int(summary.get("approvalWorktreesArchived") or 0) != 0
+        or int(summary.get("logsArchived") or 0) != 0
+    )
+    if not changed:
+        return False
+    freed = max(
+        0,
+        int(before_storage.get("totalBytes") or 0) -
+        int(after_storage.get("totalBytes") or 0))
+    entry = data_governance.governance_history_entry(
+        after_storage, "cleanup", ts=now, freed_bytes=freed)
+    try:
+        data_governance.append_governance_history(state_dir, entry)
+    except Exception:
+        return False
+    return True
 
 
 def run_once(dry_run: bool = False, confirm: bool = False,
@@ -367,6 +509,13 @@ def run_once(dry_run: bool = False, confirm: bool = False,
         getter = _CONFIG.get("orchestration_getter")
         orchestration = getter() if callable(getter) else None
         lock = getattr(orchestration, "lock", None) if orchestration is not None else None
+        before_storage = None
+        if not dry_run:
+            try:
+                before_storage = data_governance.storage_snapshot(
+                    state_dir, now=now)
+            except Exception:
+                before_storage = None
         if lock is not None:
             lock.acquire()
         try:
@@ -393,6 +542,8 @@ def run_once(dry_run: bool = False, confirm: bool = False,
         _STATE["lastRunAt"] = now_text
         _STATE["lastReport"] = summary
         _STATE["lastError"] = "; ".join(summary.get("errors") or [])[:400]
+        if not dry_run:
+            _record_cleanup_history(state_dir, before_storage, now, summary)
         return summary
 
 
@@ -488,7 +639,8 @@ def start_background() -> bool:
         return True
 
 
-def handle_http(handler: Any, method: str, path: str) -> None:
+def handle_http(handler: Any, method: str, path: str,
+                now: Any = None) -> None:
     def send(payload: Dict[str, Any], status: int = 200) -> None:
         handler.send_json(payload, status)
 
@@ -507,8 +659,17 @@ def handle_http(handler: Any, method: str, path: str) -> None:
                     "not_configured", 503)
             with _LOCK:
                 state_dir = Path(_CONFIG["state_dir"])
-            storage = data_governance.storage_snapshot(state_dir)
-            send({"ok": True, "storage": storage})
+            storage = data_governance.storage_snapshot(state_dir, now=now)
+            try:
+                _record_snapshot_history(state_dir, storage, now=now)
+            except Exception:
+                pass
+            try:
+                history = data_governance.governance_history(
+                    state_dir, limit=SNAPSHOT_HISTORY_LIMIT)
+            except Exception:
+                history = []
+            send({"ok": True, "storage": storage, "history": history})
             return
         if method == "GET" and path in (
                 "/data/retention/settings", "/retention/settings"):

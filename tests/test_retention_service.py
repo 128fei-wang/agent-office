@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import data_governance
 import retention_service
 
 NOW_TEXT = "2026-12-18T12:00:00Z"
@@ -1028,6 +1029,478 @@ class RetentionSettingsTest(RetentionServiceTestBase):
             retention_service.effective_policy()
         self.assertEqual(ctx.exception.status, 503)
         self.assertEqual(ctx.exception.code, "not_configured")
+
+
+class ApprovalServiceTest(RetentionServiceTestBase):
+    def create_approval_db(self, rows):
+        path = self.state / "agent-office.db"
+        connection = sqlite3.connect(str(path))
+        connection.execute(
+            "CREATE TABLE runs (id TEXT PRIMARY KEY, status TEXT NOT NULL, "
+            "worktree_path TEXT, started_at TEXT)")
+        connection.executemany(
+            "INSERT INTO runs (id, status, worktree_path, started_at) "
+            "VALUES (?, ?, ?, ?)", rows)
+        connection.commit()
+        connection.close()
+        path.chmod(0o600)
+        return path
+
+    def prepare_approval_fixture(self):
+        worktree = self.state / "code" / "worktrees" / "cr-old"
+        (worktree / "web" / "node_modules").mkdir(parents=True, exist_ok=True)
+        (worktree / "a.txt").write_bytes(b"A" * 10)
+        (worktree / "web" / "node_modules" / "x").write_bytes(b"X" * 200000)
+        log = self.logs / "cr-old-agent.log"
+        log.write_bytes(b"L" * 20)
+        log.chmod(0o600)
+        self.create_approval_db([
+            ("run-old", "waiting_approval", str(worktree),
+             "2026-12-01T00:00:00Z"),
+        ])
+        return worktree, log
+
+    def test_run_once_dry_run_does_not_write_history_or_approval(self):
+        worktree, log = self.prepare_approval_fixture()
+        dry = retention_service.run_once(dry_run=True, now=NOW_TEXT)
+        self.assertTrue(dry["dryRun"])
+        self.assertEqual(dry["approvalLogsWouldArchive"], 1)
+        self.assertEqual(dry["approvalLogsArchived"], 0)
+        self.assertEqual(dry["approvalWorktreesWouldArchive"], 1)
+        self.assertEqual(dry["approvalWorktreesArchived"], 0)
+        self.assertEqual(dry["approvalLogsArchivePath"], "")
+        self.assertEqual(dry["approvalWorktreesArchivePath"], "")
+        self.assertGreater(dry["approvalWouldFreeBytes"], 0)
+        self.assertEqual(dry["approvalFreedBytes"], 0)
+        self.assertFalse(
+            (self.state / data_governance.GOVERNANCE_HISTORY_FILENAME)
+            .exists())
+        self.assertFalse((self.state / "archive").exists())
+        self.assertTrue(log.exists())
+        self.assertTrue((worktree / "a.txt").is_file())
+        self.assertEqual(
+            data_governance.load_governance_history(self.state), [])
+
+    def test_run_once_confirm_archives_approval_and_records_cleanup(self):
+        worktree, log = self.prepare_approval_fixture()
+        summary = retention_service.run_once(
+            dry_run=False, confirm=True, now=NOW_TEXT)
+        self.assertTrue(summary["ok"], summary["errors"])
+        self.assertEqual(summary["approvalLogsArchived"], 1)
+        self.assertEqual(summary["approvalLogsWouldArchive"], 0)
+        self.assertEqual(summary["approvalWorktreesArchived"], 1)
+        self.assertEqual(summary["approvalWorktreesWouldArchive"], 0)
+        self.assertEqual(
+            summary["approvalLogsArchivePath"],
+            "archive/logs-20261218T120000Z.tar.gz")
+        self.assertEqual(
+            summary["approvalWorktreesArchivePath"],
+            "archive/worktrees-20261218T120000Z.tar.gz")
+        self.assertTrue(
+            (self.state / summary["approvalLogsArchivePath"]).is_file())
+        self.assertTrue(
+            (self.state / summary["approvalWorktreesArchivePath"]).is_file())
+        self.assertGreater(summary["approvalFreedBytes"], 0)
+        self.assertEqual(summary["approvalWouldFreeBytes"], 0)
+        self.assertFalse(log.exists())
+        self.assertFalse(worktree.exists())
+
+        history_path = (
+            self.state / data_governance.GOVERNANCE_HISTORY_FILENAME)
+        self.assertTrue(history_path.is_file())
+        self.assertEqual(
+            stat.S_IMODE(history_path.stat().st_mode), 0o600)
+        entries = data_governance.load_governance_history(self.state)
+        self.assertEqual(len(entries), 1)
+        entry = entries[0]
+        self.assertEqual(entry["kind"], "cleanup")
+        self.assertEqual(entry["ts"], NOW_TEXT)
+        after = data_governance.storage_snapshot(
+            self.state, now=NOW_TEXT)
+        # The snapshot used for the entry is taken before the history file
+        # itself is written, so the metadata file is not part of its totals.
+        history_size = history_path.stat().st_size
+        self.assertEqual(
+            entry["totalBytes"], after["totalBytes"] - history_size)
+        self.assertEqual(
+            entry["totalFiles"], after["totalFiles"] - 1)
+        self.assertGreater(entry["freedBytes"], 0)
+        expected_categories = data_governance.storage_category_bytes(after)
+        if "other" in expected_categories:
+            expected_categories["other"] -= history_size
+        self.assertEqual(entry["categories"], expected_categories)
+        for key in ("worktrees", "logs", "archives", "evidence"):
+            self.assertIn(key, entry["categories"])
+
+    def test_run_once_confirm_no_change_does_not_record_cleanup(self):
+        empty_state = self.tmp / "empty-state"
+        empty_state.mkdir(mode=0o700)
+        env = {
+            "AO_RETENTION_ENABLED": "1",
+            "AO_RETENTION_KEEP_RUNS": "1",
+            "AO_RETENTION_INITIAL_DELAY_SEC": "9999",
+            "AO_RETENTION_INTERVAL_SEC": "21600",
+            "AO_RETENTION_LOG_MAX_BYTES": "1024",
+            "AO_RETENTION_LOG_BACKUPS": "2",
+        }
+        with mock.patch.dict(os.environ, env, clear=False):
+            retention_service.configure(
+                empty_state,
+                orchestration_getter=lambda: self.orchestration)
+        summary = retention_service.run_once(
+            dry_run=False, confirm=True, now=NOW_TEXT)
+        self.assertTrue(summary["ok"], summary["errors"])
+        self.assertEqual(summary["bytesSaved"], 0)
+        self.assertEqual(summary["governanceFreedBytes"], 0)
+        self.assertEqual(summary["logsArchived"], 0)
+        self.assertEqual(summary["approvalLogsArchived"], 0)
+        self.assertEqual(summary["approvalWorktreesArchived"], 0)
+        self.assertFalse(
+            (empty_state /
+             data_governance.GOVERNANCE_HISTORY_FILENAME).exists())
+        self.assertEqual(
+            data_governance.load_governance_history(empty_state), [])
+        self.assertFalse((empty_state / "archive").exists())
+
+    def test_summary_report_includes_approval_fields(self):
+        empty = retention_service._summary_report({})
+        for key in (
+                "approvalLogsArchived", "approvalLogsWouldArchive",
+                "approvalWorktreesArchived",
+                "approvalWorktreesWouldArchive",
+                "approvalFreedBytes", "approvalWouldFreeBytes"):
+            self.assertEqual(empty[key], 0, key)
+        self.assertEqual(empty["approvalLogsArchivePath"], "")
+        self.assertEqual(empty["approvalWorktreesArchivePath"], "")
+        summary = retention_service._summary_report({
+            "dryRun": False,
+            "approval": {
+                "logs": {
+                    "candidates": ["cr-old-agent.log"],
+                    "archived": 2,
+                    "wouldArchive": 0,
+                    "bytes": 100,
+                    "archivePath": "archive/logs-x.tar.gz",
+                    "archiveBytes": 80,
+                    "errors": [],
+                },
+                "worktrees": {
+                    "candidates": ["cr-old"],
+                    "archived": 1,
+                    "wouldArchive": 0,
+                    "bytes": 1000,
+                    "archivePath": "archive/worktrees-x.tar.gz",
+                    "archiveBytes": 300,
+                    "errors": [],
+                },
+            },
+        })
+        self.assertEqual(summary["approvalLogsArchived"], 2)
+        self.assertEqual(summary["approvalLogsWouldArchive"], 0)
+        self.assertEqual(summary["approvalWorktreesArchived"], 1)
+        self.assertEqual(summary["approvalWorktreesWouldArchive"], 0)
+        self.assertEqual(summary["approvalFreedBytes"], 700)
+        self.assertEqual(summary["approvalWouldFreeBytes"], 0)
+        self.assertEqual(
+            summary["approvalLogsArchivePath"], "archive/logs-x.tar.gz")
+        self.assertEqual(
+            summary["approvalWorktreesArchivePath"],
+            "archive/worktrees-x.tar.gz")
+        preview = retention_service._summary_report({
+            "dryRun": True,
+            "approval": {
+                "logs": {
+                    "candidates": ["cr-old-agent.log"],
+                    "wouldArchive": 1,
+                    "archived": 0,
+                    "bytes": 50,
+                    "archivePath": "",
+                    "archiveBytes": 0,
+                    "errors": [],
+                },
+                "worktrees": {
+                    "candidates": ["cr-old"],
+                    "wouldArchive": 1,
+                    "archived": 0,
+                    "bytes": 500,
+                    "archivePath": "",
+                    "archiveBytes": 0,
+                    "errors": [],
+                },
+            },
+        })
+        self.assertEqual(preview["approvalLogsWouldArchive"], 1)
+        self.assertEqual(preview["approvalWorktreesWouldArchive"], 1)
+        self.assertEqual(preview["approvalWouldFreeBytes"], 500)
+        self.assertEqual(preview["approvalFreedBytes"], 0)
+        self.assertEqual(preview["approvalLogsArchivePath"], "")
+        self.assertEqual(preview["approvalWorktreesArchivePath"], "")
+        clamped = retention_service._summary_report({
+            "approval": {
+                "worktrees": {
+                    "archived": 1,
+                    "bytes": 10,
+                    "archivePath": "archive/worktrees-small.tar.gz",
+                    "archiveBytes": 50,
+                },
+            },
+        })
+        self.assertEqual(clamped["approvalFreedBytes"], 0)
+
+    def test_handle_http_storage_history_and_throttle(self):
+        class Handler:
+            browser = True
+
+            def __init__(self):
+                self.sent = []
+
+            def send_json(self, payload, status=200):
+                self.sent.append((status, payload))
+
+            def read_json(self):
+                return {}
+
+        first = Handler()
+        retention_service.handle_http(
+            first, "GET", "/data/retention/storage",
+            now="2026-12-18T12:00:00Z")
+        status, payload = first.sent[-1]
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["ok"])
+        self.assertIn("history", payload)
+        self.assertEqual(len(payload["history"]), 1)
+        entry = payload["history"][0]
+        self.assertEqual(entry["ts"], "2026-12-18T12:00:00Z")
+        self.assertEqual(entry["kind"], "snapshot")
+        self.assertEqual(entry["freedBytes"], 0)
+        self.assertEqual(
+            entry["totalBytes"], payload["storage"]["totalBytes"])
+        self.assertEqual(
+            entry["totalFiles"], payload["storage"]["totalFiles"])
+        self.assertEqual(
+            entry["categories"],
+            data_governance.storage_category_bytes(payload["storage"]))
+        self.assertIn("evidence", entry["categories"])
+
+        throttled = Handler()
+        retention_service.handle_http(
+            throttled, "GET", "/data/retention/storage",
+            now="2026-12-18T12:00:30Z")
+        status, payload = throttled.sent[-1]
+        self.assertEqual(status, 200)
+        self.assertEqual(len(payload["history"]), 1)
+
+        after_window = Handler()
+        retention_service.handle_http(
+            after_window, "GET", "/data/retention/storage",
+            now="2026-12-18T12:05:00Z")
+        status, payload = after_window.sent[-1]
+        self.assertEqual(status, 200)
+        self.assertEqual(len(payload["history"]), 2)
+        self.assertEqual(
+            [item["ts"] for item in payload["history"]],
+            ["2026-12-18T12:00:00Z", "2026-12-18T12:05:00Z"])
+        self.assertTrue(all(
+            item["kind"] == "snapshot" for item in payload["history"]))
+
+        data_governance.append_governance_history(self.state, {
+            "ts": "2026-12-18T12:06:00Z",
+            "kind": "cleanup",
+            "totalBytes": 123,
+            "totalFiles": 2,
+            "freedBytes": 50,
+            "categories": {"logs": 10},
+        })
+        after_cleanup = Handler()
+        retention_service.handle_http(
+            after_cleanup, "GET", "/data/retention/storage",
+            now="2026-12-18T12:06:10Z")
+        status, payload = after_cleanup.sent[-1]
+        self.assertEqual(status, 200)
+        self.assertEqual(len(payload["history"]), 4)
+        self.assertEqual(
+            [item["kind"] for item in payload["history"]],
+            ["snapshot", "snapshot", "cleanup", "snapshot"])
+        timestamps = [item["ts"] for item in payload["history"]]
+        self.assertEqual(timestamps, sorted(timestamps))
+
+        with mock.patch.object(
+                data_governance, "append_governance_history",
+                side_effect=RuntimeError("history boom")):
+            failed = Handler()
+            retention_service.handle_http(
+                failed, "GET", "/data/retention/storage",
+                now="2026-12-19T00:00:00Z")
+        status, payload = failed.sent[-1]
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(len(payload["history"]), 4)
+
+    def test_record_snapshot_history_helper(self):
+        now = "2026-12-18T12:00:00Z"
+        storage = data_governance.storage_snapshot(self.state, now=now)
+        self.assertTrue(retention_service._record_snapshot_history(
+            self.state, storage, now=now))
+        self.assertFalse(retention_service._record_snapshot_history(
+            self.state, storage, now="2026-12-18T12:04:59Z"))
+        self.assertTrue(retention_service._record_snapshot_history(
+            self.state, storage, now="2026-12-18T12:05:00Z"))
+        entries = data_governance.load_governance_history(self.state)
+        self.assertEqual(len(entries), 2)
+        self.assertEqual(entries[0]["kind"], "snapshot")
+        self.assertEqual(entries[1]["ts"], "2026-12-18T12:05:00Z")
+
+
+class ApprovalSettingsTest(RetentionSettingsTest):
+    def test_approval_keys_defaults_bounds_and_validation(self):
+        payload = retention_service.retention_settings_payload()
+        self.assertEqual(payload["defaults"]["approvalLogArchiveDays"], 7)
+        self.assertEqual(
+            payload["defaults"]["approvalWorktreeArchiveDays"], 14)
+        self.assertEqual(
+            payload["bounds"]["approvalLogArchiveDays"], [0, 365])
+        self.assertEqual(
+            payload["bounds"]["approvalWorktreeArchiveDays"], [0, 365])
+        self.assertEqual(payload["effective"]["approvalLogArchiveDays"], 7)
+        self.assertEqual(
+            payload["effective"]["approvalWorktreeArchiveDays"], 14)
+
+        saved = retention_service.save_retention_settings(self.state, {
+            "approvalLogArchiveDays": 1,
+            "approvalWorktreeArchiveDays": 30,
+        })
+        self.assertEqual(saved["overrides"], {
+            "approvalLogArchiveDays": 1,
+            "approvalWorktreeArchiveDays": 30,
+        })
+        payload = retention_service.retention_settings_payload()
+        self.assertEqual(payload["overrides"], saved["overrides"])
+        self.assertEqual(payload["effective"]["approvalLogArchiveDays"], 1)
+        self.assertEqual(
+            payload["effective"]["approvalWorktreeArchiveDays"], 30)
+        status = retention_service.status_payload()
+        self.assertEqual(status["policy"]["approvalLogArchiveDays"], 1)
+        self.assertEqual(
+            status["policy"]["approvalWorktreeArchiveDays"], 30)
+        raw = json.loads(self.settings_path().read_text("utf-8"))
+        self.assertEqual(raw["version"], 1)
+        self.assertEqual(raw["overrides"], saved["overrides"])
+        self.assertEqual(
+            stat.S_IMODE(self.settings_path().stat().st_mode), 0o600)
+
+        retention_service.save_retention_settings(self.state, {
+            "approvalLogArchiveDays": 0,
+            "approvalWorktreeArchiveDays": 0,
+        })
+        payload = retention_service.retention_settings_payload()
+        self.assertEqual(payload["effective"]["approvalLogArchiveDays"], 0)
+        self.assertEqual(
+            payload["effective"]["approvalWorktreeArchiveDays"], 0)
+
+        retention_service.save_retention_settings(self.state, {
+            "approvalLogArchiveDays": 1,
+        })
+        before = self.settings_path().read_text("utf-8")
+        invalid_cases = []
+        for key in (
+                "approvalLogArchiveDays", "approvalWorktreeArchiveDays"):
+            for value in (-1, 366, "7", True, None, 1.5):
+                invalid_cases.append({key: value})
+        for bad in invalid_cases:
+            key = next(iter(bad))
+            with self.assertRaises(
+                    retention_service.RetentionServiceError) as ctx:
+                retention_service.save_retention_settings(self.state, bad)
+            self.assertEqual(ctx.exception.code, "invalid_settings", bad)
+            self.assertEqual(ctx.exception.status, 400, bad)
+            self.assertIn(key, str(ctx.exception), bad)
+        with self.assertRaises(
+                retention_service.RetentionServiceError) as ctx:
+            retention_service.save_retention_settings(
+                self.state, {"approvalLogArchiveDays": 366})
+        self.assertIn("365", str(ctx.exception))
+        self.assertEqual(self.settings_path().read_text("utf-8"), before)
+
+    def test_policy_from_env_reads_approval_keys(self):
+        env = {
+            "AO_RETENTION_APPROVAL_LOG_ARCHIVE_DAYS": "3",
+            "AO_RETENTION_APPROVAL_WORKTREE_ARCHIVE_DAYS": "9",
+        }
+        with mock.patch.dict(os.environ, env, clear=False):
+            policy = retention_service.policy_from_env()
+        self.assertEqual(policy["approvalLogArchiveDays"], 3)
+        self.assertEqual(policy["approvalWorktreeArchiveDays"], 9)
+        zero_env = {
+            "AO_RETENTION_APPROVAL_LOG_ARCHIVE_DAYS": "0",
+            "AO_RETENTION_APPROVAL_WORKTREE_ARCHIVE_DAYS": "0",
+        }
+        with mock.patch.dict(os.environ, zero_env, clear=False):
+            policy = retention_service.policy_from_env()
+        self.assertEqual(policy["approvalLogArchiveDays"], 0)
+        self.assertEqual(policy["approvalWorktreeArchiveDays"], 0)
+        negative_env = {
+            "AO_RETENTION_APPROVAL_LOG_ARCHIVE_DAYS": "-1",
+            "AO_RETENTION_APPROVAL_WORKTREE_ARCHIVE_DAYS": "abc",
+        }
+        with mock.patch.dict(os.environ, negative_env, clear=False):
+            policy = retention_service.policy_from_env()
+        self.assertEqual(policy["approvalLogArchiveDays"], 7)
+        self.assertEqual(policy["approvalWorktreeArchiveDays"], 14)
+
+    def test_http_settings_approval_keys_roundtrip(self):
+        class Handler:
+            browser = True
+
+            def __init__(self, body=None):
+                self.body = body or {}
+                self.sent = []
+
+            def send_json(self, payload, status=200):
+                self.sent.append((status, payload))
+
+            def read_json(self):
+                return self.body
+
+        handler = Handler()
+        retention_service.handle_http(
+            handler, "GET", "/data/retention/settings")
+        status, payload = handler.sent[-1]
+        self.assertEqual(status, 200)
+        settings = payload["settings"]
+        self.assertEqual(settings["defaults"]["approvalLogArchiveDays"], 7)
+        self.assertEqual(
+            settings["defaults"]["approvalWorktreeArchiveDays"], 14)
+        self.assertEqual(
+            settings["bounds"]["approvalLogArchiveDays"], [0, 365])
+        self.assertEqual(
+            settings["bounds"]["approvalWorktreeArchiveDays"], [0, 365])
+
+        post = Handler({"overrides": {"approvalLogArchiveDays": 1}})
+        retention_service.handle_http(
+            post, "POST", "/data/retention/settings")
+        status, payload = post.sent[-1]
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["settings"]["overrides"], {
+            "approvalLogArchiveDays": 1})
+        self.assertEqual(
+            payload["settings"]["effective"]["approvalLogArchiveDays"], 1)
+        self.assertEqual(
+            payload["settings"]["effective"]["approvalWorktreeArchiveDays"],
+            14)
+        for bad in (
+                {"overrides": {"approvalLogArchiveDays": -1}},
+                {"overrides": {"approvalLogArchiveDays": 366}},
+                {"overrides": {"approvalLogArchiveDays": "7"}},
+                {"overrides": {"approvalWorktreeArchiveDays": -1}},
+                {"overrides": {"approvalWorktreeArchiveDays": 366}},
+                {"overrides": {"approvalWorktreeArchiveDays": "14"}}):
+            handler = Handler(bad)
+            retention_service.handle_http(
+                handler, "POST", "/data/retention/settings")
+            status, payload = handler.sent[-1]
+            self.assertEqual(status, 400, bad)
+            self.assertEqual(payload["code"], "invalid_settings", bad)
+            self.assertIn("approval", payload["error"], bad)
 
 
 if __name__ == "__main__":
