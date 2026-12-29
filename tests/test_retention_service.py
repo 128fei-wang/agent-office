@@ -2,6 +2,7 @@
 import datetime
 import json
 import os
+import sqlite3
 import stat
 import tempfile
 import threading
@@ -38,7 +39,7 @@ class FakeOrchestration:
         return {"runs": ["reloaded"]}
 
 
-class RetentionServiceTest(unittest.TestCase):
+class RetentionServiceTestBase(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="ao-retention-service-"))
         self.state = self.tmp / "state"
@@ -81,6 +82,52 @@ class RetentionServiceTest(unittest.TestCase):
     def tearDown(self):
         retention_service._CONFIG.clear()
 
+    def settings_path(self):
+        return self.state / retention_service.RETENTION_SETTINGS_FILENAME
+
+    def create_evidence_db(self):
+        path = self.state / "agent-office.db"
+        connection = sqlite3.connect(str(path))
+        connection.execute(
+            "CREATE TABLE runs (id TEXT PRIMARY KEY, status TEXT NOT NULL)")
+        connection.execute(
+            "CREATE TABLE run_evidence ("
+            "id TEXT PRIMARY KEY, run_id TEXT NOT NULL, kind TEXT NOT NULL, "
+            "content TEXT, binary BLOB, collected_by TEXT, "
+            "created_at TEXT NOT NULL)")
+        connection.executemany(
+            "INSERT INTO runs (id, status) VALUES (?, ?)",
+            [("run-done", "done"), ("run-wait", "waiting_approval")])
+        connection.executemany(
+            "INSERT INTO run_evidence "
+            "(id, run_id, kind, content, binary, collected_by, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [
+                ("ev-old-1", "run-done", "diff", "a" * 100, None,
+                 "bridge", "2026-12-16T00:00:00Z"),
+                ("ev-old-2", "run-done", "diff", "b" * 20, None,
+                 "bridge", "2026-12-13T00:00:00Z"),
+                ("ev-fresh", "run-done", "diff", "f" * 10, None,
+                 "bridge", "2026-12-18T11:00:00Z"),
+                ("ev-wait", "run-wait", "diff", "w" * 30, None,
+                 "bridge", "2026-12-01T00:00:00Z"),
+            ])
+        connection.commit()
+        connection.close()
+        path.chmod(0o600)
+        return path
+
+    def evidence_ids(self):
+        connection = sqlite3.connect(str(self.state / "agent-office.db"))
+        try:
+            return [
+                row[0] for row in connection.execute(
+                    "SELECT id FROM run_evidence ORDER BY id")
+            ]
+        finally:
+            connection.close()
+
+class RetentionServiceTest(RetentionServiceTestBase):
     def test_status_reports_storage_and_disabled_thread(self):
         payload = retention_service.status_payload()
         self.assertTrue(payload["configured"])
@@ -306,6 +353,7 @@ class RetentionServiceTest(unittest.TestCase):
             "AO_RETENTION_BACKUP_KEEP_OTHERS": "4",
             "AO_RETENTION_BACKUP_MAX_AGE_DAYS": "21",
             "AO_RETENTION_BRIDGE_STATE_MAX_AGE_DAYS": "9",
+            "AO_RETENTION_EVIDENCE_KEEP_DAYS": "12",
         }
         with mock.patch.dict(os.environ, env, clear=False):
             policy = retention_service.policy_from_env()
@@ -315,15 +363,18 @@ class RetentionServiceTest(unittest.TestCase):
         self.assertEqual(policy["backupKeepOthers"], 4)
         self.assertEqual(policy["backupMaxAgeDays"], 21)
         self.assertEqual(policy["bridgeStateMaxAgeDays"], 9)
+        self.assertEqual(policy["evidenceKeepDays"], 12)
         self.assertIs(policy["vacuumDatabases"], True)
         negative = {
             "AO_RETENTION_ARCHIVE_KEEP_COUNT": "-1",
             "AO_RETENTION_BRIDGE_STATE_MAX_AGE_DAYS": "-5",
+            "AO_RETENTION_EVIDENCE_KEEP_DAYS": "-3",
         }
         with mock.patch.dict(os.environ, negative, clear=False):
             defaults = retention_service.policy_from_env()
         self.assertEqual(defaults["archiveKeepCount"], 20)
         self.assertEqual(defaults["bridgeStateMaxAgeDays"], 7)
+        self.assertEqual(defaults["evidenceKeepDays"], 14)
 
     def test_summary_report_includes_governance_fields(self):
         empty = retention_service._summary_report({})
@@ -332,6 +383,7 @@ class RetentionServiceTest(unittest.TestCase):
                 "archivesPruned", "archivesWouldPrune",
                 "backupsPruned", "backupsWouldPrune",
                 "bridgeStatesPruned", "bridgeStatesWouldPrune",
+                "evidencePruned", "evidenceWouldPrune",
                 "databasesVacuumed", "databaseBytesBefore",
                 "databaseBytesAfter"):
             self.assertEqual(empty[key], 0, key)
@@ -345,6 +397,7 @@ class RetentionServiceTest(unittest.TestCase):
                 },
                 "backups": {"deleted": ["c.gz"], "wouldDelete": 1},
                 "bridgeStates": {"deleted": [], "wouldDelete": 3},
+                "evidence": {"deleted": 3, "wouldDelete": 4},
                 "databases": {
                     "vacuumed": 2, "bytesBefore": 1000, "bytesAfter": 600,
                 },
@@ -358,6 +411,8 @@ class RetentionServiceTest(unittest.TestCase):
         self.assertEqual(summary["backupsWouldPrune"], 1)
         self.assertEqual(summary["bridgeStatesPruned"], 0)
         self.assertEqual(summary["bridgeStatesWouldPrune"], 3)
+        self.assertEqual(summary["evidencePruned"], 3)
+        self.assertEqual(summary["evidenceWouldPrune"], 4)
         self.assertEqual(summary["databasesVacuumed"], 2)
         self.assertEqual(summary["databaseBytesBefore"], 1000)
         self.assertEqual(summary["databaseBytesAfter"], 600)
@@ -547,6 +602,432 @@ class RetentionServiceTest(unittest.TestCase):
                 bad_handler, "POST", "/data/retention/run")
             mocked.assert_called_once_with(
                 dry_run=True, confirm=False, categories=None)
+
+
+class RetentionSettingsTest(RetentionServiceTestBase):
+    EXPOSED_KEYS = (
+        "keepRuns", "keepTasks", "keepDispatches", "keepMessages",
+        "keepQueue", "logKeepFiles", "logArchiveDays", "archiveKeepCount",
+        "archiveMaxAgeDays", "backupKeepUpdater", "backupKeepOthers",
+        "backupMaxAgeDays", "bridgeStateMaxAgeDays", "evidenceKeepDays",
+        "vacuumDatabases",
+    )
+    REQUIRED_KEYS = (
+        "keepRuns", "logKeepFiles", "logArchiveDays", "archiveKeepCount",
+        "archiveMaxAgeDays", "backupMaxAgeDays",
+        "bridgeStateMaxAgeDays", "evidenceKeepDays", "vacuumDatabases",
+    )
+
+    def test_settings_defaults_bounds_roundtrip_and_clear(self):
+        self.assertEqual(
+            retention_service.load_retention_settings(self.state),
+            {"overrides": {}})
+        payload = retention_service.retention_settings_payload()
+        self.assertEqual(payload["overrides"], {})
+        self.assertEqual(
+            payload["settingsPath"],
+            "data-retention-settings.json")
+        for key in self.REQUIRED_KEYS:
+            self.assertIn(key, payload["defaults"], key)
+            self.assertIn(key, payload["bounds"], key)
+        for key in self.EXPOSED_KEYS:
+            self.assertIn(key, payload["defaults"], key)
+            self.assertIn(key, payload["bounds"], key)
+        self.assertEqual(payload["defaults"]["evidenceKeepDays"], 14)
+        self.assertIs(payload["defaults"]["vacuumDatabases"], True)
+        self.assertEqual(
+            payload["bounds"]["evidenceKeepDays"], [1, 3650])
+        self.assertEqual(payload["bounds"]["archiveKeepCount"], [1, 500])
+        self.assertEqual(payload["bounds"]["archiveMaxAgeDays"], [1, 3650])
+        self.assertEqual(payload["bounds"]["backupMaxAgeDays"], [1, 3650])
+        self.assertEqual(
+            payload["bounds"]["bridgeStateMaxAgeDays"], [1, 365])
+        self.assertEqual(payload["bounds"]["backupKeepOthers"], [0, 50])
+        self.assertEqual(payload["bounds"]["keepRuns"][0], 0)
+        # Environment default (keepRuns=1) is part of the effective policy.
+        self.assertEqual(payload["effective"]["keepRuns"], 1)
+        self.assertEqual(payload["effective"]["evidenceKeepDays"], 14)
+        self.assertIs(payload["effective"]["vacuumDatabases"], True)
+
+        saved = retention_service.save_retention_settings(self.state, {
+            "keepRuns": 100,
+            "logKeepFiles": 50,
+            "logArchiveDays": 3,
+            "archiveKeepCount": 9,
+            "archiveMaxAgeDays": 30,
+            "backupMaxAgeDays": 21,
+            "bridgeStateMaxAgeDays": 5,
+            "evidenceKeepDays": 7,
+            "vacuumDatabases": False,
+            "unknownKey": 123,
+        })
+        expected = {
+            "keepRuns": 100,
+            "logKeepFiles": 50,
+            "logArchiveDays": 3,
+            "archiveKeepCount": 9,
+            "archiveMaxAgeDays": 30,
+            "backupMaxAgeDays": 21,
+            "bridgeStateMaxAgeDays": 5,
+            "evidenceKeepDays": 7,
+            "vacuumDatabases": False,
+        }
+        self.assertEqual(saved["overrides"], expected)
+        self.assertEqual(
+            retention_service.load_retention_settings(self.state),
+            {"overrides": expected})
+        settings_file = self.settings_path()
+        self.assertTrue(settings_file.is_file())
+        self.assertEqual(
+            stat.S_IMODE(settings_file.stat().st_mode), 0o600)
+        raw = json.loads(settings_file.read_text("utf-8"))
+        self.assertEqual(raw["version"], 1)
+        self.assertEqual(raw["overrides"], expected)
+
+        payload = retention_service.retention_settings_payload()
+        self.assertEqual(payload["overrides"], expected)
+        self.assertEqual(payload["effective"]["keepRuns"], 100)
+        self.assertEqual(payload["effective"]["logKeepFiles"], 50)
+        self.assertEqual(payload["effective"]["evidenceKeepDays"], 7)
+        self.assertIs(payload["effective"]["vacuumDatabases"], False)
+        self.assertEqual(payload["defaults"]["evidenceKeepDays"], 14)
+        status = retention_service.status_payload()
+        self.assertEqual(status["policy"]["keepRuns"], 100)
+        self.assertEqual(status["policy"]["evidenceKeepDays"], 7)
+
+        cleared = retention_service.save_retention_settings(self.state, {})
+        self.assertEqual(cleared["overrides"], {})
+        self.assertEqual(
+            retention_service.load_retention_settings(self.state),
+            {"overrides": {}})
+        payload = retention_service.retention_settings_payload()
+        self.assertEqual(payload["overrides"], {})
+        self.assertEqual(payload["effective"]["keepRuns"], 1)
+        self.assertEqual(payload["effective"]["evidenceKeepDays"], 14)
+        self.assertIs(payload["effective"]["vacuumDatabases"], True)
+        self.assertEqual(
+            stat.S_IMODE(self.settings_path().stat().st_mode), 0o600)
+
+    def test_settings_invalid_values_rejected_without_writing(self):
+        retention_service.save_retention_settings(
+            self.state, {"keepRuns": 42})
+        cases = [
+            {"keepRuns": "5"},
+            {"keepRuns": True},
+            {"keepRuns": -1},
+            {"keepRuns": 2147483648},
+            {"keepTasks": "5"},
+            {"keepDispatches": True},
+            {"keepMessages": "5"},
+            {"keepQueue": -1},
+            {"logKeepFiles": "10"},
+            {"logKeepFiles": -1},
+            {"logKeepFiles": True},
+            {"logArchiveDays": "7"},
+            {"logArchiveDays": -1},
+            {"logArchiveDays": True},
+            {"archiveKeepCount": 0},
+            {"archiveKeepCount": 501},
+            {"archiveKeepCount": True},
+            {"archiveKeepCount": "5"},
+            {"archiveMaxAgeDays": 0},
+            {"archiveMaxAgeDays": 3651},
+            {"archiveMaxAgeDays": True},
+            {"backupKeepUpdater": 0},
+            {"backupKeepUpdater": 11},
+            {"backupKeepOthers": -1},
+            {"backupKeepOthers": 51},
+            {"backupMaxAgeDays": 0},
+            {"backupMaxAgeDays": 3651},
+            {"backupMaxAgeDays": True},
+            {"bridgeStateMaxAgeDays": 0},
+            {"bridgeStateMaxAgeDays": 366},
+            {"bridgeStateMaxAgeDays": True},
+            {"evidenceKeepDays": 0},
+            {"evidenceKeepDays": 3651},
+            {"evidenceKeepDays": True},
+            {"evidenceKeepDays": "14"},
+            {"vacuumDatabases": 1},
+            {"vacuumDatabases": 0},
+            {"vacuumDatabases": "true"},
+            {"vacuumDatabases": None},
+        ]
+        for bad in cases:
+            key = next(iter(bad))
+            with self.assertRaises(
+                    retention_service.RetentionServiceError) as ctx:
+                retention_service.save_retention_settings(self.state, bad)
+            error = ctx.exception
+            self.assertEqual(error.code, "invalid_settings", key)
+            self.assertEqual(error.status, 400, key)
+            self.assertIn(key, str(error), key)
+        with self.assertRaises(
+                retention_service.RetentionServiceError) as ctx:
+            retention_service.save_retention_settings(self.state, ["bad"])
+        self.assertEqual(ctx.exception.code, "invalid_settings")
+        self.assertEqual(ctx.exception.status, 400)
+        # Include range details in the error message.
+        with self.assertRaises(
+                retention_service.RetentionServiceError) as ctx:
+            retention_service.save_retention_settings(
+                self.state, {"evidenceKeepDays": 9999})
+        self.assertIn("evidenceKeepDays", str(ctx.exception))
+        self.assertIn("3650", str(ctx.exception))
+        # Failed saves leave the previous settings untouched.
+        self.assertEqual(
+            retention_service.load_retention_settings(self.state),
+            {"overrides": {"keepRuns": 42}})
+
+    def test_settings_load_tolerates_corruption_and_unknown_fields(self):
+        path = self.settings_path()
+        cases = [
+            "{not valid json",
+            "[]",
+            json.dumps({"version": 1, "overrides": "bad"}),
+            json.dumps({"version": 99, "overrides": {"evidenceKeepDays": 5}}),
+        ]
+        for raw in cases:
+            path.write_text(raw, encoding="utf-8")
+            self.assertEqual(
+                retention_service.load_retention_settings(self.state),
+                {"overrides": {}}, raw)
+        path.write_text(json.dumps({
+            "version": 1,
+            "overrides": {
+                "evidenceKeepDays": 5,
+                "keepRuns": "bad",
+                "archiveKeepCount": 9999,
+                "vacuumDatabases": "yes",
+                "unknownKey": 7,
+            },
+        }), encoding="utf-8")
+        self.assertEqual(
+            retention_service.load_retention_settings(self.state),
+            {"overrides": {"evidenceKeepDays": 5}})
+        payload = retention_service.retention_settings_payload()
+        self.assertEqual(payload["overrides"], {"evidenceKeepDays": 5})
+        self.assertEqual(payload["effective"]["evidenceKeepDays"], 5)
+        status = retention_service.status_payload()
+        self.assertEqual(status["policy"]["evidenceKeepDays"], 5)
+
+    def test_effective_policy_applies_to_run_once_without_reconfigure(self):
+        self.create_evidence_db()
+        self.assertEqual(
+            retention_service.status_payload()["policy"]["evidenceKeepDays"],
+            14)
+        retention_service.save_retention_settings(
+            self.state, {"evidenceKeepDays": 1})
+        self.assertEqual(
+            retention_service.status_payload()["policy"]["evidenceKeepDays"],
+            1)
+        dry = retention_service.run_once(dry_run=True, now=NOW_TEXT)
+        self.assertTrue(dry["dryRun"])
+        self.assertEqual(dry["evidenceWouldPrune"], 2)
+        self.assertEqual(dry["evidencePruned"], 0)
+        self.assertEqual(dry["governanceWouldFreeBytes"], 120)
+        self.assertEqual(dry["governanceFreedBytes"], 0)
+        self.assertEqual(len(self.evidence_ids()), 4)
+
+        retention_service.save_retention_settings(
+            self.state, {"evidenceKeepDays": 14})
+        self.assertEqual(
+            retention_service.status_payload()["policy"]["evidenceKeepDays"],
+            14)
+        dry_again = retention_service.run_once(dry_run=True, now=NOW_TEXT)
+        self.assertEqual(dry_again["evidenceWouldPrune"], 0)
+        self.assertEqual(dry_again["evidencePruned"], 0)
+        self.assertEqual(dry_again["governanceWouldFreeBytes"], 0)
+        self.assertEqual(len(self.evidence_ids()), 4)
+
+        retention_service.save_retention_settings(
+            self.state, {"evidenceKeepDays": 1})
+        applied = retention_service.run_once(
+            dry_run=False, confirm=True, now=NOW_TEXT)
+        self.assertTrue(applied["ok"], applied["errors"])
+        self.assertEqual(applied["evidenceWouldPrune"], 0)
+        self.assertEqual(applied["evidencePruned"], 2)
+        self.assertGreaterEqual(applied["governanceFreedBytes"], 120)
+        self.assertEqual(
+            self.evidence_ids(), ["ev-fresh", "ev-wait"])
+
+    def test_summary_report_new_evidence_fields(self):
+        empty = retention_service._summary_report({})
+        self.assertEqual(empty["evidencePruned"], 0)
+        self.assertEqual(empty["evidenceWouldPrune"], 0)
+        summary = retention_service._summary_report({
+            "governance": {
+                "evidence": {"deleted": 4, "wouldDelete": 6},
+                "archives": {"deleted": [], "wouldDelete": 0},
+            },
+        })
+        self.assertEqual(summary["evidencePruned"], 4)
+        self.assertEqual(summary["evidenceWouldPrune"], 6)
+        missing_section = retention_service._summary_report({
+            "governance": {"archives": {"deleted": [], "wouldDelete": 0}},
+        })
+        self.assertEqual(missing_section["evidencePruned"], 0)
+        self.assertEqual(missing_section["evidenceWouldPrune"], 0)
+
+    def test_http_settings_routes_auth_validation_and_persistence(self):
+        class Handler:
+            browser = True
+
+            def __init__(self, body=None, error=None):
+                self.body = body if body is not None else {}
+                self.error = error
+                self.sent = []
+
+            def send_json(self, payload, status=200):
+                self.sent.append((status, payload))
+
+            def read_json(self):
+                if self.error is not None:
+                    raise self.error
+                return self.body
+
+        unauth_get = Handler()
+        unauth_get.browser = False
+        retention_service.handle_http(
+            unauth_get, "GET", "/data/retention/settings")
+        self.assertEqual(unauth_get.sent[-1][0], 401)
+        unauth_post = Handler({"overrides": {"keepRuns": 9}})
+        unauth_post.browser = False
+        retention_service.handle_http(
+            unauth_post, "POST", "/data/retention/settings")
+        self.assertEqual(unauth_post.sent[-1][0], 401)
+        self.assertEqual(
+            retention_service.load_retention_settings(self.state),
+            {"overrides": {}})
+
+        for path in ("/data/retention/settings", "/retention/settings"):
+            handler = Handler()
+            retention_service.handle_http(handler, "GET", path)
+            status, payload = handler.sent[-1]
+            self.assertEqual(status, 200, path)
+            self.assertTrue(payload["ok"])
+            settings = payload["settings"]
+            self.assertEqual(
+                set(settings),
+                {"overrides", "effective", "defaults", "bounds",
+                 "settingsPath"})
+            self.assertEqual(settings["overrides"], {})
+            self.assertEqual(settings["effective"]["evidenceKeepDays"], 14)
+            self.assertEqual(
+                settings["defaults"]["evidenceKeepDays"], 14)
+            self.assertEqual(
+                settings["bounds"]["evidenceKeepDays"], [1, 3650])
+
+        post = Handler({
+            "overrides": {
+                "keepRuns": 100, "evidenceKeepDays": 7,
+                "vacuumDatabases": False,
+            },
+        })
+        retention_service.handle_http(
+            post, "POST", "/data/retention/settings")
+        status, payload = post.sent[-1]
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["ok"])
+        settings = payload["settings"]
+        self.assertEqual(settings["overrides"], {
+            "keepRuns": 100, "evidenceKeepDays": 7,
+            "vacuumDatabases": False,
+        })
+        self.assertEqual(settings["effective"]["keepRuns"], 100)
+        self.assertEqual(settings["effective"]["evidenceKeepDays"], 7)
+        self.assertIs(settings["effective"]["vacuumDatabases"], False)
+        self.assertEqual(
+            stat.S_IMODE(self.settings_path().stat().st_mode), 0o600)
+
+        get_after = Handler()
+        retention_service.handle_http(
+            get_after, "GET", "/retention/settings")
+        status, payload = get_after.sent[-1]
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            payload["settings"]["overrides"], settings["overrides"])
+
+        clear = Handler({"overrides": {}})
+        retention_service.handle_http(
+            clear, "POST", "/retention/settings")
+        status, payload = clear.sent[-1]
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["settings"]["overrides"], {})
+        self.assertEqual(payload["settings"]["effective"]["keepRuns"], 1)
+        self.assertEqual(
+            payload["settings"]["effective"]["evidenceKeepDays"], 14)
+
+        invalid_cases = [
+            ({}, "overrides"),
+            ({"overrides": []}, "overrides"),
+            ([1, 2], "overrides"),
+            ({"overrides": {"evidenceKeepDays": 0}},
+             "evidenceKeepDays"),
+            ({"overrides": {"keepRuns": "bad"}}, "keepRuns"),
+            ({"overrides": {"vacuumDatabases": "yes"}},
+             "vacuumDatabases"),
+        ]
+        for body, needle in invalid_cases:
+            handler = Handler(body)
+            retention_service.handle_http(
+                handler, "POST", "/data/retention/settings")
+            status, payload = handler.sent[-1]
+            self.assertEqual(status, 400, body)
+            self.assertEqual(payload["code"], "invalid_settings", body)
+            self.assertIn(needle, payload["error"], body)
+
+        bad_json = Handler(error=ValueError("bad json"))
+        retention_service.handle_http(
+            bad_json, "POST", "/data/retention/settings")
+        status, payload = bad_json.sent[-1]
+        self.assertEqual(status, 400)
+        self.assertEqual(payload["code"], "bad_request")
+
+        # Existing routes remain available alongside the new ones.
+        old_retention = Handler()
+        retention_service.handle_http(
+            old_retention, "GET", "/data/retention")
+        self.assertEqual(old_retention.sent[-1][0], 200)
+        old_storage = Handler()
+        retention_service.handle_http(
+            old_storage, "GET", "/data/retention/storage")
+        self.assertEqual(old_storage.sent[-1][0], 200)
+        old_alias = Handler()
+        retention_service.handle_http(
+            old_alias, "GET", "/retention")
+        self.assertEqual(old_alias.sent[-1][0], 200)
+
+    def test_settings_routes_require_configuration(self):
+        class Handler:
+            browser = True
+
+            def send_json(self, payload, status=200):
+                self.sent.append((status, payload))
+
+            def read_json(self):
+                return {"overrides": {}}
+
+            def __init__(self):
+                self.sent = []
+
+        retention_service._CONFIG.clear()
+        get_handler = Handler()
+        retention_service.handle_http(
+            get_handler, "GET", "/data/retention/settings")
+        status, payload = get_handler.sent[-1]
+        self.assertEqual(status, 503)
+        self.assertEqual(payload["code"], "not_configured")
+        post_handler = Handler()
+        retention_service.handle_http(
+            post_handler, "POST", "/data/retention/settings")
+        status, payload = post_handler.sent[-1]
+        self.assertEqual(status, 503)
+        self.assertEqual(payload["code"], "not_configured")
+        with self.assertRaises(
+                retention_service.RetentionServiceError) as ctx:
+            retention_service.effective_policy()
+        self.assertEqual(ctx.exception.status, 503)
+        self.assertEqual(ctx.exception.code, "not_configured")
 
 
 if __name__ == "__main__":

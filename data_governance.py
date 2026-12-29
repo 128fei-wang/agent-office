@@ -22,10 +22,12 @@ GOVERNANCE_DEFAULTS = {
     "backupKeepOthers": 3,
     "backupMaxAgeDays": 14,
     "bridgeStateMaxAgeDays": 7,
+    "evidenceKeepDays": 14,
     "vacuumDatabases": True,
 }
 
-ACTIONABLE_CATEGORIES = ("archives", "backups", "bridgeState", "databases")
+ACTIONABLE_CATEGORIES = (
+    "archives", "backups", "bridgeState", "evidence", "databases")
 
 _TYPE_MASK = 0o170000
 _TYPE_DIR = 0o040000
@@ -44,6 +46,8 @@ _CATEGORY_SPECS = (
     ("deliveries", "交付物", False, ""),
     ("orchestration", "编排状态", True, "按保留策略归档 / 裁剪"),
     ("databases", "数据库", True, "清理后 VACUUM 回收空闲页"),
+    ("evidence", "运行证据", True,
+     "清理超期终态运行（done / failed）的 diff / 输出证据（保留待审批运行）"),
     ("bridgeState", "桥临时状态", True, "清理过期临时状态快照"),
     ("permissions", "权限审计", False, "哈希审计链只增不删"),
     ("other", "其它", False, ""),
@@ -189,6 +193,37 @@ def _permission_name(name):
     return name.startswith("agent-permissions") and name.endswith(".json")
 
 
+def _evidence_stats(root):
+    """Return (bytes, rows) for run_evidence in ``agent-office.db``.
+
+    Missing databases, missing tables and unreadable/corrupt files all
+    contribute zero; this helper never raises.
+    """
+    db_path = root / "agent-office.db"
+    if not _is_file(_lstat(db_path)):
+        return 0, 0
+    connection = None
+    try:
+        connection = sqlite3.connect(str(db_path), timeout=15)
+        row = connection.execute(
+            "SELECT COALESCE(SUM("
+            "LENGTH(CAST(content AS BLOB)) + "
+            "LENGTH(COALESCE(binary, X''))), 0), COUNT(*) "
+            "FROM run_evidence").fetchone()
+    except Exception:
+        return 0, 0
+    finally:
+        if connection is not None:
+            try:
+                connection.close()
+            except Exception:
+                pass
+    try:
+        return int(row[0] or 0), int(row[1] or 0)
+    except (IndexError, TypeError, ValueError):
+        return 0, 0
+
+
 def _category(key, label, actionable, hint):
     return {
         "key": key,
@@ -287,6 +322,11 @@ def storage_snapshot(state_dir, now=None):
                 db_consumed.add(sidecar)
     set_stats("databases", db_bytes, db_files, len(db_names))
 
+    # run_evidence rows live inside agent-office.db (already counted under
+    # databases); report them for visibility without double-counting totals.
+    evidence_bytes, evidence_rows = _evidence_stats(root)
+    set_stats("evidence", evidence_bytes, evidence_rows, evidence_rows)
+
     bridge_bytes = 0
     bridge_files = 0
     bridge_consumed = set()
@@ -360,8 +400,9 @@ def storage_snapshot(state_dir, now=None):
         entry["files"] = int(values["files"])
         entry["count"] = int(values["count"])
         categories.append(entry)
-        total_bytes += entry["bytes"]
-        total_files += entry["files"]
+        if key != "evidence":
+            total_bytes += entry["bytes"]
+            total_files += entry["files"]
     return {
         "generatedAt": _iso_utc(moment),
         "totalBytes": total_bytes,
@@ -400,6 +441,7 @@ _POLICY_RANGES = {
     "backupKeepOthers": (0, 50),
     "backupMaxAgeDays": (1, 3650),
     "bridgeStateMaxAgeDays": (1, 365),
+    "evidenceKeepDays": (1, 3650),
 }
 
 
@@ -451,6 +493,16 @@ def _empty_database_report():
         "skipped": 0,
         "bytesBefore": 0,
         "bytesAfter": 0,
+        "errors": [],
+    }
+
+
+def _empty_evidence_report():
+    return {
+        "candidates": 0,
+        "wouldDelete": 0,
+        "deleted": 0,
+        "bytes": 0,
         "errors": [],
     }
 
@@ -583,6 +635,86 @@ def _apply_bridge_states(root, policy, moment, dry_run):
     return report, freed
 
 
+def _apply_evidence(root, policy, moment, dry_run):
+    report = _empty_evidence_report()
+    db_path = root / "agent-office.db"
+    if not _is_file(_lstat(db_path)):
+        return report, 0
+    days = _bounded(
+        policy.get("evidenceKeepDays"),
+        GOVERNANCE_DEFAULTS["evidenceKeepDays"],
+        1, 3650)
+    cutoff = _iso_utc(
+        moment - datetime.timedelta(seconds=float(days) * 86400.0))
+    connection = None
+    try:
+        connection = sqlite3.connect(str(db_path), timeout=15)
+        table_rows = connection.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' "
+            "AND name IN ('run_evidence', 'runs')").fetchall()
+        tables = {str(row[0]) for row in table_rows}
+        if "run_evidence" not in tables:
+            return report, 0
+        size_sql = (
+            "COALESCE(LENGTH(CAST(e.content AS BLOB)) + "
+            "LENGTH(COALESCE(e.binary, X'')), 0)")
+        if "runs" in tables:
+            rows = connection.execute(
+                "SELECT e.id, " + size_sql + " FROM run_evidence e "
+                "LEFT JOIN runs r ON r.id = e.run_id "
+                "WHERE (r.status IN ('done', 'failed') OR r.id IS NULL) "
+                "AND e.created_at < ? ORDER BY e.id",
+                (cutoff,)).fetchall()
+        else:
+            rows = connection.execute(
+                "SELECT e.id, " + size_sql + " FROM run_evidence e "
+                "WHERE e.created_at < ? ORDER BY e.id",
+                (cutoff,)).fetchall()
+        ids = [str(row[0]) for row in rows]
+        total_bytes = sum(int(row[1] or 0) for row in rows)
+        report["candidates"] = len(ids)
+        report["bytes"] = int(total_bytes)
+        if dry_run:
+            report["wouldDelete"] = len(ids)
+            report["deleted"] = 0
+            return report, 0
+        report["wouldDelete"] = 0
+        if not ids:
+            report["deleted"] = 0
+            return report, 0
+        deleted = 0
+        for start in range(0, len(ids), 500):
+            chunk = ids[start:start + 500]
+            placeholders = ",".join("?" for _ in chunk)
+            cursor = connection.execute(
+                "DELETE FROM run_evidence WHERE id IN (%s)" % placeholders,
+                chunk)
+            if cursor.rowcount and cursor.rowcount > 0:
+                deleted += int(cursor.rowcount)
+            else:
+                deleted += len(chunk)
+        connection.commit()
+        report["deleted"] = deleted
+        return report, int(total_bytes)
+    except Exception as exc:
+        if connection is not None:
+            try:
+                connection.rollback()
+            except Exception:
+                pass
+        report["errors"].append(
+            "unable to clean run_evidence: %s" % _safe_error(exc))
+        report["wouldDelete"] = 0
+        report["deleted"] = 0
+        return report, 0
+    finally:
+        if connection is not None:
+            try:
+                connection.close()
+            except Exception:
+                pass
+
+
 def _apply_databases(root, policy, dry_run):
     report = _empty_database_report()
     if not _is_dir(_lstat(root)):
@@ -639,8 +771,9 @@ def apply_governance(
 
     ``categories`` restricts which actions run; ``None`` or an empty sequence
     runs all actionable categories (``archives``, ``backups``,
-    ``bridgeState``, ``databases``).  Errors in one step are captured and the
-    remaining steps continue.  ``dry_run`` never deletes or vacuums.
+    ``bridgeState``, ``evidence``, ``databases``).  Errors in one step are
+    captured and the remaining steps continue.  ``dry_run`` never deletes or
+    vacuums.
     """
     moment = _coerce_now(now)
     resolved = _resolve_policy(policy)
@@ -652,12 +785,14 @@ def apply_governance(
         "archives": _empty_delete_report(),
         "backups": _empty_delete_report(),
         "bridgeStates": _empty_delete_report(),
+        "evidence": _empty_evidence_report(),
         "databases": _empty_database_report(),
     }
     freed_by_section = {
         "archives": 0,
         "backups": 0,
         "bridgeStates": 0,
+        "evidence": 0,
         "databases": 0,
     }
 
@@ -669,9 +804,12 @@ def apply_governance(
             reports[report_key] = section
             freed_by_section[report_key] = int(freed or 0)
         except Exception as exc:
-            section = (
-                _empty_database_report()
-                if report_key == "databases" else _empty_delete_report())
+            if report_key == "databases":
+                section = _empty_database_report()
+            elif report_key == "evidence":
+                section = _empty_evidence_report()
+            else:
+                section = _empty_delete_report()
             section["errors"].append(
                 "%s governance failed: %s" % (
                     category, _safe_error(exc)))
@@ -688,17 +826,22 @@ def apply_governance(
         "bridgeState", "bridgeStates",
         lambda: _apply_bridge_states(root, resolved, moment, bool(dry_run)))
     run_section(
+        "evidence", "evidence",
+        lambda: _apply_evidence(root, resolved, moment, bool(dry_run)))
+    run_section(
         "databases", "databases",
         lambda: _apply_databases(root, resolved, bool(dry_run)))
 
     errors = []
-    for report_key in ("archives", "backups", "bridgeStates", "databases"):
+    for report_key in (
+            "archives", "backups", "bridgeStates", "evidence", "databases"):
         for message in reports[report_key].get("errors") or []:
             errors.append(str(message))
     would_free = (
         int(reports["archives"].get("bytes") or 0) +
         int(reports["backups"].get("bytes") or 0) +
-        int(reports["bridgeStates"].get("bytes") or 0)
+        int(reports["bridgeStates"].get("bytes") or 0) +
+        int(reports["evidence"].get("bytes") or 0)
     )
     if dry_run:
         freed = 0
@@ -711,6 +854,7 @@ def apply_governance(
         "archives": reports["archives"],
         "backups": reports["backups"],
         "bridgeStates": reports["bridgeStates"],
+        "evidence": reports["evidence"],
         "databases": reports["databases"],
         "freedBytes": int(freed),
         "wouldFreeBytes": int(would_free),

@@ -17,6 +17,29 @@ DEFAULT_INITIAL_DELAY_SECONDS = 300.0
 DEFAULT_INTERVAL_SECONDS = 21600.0
 MAX_REPORT_BYTES = 240000
 
+RETENTION_SETTINGS_FILENAME = "data-retention-settings.json"
+RETENTION_SETTINGS_VERSION = 1
+_MAX_POLICY_INT = 2147483647
+
+_POLICY_SETTING_BOUNDS = {
+    "keepRuns": (0, _MAX_POLICY_INT),
+    "keepTasks": (0, _MAX_POLICY_INT),
+    "keepDispatches": (0, _MAX_POLICY_INT),
+    "keepMessages": (0, _MAX_POLICY_INT),
+    "keepQueue": (0, _MAX_POLICY_INT),
+    "logKeepFiles": (0, _MAX_POLICY_INT),
+    "logArchiveDays": (0, _MAX_POLICY_INT),
+    "archiveKeepCount": (1, retention.MAX_ARCHIVE_KEEP_COUNT),
+    "archiveMaxAgeDays": (1, retention.MAX_ARCHIVE_MAX_AGE_DAYS),
+    "backupKeepUpdater": (1, retention.MAX_BACKUP_KEEP_UPDATER),
+    "backupKeepOthers": (0, retention.MAX_BACKUP_KEEP_OTHERS),
+    "backupMaxAgeDays": (1, retention.MAX_BACKUP_MAX_AGE_DAYS),
+    "bridgeStateMaxAgeDays": (1, retention.MAX_BRIDGE_STATE_MAX_AGE_DAYS),
+    "evidenceKeepDays": (1, retention.MAX_EVIDENCE_KEEP_DAYS),
+}
+_BOOL_SETTING_KEYS = ("vacuumDatabases",)
+_OVERRIDABLE_KEYS = tuple(_POLICY_SETTING_BOUNDS) + _BOOL_SETTING_KEYS
+
 _LOCK = threading.RLock()
 _CONFIG: Dict[str, Any] = {}
 _STATE: Dict[str, Any] = {
@@ -83,6 +106,7 @@ def policy_from_env() -> Dict[str, Any]:
         "backupKeepOthers": "AO_RETENTION_BACKUP_KEEP_OTHERS",
         "backupMaxAgeDays": "AO_RETENTION_BACKUP_MAX_AGE_DAYS",
         "bridgeStateMaxAgeDays": "AO_RETENTION_BRIDGE_STATE_MAX_AGE_DAYS",
+        "evidenceKeepDays": "AO_RETENTION_EVIDENCE_KEEP_DAYS",
     }
     for key, env_name in mapping.items():
         value = _env_int(env_name, None)
@@ -114,6 +138,137 @@ def is_configured() -> bool:
     return bool(_CONFIG.get("state_dir"))
 
 
+def _require_state_dir() -> Path:
+    if not is_configured():
+        raise RetentionServiceError(
+            "retention service is not configured", "not_configured", 503)
+    return Path(_CONFIG["state_dir"])
+
+
+def _settings_path(state_dir: Any) -> Path:
+    return Path(state_dir).expanduser() / RETENTION_SETTINGS_FILENAME
+
+
+def _validate_setting_value(key: str, value: Any) -> Any:
+    if key in _BOOL_SETTING_KEYS:
+        if not isinstance(value, bool):
+            raise RetentionServiceError(
+                "%s must be a boolean (true or false)" % key,
+                "invalid_settings", 400)
+        return value
+    minimum, maximum = _POLICY_SETTING_BOUNDS[key]
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise RetentionServiceError(
+            "%s must be an integer between %d and %d" % (
+                key, minimum, maximum),
+            "invalid_settings", 400)
+    if value < minimum or value > maximum:
+        raise RetentionServiceError(
+            "%s must be between %d and %d" % (key, minimum, maximum),
+            "invalid_settings", 400)
+    return int(value)
+
+
+def _clean_overrides(overrides: Any, strict: bool) -> Dict[str, Any]:
+    if not isinstance(overrides, dict):
+        if strict:
+            raise RetentionServiceError(
+                "overrides must be an object", "invalid_settings", 400)
+        return {}
+    cleaned: Dict[str, Any] = {}
+    for key, value in overrides.items():
+        if not isinstance(key, str) or key not in _OVERRIDABLE_KEYS:
+            continue
+        if strict:
+            cleaned[key] = _validate_setting_value(key, value)
+            continue
+        try:
+            cleaned[key] = _validate_setting_value(key, value)
+        except RetentionServiceError:
+            continue
+    return cleaned
+
+
+def load_retention_settings(state_dir: Any) -> Dict[str, Any]:
+    path = _settings_path(state_dir)
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return {"overrides": {}}
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError):
+        return {"overrides": {}}
+    if not isinstance(data, dict):
+        return {"overrides": {}}
+    version = data.get("version")
+    if isinstance(version, bool) or version not in (
+            None, RETENTION_SETTINGS_VERSION):
+        return {"overrides": {}}
+    overrides = data.get("overrides")
+    if not isinstance(overrides, dict):
+        return {"overrides": {}}
+    return {"overrides": _clean_overrides(overrides, strict=False)}
+
+
+def save_retention_settings(
+        state_dir: Any, overrides: Any) -> Dict[str, Any]:
+    if not isinstance(overrides, dict):
+        raise RetentionServiceError(
+            "overrides must be an object", "invalid_settings", 400)
+    cleaned = _clean_overrides(overrides, strict=True)
+    path = _settings_path(state_dir)
+    payload = {
+        "version": RETENTION_SETTINGS_VERSION,
+        "overrides": cleaned,
+    }
+    raw = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        retention._atomic_write_bytes(path, raw)
+    except OSError as exc:
+        raise RetentionServiceError(
+            "unable to write retention settings: %s" % (
+                exc.strerror or exc.__class__.__name__),
+            "settings_write_failed", 500)
+    return {"overrides": dict(cleaned)}
+
+
+def effective_policy() -> Dict[str, Any]:
+    state_dir = _require_state_dir()
+    policy = dict(_CONFIG.get("policy") or retention.DEFAULT_POLICY)
+    loaded = load_retention_settings(state_dir)
+    policy.update(loaded.get("overrides") or {})
+    return policy
+
+
+def _settings_defaults_payload() -> Dict[str, Any]:
+    defaults = dict(retention.DEFAULT_POLICY)
+    return {key: defaults[key] for key in _OVERRIDABLE_KEYS}
+
+
+def _settings_bounds_payload() -> Dict[str, Any]:
+    bounds = {
+        key: [minimum, maximum]
+        for key, (minimum, maximum) in _POLICY_SETTING_BOUNDS.items()
+    }
+    for key in _BOOL_SETTING_KEYS:
+        bounds[key] = [0, 1]
+    return bounds
+
+
+def retention_settings_payload() -> Dict[str, Any]:
+    state_dir = _require_state_dir()
+    loaded = load_retention_settings(state_dir)
+    return {
+        "overrides": dict(loaded.get("overrides") or {}),
+        "effective": effective_policy(),
+        "defaults": _settings_defaults_payload(),
+        "bounds": _settings_bounds_payload(),
+        "settingsPath": RETENTION_SETTINGS_FILENAME,
+    }
+
+
 def _summary_report(report: Dict[str, Any]) -> Dict[str, Any]:
     state = report.get("state") if isinstance(report.get("state"), dict) else {}
     logs = report.get("logs") if isinstance(report.get("logs"), list) else []
@@ -141,6 +296,9 @@ def _summary_report(report: Dict[str, Any]) -> Dict[str, Any]:
     bridge_states = (
         governance.get("bridgeStates")
         if isinstance(governance.get("bridgeStates"), dict) else {})
+    evidence = (
+        governance.get("evidence")
+        if isinstance(governance.get("evidence"), dict) else {})
     databases = (
         governance.get("databases")
         if isinstance(governance.get("databases"), dict) else {})
@@ -184,6 +342,8 @@ def _summary_report(report: Dict[str, Any]) -> Dict[str, Any]:
         "backupsWouldPrune": int(backups.get("wouldDelete") or 0),
         "bridgeStatesPruned": pruned_count(bridge_states),
         "bridgeStatesWouldPrune": int(bridge_states.get("wouldDelete") or 0),
+        "evidencePruned": pruned_count(evidence),
+        "evidenceWouldPrune": int(evidence.get("wouldDelete") or 0),
         "databasesVacuumed": int(databases.get("vacuumed") or 0),
         "databaseBytesBefore": int(databases.get("bytesBefore") or 0),
         "databaseBytesAfter": int(databases.get("bytesAfter") or 0),
@@ -203,7 +363,7 @@ def run_once(dry_run: bool = False, confirm: bool = False,
                 "confirmation_required", 400)
         state_dir = Path(_CONFIG["state_dir"])
         log_dir = Path(_CONFIG["log_dir"])
-        policy = dict(_CONFIG.get("policy") or retention.DEFAULT_POLICY)
+        policy = effective_policy()
         getter = _CONFIG.get("orchestration_getter")
         orchestration = getter() if callable(getter) else None
         lock = getattr(orchestration, "lock", None) if orchestration is not None else None
@@ -280,7 +440,7 @@ def status_payload() -> Dict[str, Any]:
             "dryRun": bool(_CONFIG.get("dry_run")),
             "intervalSeconds": float(_CONFIG.get("interval") or 0),
             "initialDelaySeconds": float(_CONFIG.get("initial_delay") or 0),
-            "policy": dict(_CONFIG.get("policy") or {}),
+            "policy": effective_policy(),
             "stateBytes": state_bytes,
             "logBytes": logs["bytes"],
             "logFileCount": logs["count"],
@@ -349,6 +509,29 @@ def handle_http(handler: Any, method: str, path: str) -> None:
                 state_dir = Path(_CONFIG["state_dir"])
             storage = data_governance.storage_snapshot(state_dir)
             send({"ok": True, "storage": storage})
+            return
+        if method == "GET" and path in (
+                "/data/retention/settings", "/retention/settings"):
+            send({"ok": True, "settings": retention_settings_payload()})
+            return
+        if method == "POST" and path in (
+                "/data/retention/settings", "/retention/settings"):
+            try:
+                body = handler.read_json()
+            except Exception:
+                raise RetentionServiceError(
+                    "请求体不是有效的 JSON", "bad_request", 400)
+            if not isinstance(body, dict):
+                raise RetentionServiceError(
+                    "request body must be an object with overrides",
+                    "invalid_settings", 400)
+            if "overrides" not in body or not isinstance(
+                    body.get("overrides"), dict):
+                raise RetentionServiceError(
+                    "overrides must be an object", "invalid_settings", 400)
+            state_dir = _require_state_dir()
+            save_retention_settings(state_dir, body.get("overrides"))
+            send({"ok": True, "settings": retention_settings_payload()})
             return
         if method == "POST" and path in ("/data/retention/run", "/retention/run"):
             try:
