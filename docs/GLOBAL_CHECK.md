@@ -719,6 +719,6 @@ bash scripts/deep-check.sh
 - 新增（2.28.0，治理三期）：waiting_approval 运行的日志/工作树自动归档（`approvalLogArchiveDays`/`approvalWorktreeArchiveDays`，tar.gz 校验后才删，保留分支）；`data-governance-history.json` 历史曲线 + storage 响应 `history` + run_once cleanup 记录；前端策略表单两字段与历史趋势区；`bridge.py` 未改动。
 - Python 全量（2026-12-29）：`python3 -m unittest discover -s tests` **1367 项 OK（690.215s）**（较 v2.27.0 +31：审批日志/工作树归档、历史曲线、策略新键、修复回归）。
 - 前端检查（2026-12-29）：`bash scripts/check-web.sh` 一次全绿（typecheck、**132 个测试文件 / 1749 项 Vitest**（+11）、lint OK、format:check、build、mock E2E + **20 套真实 bridge E2E**、EXIT=0）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
-- 三轮发布门禁（2026-12-29）：待回填。
+- 三轮发布门禁（最终提交 `470d2cd`）：`RELEASE GATE: PASS (2.28.0)` **3/3 轮**一次通过（约 55.0 分钟；S1 行数预算 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1367 项 OK 980.709s；S2 隔离 bridge 3/3 页面 2.5s；S5 安装副本 3/3 页面 2.0s；S6 三轮 1367 项 OK 714.248s / 693.360s / 704.547s（OK skipped=1）+ 45/45 浏览器自检页 59.0s / 63.3s / 65.7s；S8 health version=2.28.0 bootId=36badd6b；S9 通过）（首次运行在 S2–S4 全量阶段被上一会话关闭中断；清理孤儿测试进程与 TMPDIR 残留后以 nohup 分离重跑 3/3 通过）。
 - 部署与真实入口走查（2026-12-29）：待回填。
 - 2.28.0 尚未完成：待回填。
