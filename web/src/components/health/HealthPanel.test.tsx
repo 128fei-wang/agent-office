@@ -2,13 +2,19 @@ import { type ComponentProps } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
+  RetentionHistoryEntry,
   RetentionPolicySettings,
   RetentionRunReport,
   RetentionStorageSnapshot,
   WorktreeCleanupResponse
 } from '../../api/types';
 import { HealthPanel } from './HealthPanel';
-import { formatGeneratedAt, type HealthReport } from './healthUtils';
+import {
+  formatBytes,
+  formatGeneratedAt,
+  formatHistoryTime,
+  type HealthReport
+} from './healthUtils';
 
 const apiMocks = vi.hoisted(() => ({
   getRetentionStorage: vi.fn(),
@@ -85,6 +91,17 @@ function makeRunReport(overrides: Partial<RetentionRunReport> = {}): RetentionRu
   };
 }
 
+function makeHistoryEntry(overrides: Partial<RetentionHistoryEntry> = {}): RetentionHistoryEntry {
+  return {
+    ts: '2026-12-29T04:00:00Z',
+    kind: 'snapshot',
+    totalBytes: 2048,
+    totalFiles: 2,
+    freedBytes: 0,
+    ...overrides
+  };
+}
+
 function makeWorktreePreview(
   overrides: Partial<WorktreeCleanupResponse> = {}
 ): WorktreeCleanupResponse {
@@ -150,6 +167,8 @@ function makePolicySettings(
     backupMaxAgeDays: 14,
     bridgeStateMaxAgeDays: 7,
     evidenceKeepDays: 14,
+    approvalLogArchiveDays: 7,
+    approvalWorktreeArchiveDays: 14,
     vacuumDatabases: true
   };
   const bounds: Record<string, [number, number]> = {
@@ -160,7 +179,9 @@ function makePolicySettings(
     archiveMaxAgeDays: [1, 3650],
     backupMaxAgeDays: [1, 3650],
     bridgeStateMaxAgeDays: [1, 365],
-    evidenceKeepDays: [1, 3650]
+    evidenceKeepDays: [1, 3650],
+    approvalLogArchiveDays: [0, 365],
+    approvalWorktreeArchiveDays: [0, 365]
   };
   const baseOverrides = overrides.overrides ?? {};
   return {
@@ -254,7 +275,11 @@ function renderPanel(overrides: Partial<ComponentProps<typeof HealthPanel>> = {}
 
 beforeEach(() => {
   vi.resetAllMocks();
-  apiMocks.getRetentionStorage.mockResolvedValue({ ok: true, storage: makeStorage() });
+  apiMocks.getRetentionStorage.mockResolvedValue({
+    ok: true,
+    storage: makeStorage(),
+    history: []
+  });
   apiMocks.getRetentionStatus.mockResolvedValue({ ok: true, retention: { configured: true } });
   apiMocks.runRetention.mockResolvedValue({ ok: true, report: makePreviewReport() });
   apiMocks.cleanupWorkbenchWorktrees.mockResolvedValue(makeWorktreePreview());
@@ -1103,6 +1128,159 @@ describe('HealthPanel', () => {
     });
     await waitFor(() => expect(save).toBeEnabled());
     expect(save).not.toHaveAttribute('aria-busy');
+  });
+
+  it('策略表单显示并回填待验收归档两项（7/14），拦截非法值并只提交差异项', async () => {
+    renderPanel();
+    await screen.findByTestId('data-governance-total');
+    fireEvent.click(screen.getByTestId('data-governance-policy-open'));
+    const logInput = await screen.findByTestId('retention-policy-approvalLogArchiveDays');
+    const worktreeInput = screen.getByTestId('retention-policy-approvalWorktreeArchiveDays');
+    expect(logInput).toHaveValue('7');
+    expect(worktreeInput).toHaveValue('14');
+    expect(screen.getByText('待验收/审批日志归档天数（0=关闭）')).toBeInTheDocument();
+    expect(screen.getByText('待验收/审批工作树归档天数（0=关闭）')).toBeInTheDocument();
+
+    for (const raw of ['-1', '366']) {
+      fireEvent.change(logInput, { target: { value: raw } });
+      fireEvent.click(screen.getByTestId('retention-policy-save'));
+      const error = await screen.findByTestId('retention-policy-error');
+      expect(error).toHaveAttribute('role', 'alert');
+      expect(error).toHaveTextContent('不合法');
+    }
+    expect(apiMocks.setRetentionSettings).not.toHaveBeenCalled();
+
+    fireEvent.change(logInput, { target: { value: '3' } });
+    fireEvent.change(worktreeInput, { target: { value: '30' } });
+    fireEvent.click(screen.getByTestId('retention-policy-save'));
+    await waitFor(() =>
+      expect(apiMocks.setRetentionSettings).toHaveBeenCalledWith({
+        approvalLogArchiveDays: 3,
+        approvalWorktreeArchiveDays: 30
+      })
+    );
+  });
+
+  it('恢复默认同步回填待验收归档两项为 7/14 并提交空覆盖', async () => {
+    apiMocks.getRetentionSettings.mockResolvedValueOnce({
+      ok: true,
+      settings: makePolicySettings({
+        overrides: { approvalLogArchiveDays: 3, approvalWorktreeArchiveDays: 30 },
+        effective: { approvalLogArchiveDays: 3, approvalWorktreeArchiveDays: 30 }
+      })
+    });
+    renderPanel();
+    await screen.findByTestId('data-governance-total');
+    fireEvent.click(screen.getByTestId('data-governance-policy-open'));
+    const logInput = await screen.findByTestId('retention-policy-approvalLogArchiveDays');
+    const worktreeInput = screen.getByTestId('retention-policy-approvalWorktreeArchiveDays');
+    await waitFor(() => expect(logInput).toHaveValue('3'));
+    expect(worktreeInput).toHaveValue('30');
+
+    fireEvent.click(screen.getByTestId('retention-policy-reset'));
+    await waitFor(() => expect(apiMocks.setRetentionSettings).toHaveBeenCalledWith({}));
+    await waitFor(() =>
+      expect(screen.getByTestId('retention-policy-approvalLogArchiveDays')).toHaveValue('7')
+    );
+    expect(screen.getByTestId('retention-policy-approvalWorktreeArchiveDays')).toHaveValue('14');
+  });
+
+  it('治理历史为空（history 为空数组）时显示空态文案', async () => {
+    renderPanel();
+    await screen.findByTestId('data-governance-total');
+    const section = screen.getByTestId('data-governance-history-section');
+    expect(within(section).getByTestId('data-governance-history-empty')).toHaveTextContent(
+      '暂无治理历史'
+    );
+    expect(
+      within(section).queryByTestId('data-governance-history-summary')
+    ).not.toBeInTheDocument();
+    expect(screen.queryAllByTestId('data-governance-history-bar')).toHaveLength(0);
+  });
+
+  it('storage 响应缺少 history 字段时按空处理', async () => {
+    apiMocks.getRetentionStorage.mockResolvedValueOnce({ ok: true, storage: makeStorage() });
+    renderPanel();
+    await screen.findByTestId('data-governance-total');
+    expect(screen.getByTestId('data-governance-history-section')).toBeInTheDocument();
+    expect(screen.getByTestId('data-governance-history-empty')).toHaveTextContent('暂无治理历史');
+    expect(screen.queryAllByTestId('data-governance-history-bar')).toHaveLength(0);
+  });
+
+  it('治理历史非空时渲染摘要、最近 12 条升序迷你条与 cleanup 样式和 title', async () => {
+    const baseTs = Date.UTC(2026, 11, 29, 4, 0, 0);
+    const entries: RetentionHistoryEntry[] = Array.from({ length: 15 }, (_, index) =>
+      makeHistoryEntry({
+        ts: new Date(baseTs + index * 60_000).toISOString(),
+        kind: index === 12 ? 'cleanup' : 'snapshot',
+        totalBytes: (index + 1) * 1024,
+        totalFiles: index + 1,
+        freedBytes: index === 12 ? 2048 : 0
+      })
+    );
+    apiMocks.getRetentionStorage.mockResolvedValueOnce({
+      ok: true,
+      storage: makeStorage(),
+      history: entries
+    });
+    renderPanel();
+    await screen.findByTestId('data-governance-total');
+    const section = screen.getByTestId('data-governance-history-section');
+    const summary = within(section).getByTestId('data-governance-history-summary');
+    expect(summary).toHaveTextContent(
+      '共 15 条记录：最近 15 KB，较最早 +14 KB（+1400%）；最近清理释放 2 KB'
+    );
+    expect(within(section).queryByTestId('data-governance-history-empty')).not.toBeInTheDocument();
+
+    const bars = within(section).getAllByTestId('data-governance-history-bar');
+    expect(bars).toHaveLength(12);
+    const visible = entries.slice(-12);
+    expect(bars[0].getAttribute('title')).toContain(formatHistoryTime(visible[0].ts));
+    expect(bars[0].getAttribute('title')).toContain(formatBytes(visible[0].totalBytes));
+    expect(bars[0].getAttribute('title')).not.toContain('清理释放');
+    expect(bars[bars.length - 1].getAttribute('title')).toContain(
+      formatHistoryTime(entries[14].ts)
+    );
+    expect(bars[bars.length - 1].style.height).toBe('100%');
+
+    const cleanupBar = bars.find((bar) => bar.classList.contains('is-cleanup'));
+    expect(cleanupBar).toBeDefined();
+    expect(cleanupBar?.getAttribute('title')).toContain(formatHistoryTime(entries[12].ts));
+    expect(cleanupBar?.getAttribute('title')).toContain(formatBytes(entries[12].totalBytes));
+    expect(cleanupBar?.getAttribute('title')).toContain('· 清理释放 2 KB');
+    expect(cleanupBar).toHaveAttribute('data-kind', 'cleanup');
+  });
+
+  it('预览与执行报告含审批归档字段时追加对应文案', async () => {
+    apiMocks.runRetention
+      .mockResolvedValueOnce({
+        ok: true,
+        report: makePreviewReport({
+          approvalLogsWouldArchive: 2,
+          approvalWorktreesWouldArchive: 1
+        })
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        report: makeRunReport({
+          approvalLogsArchived: 3,
+          approvalWorktreesArchived: 2
+        })
+      });
+    renderPanel();
+    await screen.findByTestId('data-governance-total');
+    fireEvent.click(screen.getByTestId('data-governance-preview'));
+    await waitFor(() =>
+      expect(screen.getByTestId('data-governance-report')).toHaveTextContent(
+        '预览：可释放 2 KB（归档 2、备份 1、桥状态 3）；日志将归档 4 个 / 轮转 5 个；审批日志将归档 2 个；审批工作树将归档 1 个'
+      )
+    );
+    fireEvent.click(screen.getByTestId('data-governance-run'));
+    await waitFor(() =>
+      expect(screen.getByTestId('data-governance-report')).toHaveTextContent(
+        '已释放 1 KB（归档 1、备份 1、桥状态 1、数据库 VACUUM 1：4 KB → 2 KB）；日志归档 2 个、轮转 3 个、审批日志归档 3 个、审批工作树归档 2 个'
+      )
+    );
   });
 
   it('留存策略加载失败只影响策略区，不阻塞快照与清理', async () => {

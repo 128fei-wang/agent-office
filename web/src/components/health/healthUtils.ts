@@ -1,5 +1,9 @@
 import { formatTime } from '../../utils/format';
-import type { RetentionPolicySettings, RetentionRunReport } from '../../api/types';
+import type {
+  RetentionHistoryEntry,
+  RetentionPolicySettings,
+  RetentionRunReport
+} from '../../api/types';
 
 export type HealthCheckStatus = 'ok' | 'warn' | 'error' | 'skip';
 
@@ -540,6 +544,16 @@ export const RETENTION_POLICY_NUMERIC_FIELDS: ReadonlyArray<RetentionPolicyField
     key: 'evidenceKeepDays',
     label: '运行证据保留天数',
     testId: 'retention-policy-evidenceKeepDays'
+  },
+  {
+    key: 'approvalLogArchiveDays',
+    label: '待验收/审批日志归档天数（0=关闭）',
+    testId: 'retention-policy-approvalLogArchiveDays'
+  },
+  {
+    key: 'approvalWorktreeArchiveDays',
+    label: '待验收/审批工作树归档天数（0=关闭）',
+    testId: 'retention-policy-approvalWorktreeArchiveDays'
   }
 ];
 
@@ -554,7 +568,14 @@ export const RETENTION_POLICY_FALLBACK_BOUNDS: Record<string, [number, number]> 
   archiveMaxAgeDays: [1, 3650],
   backupMaxAgeDays: [1, 3650],
   bridgeStateMaxAgeDays: [1, 365],
-  evidenceKeepDays: [1, 3650]
+  evidenceKeepDays: [1, 3650],
+  approvalLogArchiveDays: [0, 365],
+  approvalWorktreeArchiveDays: [0, 365]
+};
+
+export const RETENTION_POLICY_FALLBACK_DEFAULTS: Record<string, number> = {
+  approvalLogArchiveDays: 7,
+  approvalWorktreeArchiveDays: 14
 };
 
 export interface RetentionPolicyFormInput {
@@ -632,6 +653,8 @@ export function retentionPolicyFormFromSettings(
       values[field.key] = String(rawValue);
     } else if (typeof rawValue === 'string' && rawValue.trim()) {
       values[field.key] = rawValue.trim();
+    } else if (RETENTION_POLICY_FALLBACK_DEFAULTS[field.key] !== undefined) {
+      values[field.key] = String(RETENTION_POLICY_FALLBACK_DEFAULTS[field.key]);
     } else {
       values[field.key] = '';
     }
@@ -690,7 +713,11 @@ export function buildRetentionOverrides(
       delete overrides[field.key];
       continue;
     }
-    const defaultValue = defaults[field.key];
+    const rawDefault = defaults[field.key];
+    const defaultValue =
+      typeof rawDefault === 'number' && Number.isFinite(rawDefault)
+        ? rawDefault
+        : RETENTION_POLICY_FALLBACK_DEFAULTS[field.key];
     if (
       typeof defaultValue === 'number' &&
       Number.isFinite(defaultValue) &&
@@ -788,9 +815,17 @@ export function summarizeGovernanceReport(report: RetentionRunReport | null | un
     );
     const wouldArchive = pickNumber(report.logsWouldArchive);
     const rotated = pickNumber(report.logsRotated);
+    const approvalLogsWouldArchive = pickNumber(report.approvalLogsWouldArchive);
+    const approvalWorktreesWouldArchive = pickNumber(report.approvalWorktreesWouldArchive);
     text = `预览：可释放 ${formatBytes(bytes)}（归档 ${archives}、备份 ${backups}、桥状态 ${bridgeStates}）；日志将归档 ${wouldArchive} 个 / 轮转 ${rotated} 个`;
     if (evidenceWouldPrune > 0) {
       text += `；证据将清理 ${evidenceWouldPrune} 行`;
+    }
+    if (approvalLogsWouldArchive > 0) {
+      text += `；审批日志将归档 ${approvalLogsWouldArchive} 个`;
+    }
+    if (approvalWorktreesWouldArchive > 0) {
+      text += `；审批工作树将归档 ${approvalWorktreesWouldArchive} 个`;
     }
   } else {
     const bytes = pickNumber(report.governanceFreedBytes, governance?.freedBytes);
@@ -809,14 +844,76 @@ export function summarizeGovernanceReport(report: RetentionRunReport | null | un
     const evidencePruned = pickCount(report.evidencePruned, governance, 'evidence', 'deleted');
     const archived = pickNumber(report.logsArchived);
     const rotated = pickNumber(report.logsRotated);
+    const approvalLogsArchived = pickNumber(report.approvalLogsArchived);
+    const approvalWorktreesArchived = pickNumber(report.approvalWorktreesArchived);
     text = `已释放 ${formatBytes(bytes)}（归档 ${archives}、备份 ${backups}、桥状态 ${bridgeStates}、数据库 VACUUM ${vacuumed}：${formatBytes(before)} → ${formatBytes(after)}）；日志归档 ${archived} 个、轮转 ${rotated} 个`;
     if (evidencePruned > 0) {
       text += `、证据清理 ${evidencePruned} 行`;
+    }
+    if (approvalLogsArchived > 0) {
+      text += `、审批日志归档 ${approvalLogsArchived} 个`;
+    }
+    if (approvalWorktreesArchived > 0) {
+      text += `、审批工作树归档 ${approvalWorktreesArchived} 个`;
     }
   }
 
   if (errors.length > 0) {
     text += `；错误：${errors.join('；')}`;
+  }
+  return text;
+}
+
+export function formatHistoryTime(value: unknown): string {
+  const raw = typeof value === 'string' ? value.trim() : '';
+  if (!raw) return '';
+  const ts = Date.parse(raw);
+  if (!Number.isFinite(ts)) return raw;
+  const date = new Date(ts);
+  const pad = (part: number) => String(part).padStart(2, '0');
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function isCleanupHistoryEntry(entry: RetentionHistoryEntry): boolean {
+  return typeof entry.kind === 'string' && entry.kind.trim().toLowerCase() === 'cleanup';
+}
+
+export function summarizeGovernanceHistory(
+  history: readonly RetentionHistoryEntry[] | null | undefined
+): string {
+  if (!Array.isArray(history) || history.length === 0) return '暂无治理历史';
+  const entries = history.filter(
+    (entry): entry is RetentionHistoryEntry => entry !== null && typeof entry === 'object'
+  );
+  if (entries.length === 0) return '暂无治理历史';
+
+  const first = entries[0];
+  const last = entries[entries.length - 1];
+  const lastBytes = nonNegativeNumber(last.totalBytes);
+  let text: string;
+
+  if (entries.length === 1) {
+    text = `共 1 条记录：${formatBytes(lastBytes)}`;
+  } else {
+    const firstBytes = nonNegativeNumber(first.totalBytes);
+    const delta = lastBytes - firstBytes;
+    if (delta === 0) {
+      text = `共 ${entries.length} 条记录：最近 ${formatBytes(lastBytes)}，较最早 持平`;
+    } else {
+      const deltaText = delta > 0 ? `+${formatBytes(delta)}` : `-${formatBytes(Math.abs(delta))}`;
+      const pctRaw =
+        firstBytes > 0 ? Math.round((delta / firstBytes) * 100) : delta > 0 ? 100 : -100;
+      const pctText = pctRaw > 0 ? `+${pctRaw}%` : pctRaw < 0 ? `${pctRaw}%` : '0%';
+      text = `共 ${entries.length} 条记录：最近 ${formatBytes(lastBytes)}，较最早 ${deltaText}（${pctText}）`;
+    }
+  }
+
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    const entry = entries[index];
+    if (isCleanupHistoryEntry(entry)) {
+      text += `；最近清理释放 ${formatBytes(entry.freedBytes)}`;
+      break;
+    }
   }
   return text;
 }

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { api } from '../../api/client';
 import type {
+  RetentionHistoryEntry,
   RetentionPolicySettings,
   RetentionRunReport,
   RetentionStorageCategory,
@@ -17,6 +18,7 @@ import {
   formatGeneratedAt,
   formatHealthCounts,
   formatHealthDetails,
+  formatHistoryTime,
   normalizeCheckStatus,
   normalizeHealthReport,
   normalizeRetentionPolicySettings,
@@ -28,6 +30,7 @@ import {
   retentionPolicyFormFromSettings,
   sectionOverallStatus,
   sectionTitle,
+  summarizeGovernanceHistory,
   summarizeGovernanceReport,
   type HealthCheck,
   type HealthPanelProps,
@@ -120,6 +123,59 @@ function extractStorageSnapshot(payload: unknown): RetentionStorageSnapshot {
     totalFiles,
     categories
   };
+}
+
+function normalizeHistoryEntry(value: unknown): RetentionHistoryEntry | null {
+  const row = asRecord(value);
+  if (!row) return null;
+  const ts = typeof row.ts === 'string' ? row.ts.trim() : '';
+  if (!ts) return null;
+  const kind = typeof row.kind === 'string' && row.kind.trim() ? row.kind.trim() : 'snapshot';
+  const entry: RetentionHistoryEntry = {
+    ts,
+    kind,
+    totalBytes: readNumber(row.totalBytes),
+    totalFiles: readNumber(row.totalFiles)
+  };
+  if (row.freedBytes !== undefined) entry.freedBytes = readNumber(row.freedBytes);
+  const categories = asRecord(row.categories);
+  if (categories) {
+    const normalized: Record<string, number> = {};
+    for (const [key, value] of Object.entries(categories)) {
+      normalized[key] = readNumber(value);
+    }
+    entry.categories = normalized;
+  }
+  return entry;
+}
+
+function extractStorageHistory(payload: unknown): RetentionHistoryEntry[] {
+  const root = asRecord(payload);
+  if (!root) return [];
+  const storage = asRecord(root.storage);
+  const storageHistory =
+    storage && Array.isArray(storage.history) ? (storage.history as unknown[]) : [];
+  const raw = Array.isArray(root.history) ? root.history : storageHistory;
+  return raw
+    .map(normalizeHistoryEntry)
+    .filter((entry): entry is RetentionHistoryEntry => entry !== null);
+}
+
+function isCleanupEntry(entry: RetentionHistoryEntry): boolean {
+  return typeof entry.kind === 'string' && entry.kind.trim().toLowerCase() === 'cleanup';
+}
+
+function historyBarTitle(entry: RetentionHistoryEntry): string {
+  const parts = [formatHistoryTime(entry.ts), formatBytes(entry.totalBytes)];
+  if (isCleanupEntry(entry)) parts.push(`清理释放 ${formatBytes(entry.freedBytes)}`);
+  return parts.join(' · ');
+}
+
+function historyBarHeight(entry: RetentionHistoryEntry, maxBytes: number): string {
+  const bytes = Math.max(0, entry.totalBytes);
+  const ratio = maxBytes > 0 ? Math.min(1, bytes / maxBytes) : 0;
+  const pct = 12 + 88 * ratio;
+  return `${Math.round(pct * 10) / 10}%`;
 }
 
 function extractRetentionReport(payload: unknown): RetentionRunReport {
@@ -562,6 +618,7 @@ function PolicyGovernanceBlock({
 interface DataGovernanceSectionProps {
   headingId: string;
   snapshot: RetentionStorageSnapshot | null;
+  history: RetentionHistoryEntry[];
   loading: boolean;
   action: '' | 'preview' | 'run';
   error: string;
@@ -596,6 +653,7 @@ interface DataGovernanceSectionProps {
 function DataGovernanceSection({
   headingId,
   snapshot,
+  history,
   loading,
   action,
   error,
@@ -632,6 +690,11 @@ function DataGovernanceSection({
     if (!snapshot) return [];
     return [...snapshot.categories].sort((left, right) => right.bytes - left.bytes);
   }, [snapshot]);
+  const visibleHistory = useMemo(() => history.slice(-12), [history]);
+  const historyMaxBytes = useMemo(
+    () => visibleHistory.reduce((max, entry) => Math.max(max, entry.totalBytes), 0),
+    [visibleHistory]
+  );
 
   return (
     <section
@@ -690,6 +753,39 @@ function DataGovernanceSection({
           </ul>
         </div>
       ) : null}
+
+      <section
+        className="ao-health-governance-block"
+        data-testid="data-governance-history-section"
+        aria-label="治理历史"
+      >
+        <header className="ao-health-governance-block-head">
+          <h4>治理历史</h4>
+        </header>
+        {history.length === 0 ? (
+          <p className="ao-health-history-empty" data-testid="data-governance-history-empty">
+            暂无治理历史
+          </p>
+        ) : (
+          <>
+            <p className="ao-health-history-summary" data-testid="data-governance-history-summary">
+              {summarizeGovernanceHistory(history)}
+            </p>
+            <div className="ao-health-history-bars">
+              {visibleHistory.map((entry, index) => (
+                <span
+                  key={`${entry.ts}-${index}`}
+                  className={`ao-health-history-bar${isCleanupEntry(entry) ? ' is-cleanup' : ''}`}
+                  data-testid="data-governance-history-bar"
+                  data-kind={entry.kind}
+                  title={historyBarTitle(entry)}
+                  style={{ height: historyBarHeight(entry, historyMaxBytes) }}
+                />
+              ))}
+            </div>
+          </>
+        )}
+      </section>
 
       <div className="ao-health-governance-actions">
         <button
@@ -786,6 +882,7 @@ export function HealthPanel({
   const [refreshing, setRefreshing] = useState(false);
   const [localRefreshError, setLocalRefreshError] = useState('');
   const [storageSnapshot, setStorageSnapshot] = useState<RetentionStorageSnapshot | null>(null);
+  const [governanceHistory, setGovernanceHistory] = useState<RetentionHistoryEntry[]>([]);
   const [governanceLoading, setGovernanceLoading] = useState(false);
   const [governanceError, setGovernanceError] = useState('');
   const [governanceReportText, setGovernanceReportText] = useState('');
@@ -838,6 +935,7 @@ export function HealthPanel({
       if (!mountedRef.current || seq !== governanceSeqRef.current) return;
       if (storageResponse !== null && storageResponse !== undefined) {
         setStorageSnapshot(extractStorageSnapshot(storageResponse));
+        setGovernanceHistory(extractStorageHistory(storageResponse));
       }
     } catch {
       if (!mountedRef.current || seq !== governanceSeqRef.current) return;
@@ -1204,6 +1302,7 @@ export function HealthPanel({
           <DataGovernanceSection
             headingId={governanceHeadingId}
             snapshot={storageSnapshot}
+            history={governanceHistory}
             loading={governanceLoading}
             action={governanceAction}
             error={governanceError}

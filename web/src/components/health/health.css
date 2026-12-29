@@ -1185,3 +1185,49 @@
   background: var(--ao-success-soft);
   color: var(--ao-success);
 }
+
+/* 治理历史曲线（v2.28.0） */
+.ao-health-history-summary {
+  margin: 0;
+  color: var(--ao-text-2);
+  font-size: var(--ao-text-sm);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.ao-health-history-empty {
+  margin: 0;
+  padding: var(--ao-space-3);
+  border: 1px dashed var(--ao-border);
+  border-radius: var(--ao-radius-sm);
+  background: var(--ao-surface-muted);
+  color: var(--ao-muted);
+  font-size: var(--ao-text-sm);
+  line-height: 1.5;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.ao-health-history-bars {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--ao-space-1);
+  min-width: 0;
+  height: calc(var(--ao-space-6) * 4);
+  padding: var(--ao-space-2);
+  border: 1px solid var(--ao-border-soft);
+  border-radius: var(--ao-radius-sm);
+  background: var(--ao-surface-muted);
+}
+
+.ao-health-history-bar {
+  flex: 1 1 0;
+  min-width: 4px;
+  min-height: 4px;
+  border-radius: var(--ao-radius-sm) var(--ao-radius-sm) 0 0;
+  background: var(--ao-accent);
+}
+
+.ao-health-history-bar.is-cleanup {
+  background: var(--ao-success);
+}
