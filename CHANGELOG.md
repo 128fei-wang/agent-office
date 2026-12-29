@@ -1,5 +1,15 @@
 # Changelog
 
+## [2.28.0] - 2026-12-29
+
+### 治理三期：待验收/审批资源自动归档 + 治理历史曲线（v2.28.0）
+
+- **待验收/审批资源自动归档**：策略新增 `approvalLogArchiveDays`（默认 7，0..365，0=关闭）与 `approvalWorktreeArchiveDays`（默认 14，0..365，0=关闭）；仅针对 `runs.status = 'waiting_approval'` 且 `started_at` 超期的运行：① 其日志（`<worktree>-*`）打包为 `archive/logs-<stamp>.tar.gz`，校验成员与大小一致后才删除原日志；② 其工作树（仅限 `code/worktrees/` 之下）打包为 `archive/worktrees-<stamp>.tar.gz`（排除 `node_modules`/`__pycache__`/`.vite`/`dist`/`.git`/符号链接），校验通过后才移除目录，不删 git 分支、不调用 git；`dryRun` 零写入零删除；`apply_retention` 报告新增 `approval.{logs,worktrees}`，摘要新增 `approvalLogsArchived/…/approvalFreedBytes/approvalWouldFreeBytes/approval*ArchivePath`；`categories=["approval"]` 可单独执行、显式其它 categories 时跳过。
+- **治理历史曲线**：新增 `data-governance-history.json`（v1，0600，上限 90 条）；`GET /data/retention/storage` 节流记录 `snapshot` 条目（≥300s 或上次非 snapshot）并在响应返回 `history`（最近 30 条升序）；`run_once`（非 dryRun）在有变化时前后快照对比追加 `cleanup` 条目（`freedBytes`、清理后 `totalBytes/totalFiles`、`categories`）；dryRun 不写历史，历史写失败不影响清理。
+- **前端治理台**：策略表单新增两项（`retention-policy-approvalLogArchiveDays` / `retention-policy-approvalWorktreeArchiveDays`）；新增治理历史区（`data-governance-history-section`：摘要 + 最近 12 条迷你趋势条，cleanup 条目高亮并在 title 标注清理释放；空态）；报告文案追加审批日志/工作树归档数量；`bridge.py` 未改动。
+- **开发作业**：T2280-1、T2280-2 由 Claude Code Worker 并行完成；主线程在独立 worktree 复核并手动 merge。
+- **验证（2.28.0）**：待回填。
+
 ## [2.27.0] - 2026-12-29
 
 ### 治理二期：管控（v2.27.0）

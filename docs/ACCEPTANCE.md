@@ -60,6 +60,16 @@
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
 
+## 2.28.0 验收证据（2026-12-29）
+
+- **待验收/审批资源自动归档**：`approvalLogArchiveDays`/`approvalWorktreeArchiveDays` 策略与校验；waiting_approval 运行识别；日志/工作树 tar.gz 归档（排除项、校验后删除、不删分支）；`apply_retention` 报告与摘要字段。
+- **治理历史**：`data-governance-history.json`（上限 90、0600）；storage 响应 `history` 与快照节流；`run_once` 清理前后快照与 `cleanup` 条目。
+- **前端治理台**：策略表单两个新字段；历史区摘要 + 迷你趋势条 + 空态；报告文案审批归档字段；CSS 仅用 `var(--ao-*)`；保留 v2.27 全部 testid。
+- **工作台作业**：T2280-1、T2280-2 由 Claude Code Worker 并行完成，主线程在独立 worktree 复测并手动 merge。
+- **独立复验（2026-12-29）**：待回填。
+- **发布门禁与部署**：待回填。
+- **尚未完成（如实列出）**：待回填。
+
 ## 2.27.0 验收证据（2026-12-29）
 
 - **留存策略可调**：`data-retention-settings.json` 覆盖项与校验；`retention_service` 有效策略（默认 ← env ← 设置覆盖）；`GET/POST /data/retention/settings`；`run_once` 即时生效。
