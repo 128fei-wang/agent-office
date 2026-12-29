@@ -2122,5 +2122,556 @@ class RetentionEvidenceIntegrationTest(RetentionTestBase):
         })
 
 
+class ApprovalArchiveTest(RetentionTestBase):
+    OLD = "2026-12-01T00:00:00Z"
+    FRESH = "2026-12-16T00:00:00Z"
+
+    @property
+    def now_epoch(self):
+        return datetime.datetime(
+            2026, 12, 18, 12, 0,
+            tzinfo=datetime.timezone.utc).timestamp()
+
+    def create_runs_db(self, rows):
+        path = self.state / "agent-office.db"
+        connection = sqlite3.connect(str(path))
+        connection.execute(
+            "CREATE TABLE runs (id TEXT PRIMARY KEY, status TEXT NOT NULL, "
+            "worktree_path TEXT, started_at TEXT)")
+        connection.executemany(
+            "INSERT INTO runs (id, status, worktree_path, started_at) "
+            "VALUES (?, ?, ?, ?)", rows)
+        connection.commit()
+        connection.close()
+        path.chmod(0o600)
+        return path
+
+    def add_run(self, run_id, status, worktree_path, started_at):
+        connection = sqlite3.connect(str(self.state / "agent-office.db"))
+        try:
+            connection.execute(
+                "INSERT INTO runs (id, status, worktree_path, started_at) "
+                "VALUES (?, ?, ?, ?)",
+                (run_id, status, worktree_path, started_at))
+            connection.commit()
+        finally:
+            connection.close()
+
+    def write_log(self, name, content, epoch=None):
+        path = self.logs / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+        path.chmod(0o600)
+        if epoch is not None:
+            os.utime(str(path), (epoch, epoch))
+        return path
+
+    def write_worktree_file(self, relative, content):
+        path = self.state / "code" / "worktrees" / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+        path.chmod(0o600)
+        return path
+
+    def test_policy_defaults_aliases_and_validation(self):
+        self.assertEqual(retention.DEFAULT_APPROVAL_LOG_ARCHIVE_DAYS, 7)
+        self.assertEqual(
+            retention.DEFAULT_APPROVAL_WORKTREE_ARCHIVE_DAYS, 14)
+        self.assertEqual(retention.MAX_APPROVAL_ARCHIVE_DAYS, 365)
+        self.assertEqual(
+            retention.DEFAULT_POLICY["approvalLogArchiveDays"], 7)
+        self.assertEqual(
+            retention.DEFAULT_POLICY["approvalWorktreeArchiveDays"], 14)
+        normalized = retention._normalize_policy({
+            "approval_log_archive_days": 0,
+            "approval_worktree_archive_days": 30,
+        })
+        self.assertEqual(normalized["approvalLogArchiveDays"], 0)
+        self.assertEqual(normalized["approvalWorktreeArchiveDays"], 30)
+        clamped = retention._normalize_policy({
+            "approvalLogArchiveDays": 9999,
+            "approvalWorktreeArchiveDays": 366,
+        })
+        self.assertEqual(clamped["approvalLogArchiveDays"], 365)
+        self.assertEqual(clamped["approvalWorktreeArchiveDays"], 365)
+        self.assertEqual(
+            retention._policy_json(normalized)["approvalLogArchiveDays"], 0)
+        for bad in (
+                {"approvalLogArchiveDays": -1},
+                {"approvalLogArchiveDays": True},
+                {"approvalLogArchiveDays": "7"},
+                {"approvalWorktreeArchiveDays": -1},
+                {"approvalWorktreeArchiveDays": True},
+                {"approvalWorktreeArchiveDays": "14"}):
+            with self.assertRaises(retention.RetentionError):
+                retention._normalize_policy(bad)
+
+    def test_approval_logs_candidates_dry_run_and_archive(self):
+        self.create_runs_db([
+            ("run-old", "waiting_approval", "/tmp/wt/cr-x", self.OLD),
+            ("run-fresh", "waiting_approval", "/tmp/wt/cr-new", self.FRESH),
+            ("run-done", "done", "/tmp/wt/cr-done", self.OLD),
+            ("run-running", "running", "/tmp/wt/cr-run", self.OLD),
+            ("run-empty", "waiting_approval", "", self.OLD),
+        ])
+        agent = self.write_log("cr-x-agent.log", b"A" * 30)
+        plain = self.write_log("cr-x.log", b"B" * 20)
+        fresh = self.write_log("cr-new-agent.log", b"N" * 10)
+        done = self.write_log("cr-done.log", b"D" * 10)
+        running = self.write_log("cr-run.log", b"R" * 10)
+        other = self.write_log("other.log", b"O" * 10)
+        crx_only = self.write_log("cr-x0.log", b"Z" * 7)
+        target = self.write_log("target.log", b"T" * 9)
+        link = self.logs / "cr-x-link.log"
+        os.symlink(str(target), str(link))
+        directory = self.logs / "cr-x-dir.log"
+        directory.mkdir()
+
+        dry = retention.archive_approval_logs(
+            self.state, self.logs, 7, now=self.now, dry_run=True)
+        self.assertEqual(
+            dry["candidates"], ["cr-x-agent.log", "cr-x.log"])
+        self.assertEqual(dry["wouldArchive"], 2)
+        self.assertEqual(dry["archived"], 0)
+        self.assertEqual(dry["bytes"], 50)
+        self.assertEqual(dry["archivePath"], "")
+        self.assertEqual(dry["archiveBytes"], 0)
+        self.assertEqual(dry["errors"], [])
+        self.assertFalse((self.state / "archive").exists())
+        for path in (agent, plain, fresh, done, running, other, crx_only,
+                     target):
+            self.assertTrue(path.exists())
+
+        report = retention.archive_approval_logs(
+            self.state, self.logs, 7, now=self.now)
+        self.assertEqual(report["candidates"], ["cr-x-agent.log", "cr-x.log"])
+        self.assertEqual(report["wouldArchive"], 0)
+        self.assertEqual(report["archived"], 2)
+        self.assertEqual(report["bytes"], 50)
+        self.assertEqual(report["errors"], [])
+        self.assertEqual(
+            report["archivePath"],
+            "archive/logs-20261218T120000Z.tar.gz")
+        archive_path = self.state / report["archivePath"]
+        self.assertTrue(archive_path.is_file())
+        self.assertEqual(report["archiveBytes"], archive_path.stat().st_size)
+        self.assertEqual(_mode(archive_path), 0o600)
+        self.assertEqual(_mode(self.state / "archive"), 0o700)
+        with tarfile.open(str(archive_path), "r:gz") as archive:
+            members = {
+                member.name: archive.extractfile(member).read()
+                for member in archive.getmembers()
+            }
+        self.assertEqual(members, {
+            "cr-x-agent.log": b"A" * 30,
+            "cr-x.log": b"B" * 20,
+        })
+        self.assertFalse(agent.exists())
+        self.assertFalse(plain.exists())
+        for path in (fresh, done, running, other, crx_only, target):
+            self.assertTrue(path.exists())
+        self.assertTrue(link.is_symlink())
+        self.assertTrue(directory.is_dir())
+
+    def test_approval_logs_zero_days_disabled_and_missing_db(self):
+        self.create_runs_db([
+            ("run-old", "waiting_approval", "/tmp/wt/cr-x", self.OLD),
+        ])
+        log = self.write_log("cr-x-agent.log", b"A" * 30)
+        disabled = retention.archive_approval_logs(
+            self.state, self.logs, 0, now=self.now)
+        self.assertEqual(disabled["candidates"], [])
+        self.assertEqual(disabled["wouldArchive"], 0)
+        self.assertEqual(disabled["archived"], 0)
+        self.assertEqual(disabled["bytes"], 0)
+        self.assertEqual(disabled["errors"], [])
+        self.assertFalse((self.state / "archive").exists())
+        self.assertTrue(log.exists())
+
+        # Missing table, missing columns and missing database stay empty.
+        (self.state / "agent-office.db").unlink()
+        missing = retention.archive_approval_logs(
+            self.state, self.logs, 7, now=self.now)
+        self.assertEqual(missing["candidates"], [])
+        self.assertEqual(missing["errors"], [])
+        connection = sqlite3.connect(str(self.state / "agent-office.db"))
+        connection.execute(
+            "CREATE TABLE runs (id TEXT PRIMARY KEY, status TEXT)")
+        connection.commit()
+        connection.close()
+        minimal = retention.archive_approval_logs(
+            self.state, self.logs, 7, now=self.now)
+        self.assertEqual(minimal["candidates"], [])
+        self.assertEqual(minimal["errors"], [])
+        self.assertEqual(
+            retention.archive_approval_worktrees(
+                self.state, 14, now=self.now)["candidates"],
+            [])
+
+        broken_path = self.state / "agent-office.db"
+        broken_path.write_bytes(b"not a sqlite database")
+        broken = retention.archive_approval_logs(
+            self.state, self.logs, 7, now=self.now)
+        self.assertEqual(broken["candidates"], [])
+        self.assertTrue(broken["errors"])
+        self.assertFalse((self.state / "archive").exists())
+        self.assertTrue(log.exists())
+
+    def test_approval_logs_verify_failure_keeps_originals(self):
+        self.create_runs_db([
+            ("run-old", "waiting_approval", "/tmp/wt/cr-x", self.OLD),
+        ])
+        log = self.write_log("cr-x-agent.log", b"A" * 30)
+        with mock.patch.object(
+                retention, "_verify_log_archive",
+                side_effect=retention.RetentionError(
+                    "simulated verify boom",
+                    code="log_archive_verify_failed")):
+            report = retention.archive_approval_logs(
+                self.state, self.logs, 7, now=self.now)
+        self.assertEqual(report["archived"], 0)
+        self.assertEqual(report["archivePath"], "")
+        self.assertEqual(report["archiveBytes"], 0)
+        self.assertTrue(any(
+            "simulated verify boom" in str(item)
+            for item in report["errors"]))
+        self.assertTrue(log.exists())
+        archive_dir = self.state / "archive"
+        self.assertTrue(
+            not archive_dir.exists() or list(archive_dir.iterdir()) == [])
+
+    def test_approval_worktrees_archive_exclusions_and_dry_run(self):
+        worktrees = self.state / "code" / "worktrees"
+        outside = self.tmp / "outside-wt"
+        other_sub = self.state / "code" / "other" / "cr-other"
+        for directory in (outside, other_sub):
+            directory.mkdir(parents=True, exist_ok=True)
+            (directory / "keep.txt").write_bytes(b"K" * 4)
+        cr_old = worktrees / "cr-old"
+        self.write_worktree_file("cr-old/a.txt", b"A" * 10)
+        self.write_worktree_file("cr-old/sub/b.txt", b"B" * 20)
+        self.write_worktree_file(
+            "cr-old/normal/sub2/deep.txt", b"E" * 5)
+        self.write_worktree_file(
+            "cr-old/web/node_modules/x", b"X" * 30)
+        self.write_worktree_file("cr-old/node_modules/y", b"Y" * 40)
+        self.write_worktree_file("cr-old/.git/config", b"G" * 50)
+        self.write_worktree_file("cr-old/sub/.git", b"H" * 60)
+        self.write_worktree_file("cr-old/dist/a.js", b"D" * 70)
+        self.write_worktree_file("cr-old/__pycache__/x.pyc", b"P" * 80)
+        self.write_worktree_file("cr-old/.vite/cache", b"V" * 15)
+        self.write_worktree_file(
+            "cr-old/sub/node_modules/n.txt", b"Q" * 25)
+        secret = self.tmp / "secret.txt"
+        secret.write_bytes(b"S" * 12)
+        os.symlink(str(secret), str(cr_old / "link.txt"))
+        outside_dir = self.tmp / "outside-dir"
+        outside_dir.mkdir()
+        (outside_dir / "o.txt").write_bytes(b"O" * 6)
+        os.symlink(str(outside_dir), str(cr_old / "linked-dir"))
+        self.write_worktree_file("cr-new/n.txt", b"N" * 10)
+        self.write_worktree_file("cr-done/d.txt", b"D" * 10)
+        os.symlink(str(outside), str(worktrees / "cr-link"))
+
+        self.create_runs_db([
+            ("run-old", "waiting_approval", str(cr_old), self.OLD),
+            ("run-fresh", "waiting_approval",
+             str(worktrees / "cr-new"), self.FRESH),
+            ("run-done", "done", str(worktrees / "cr-done"), self.OLD),
+            ("run-outside", "waiting_approval", str(outside), self.OLD),
+            ("run-other", "waiting_approval", str(other_sub), self.OLD),
+            ("run-missing", "waiting_approval",
+             str(worktrees / "cr-missing"), self.OLD),
+            ("run-link", "waiting_approval",
+             str(worktrees / "cr-link"), self.OLD),
+        ])
+        expected_total = 10 + 20 + 5 + 30 + 40 + 50 + 60 + 70 + 80 + 15 + 25
+        expected_members = {
+            "worktrees/cr-old/a.txt": b"A" * 10,
+            "worktrees/cr-old/sub/b.txt": b"B" * 20,
+            "worktrees/cr-old/normal/sub2/deep.txt": b"E" * 5,
+        }
+
+        dry = retention.archive_approval_worktrees(
+            self.state, 14, now=self.now, dry_run=True)
+        self.assertEqual(dry["candidates"], ["cr-old"])
+        self.assertEqual(dry["wouldArchive"], 1)
+        self.assertEqual(dry["archived"], 0)
+        self.assertEqual(dry["bytes"], expected_total)
+        self.assertEqual(dry["archivePath"], "")
+        self.assertEqual(dry["archiveBytes"], 0)
+        self.assertEqual(dry["errors"], [])
+        self.assertFalse((self.state / "archive").exists())
+        self.assertTrue(cr_old.is_dir())
+        self.assertTrue((cr_old / "a.txt").is_file())
+
+        report = retention.archive_approval_worktrees(
+            self.state, 14, now=self.now)
+        self.assertEqual(report["candidates"], ["cr-old"])
+        self.assertEqual(report["wouldArchive"], 0)
+        self.assertEqual(report["archived"], 1)
+        self.assertEqual(report["bytes"], expected_total)
+        self.assertEqual(report["errors"], [])
+        self.assertEqual(
+            report["archivePath"],
+            "archive/worktrees-20261218T120000Z.tar.gz")
+        archive_path = self.state / report["archivePath"]
+        self.assertTrue(archive_path.is_file())
+        self.assertEqual(report["archiveBytes"], archive_path.stat().st_size)
+        self.assertEqual(_mode(archive_path), 0o600)
+        with tarfile.open(str(archive_path), "r:gz") as archive:
+            members = {
+                member.name: archive.extractfile(member).read()
+                for member in archive.getmembers()
+            }
+        self.assertEqual(members, expected_members)
+        self.assertFalse(
+            any("node_modules" in name or ".git" in name or
+                "dist" in name or "__pycache__" in name or
+                ".vite" in name or "link" in name
+                for name in members))
+        self.assertFalse(cr_old.exists())
+        self.assertTrue(secret.exists())
+        self.assertTrue((outside / "keep.txt").exists())
+        self.assertTrue(other_sub.is_dir())
+        self.assertTrue((worktrees / "cr-new" / "n.txt").is_file())
+        self.assertTrue((worktrees / "cr-done" / "d.txt").is_file())
+        self.assertTrue((worktrees / "cr-link").is_symlink())
+
+    def test_approval_worktrees_zero_days_and_collision(self):
+        worktrees = self.state / "code" / "worktrees"
+        self.write_worktree_file("cr-old1/a.txt", b"A" * 10)
+        self.create_runs_db([
+            ("run-old1", "waiting_approval",
+             str(worktrees / "cr-old1"), self.OLD),
+        ])
+        disabled = retention.archive_approval_worktrees(
+            self.state, 0, now=self.now)
+        self.assertEqual(disabled["candidates"], [])
+        self.assertEqual(disabled["wouldArchive"], 0)
+        self.assertEqual(disabled["archived"], 0)
+        self.assertEqual(disabled["bytes"], 0)
+        self.assertEqual(disabled["errors"], [])
+        self.assertFalse((self.state / "archive").exists())
+        self.assertTrue((worktrees / "cr-old1" / "a.txt").is_file())
+
+        first = retention.archive_approval_worktrees(
+            self.state, 14, now=self.now)
+        self.assertEqual(first["candidates"], ["cr-old1"])
+        self.assertEqual(first["archived"], 1)
+        self.assertEqual(
+            first["archivePath"],
+            "archive/worktrees-20261218T120000Z.tar.gz")
+        self.assertFalse((worktrees / "cr-old1").exists())
+
+        self.write_worktree_file("cr-old2/b.txt", b"B" * 20)
+        self.add_run("run-old2", "waiting_approval",
+                     str(worktrees / "cr-old2"), self.OLD)
+        second = retention.archive_approval_worktrees(
+            self.state, 14, now=self.now)
+        self.assertEqual(second["candidates"], ["cr-old2"])
+        self.assertEqual(second["archived"], 1)
+        self.assertEqual(
+            second["archivePath"],
+            "archive/worktrees-20261218T120000Z-2.tar.gz")
+        first_path = self.state / first["archivePath"]
+        second_path = self.state / second["archivePath"]
+        self.assertTrue(first_path.is_file())
+        self.assertTrue(second_path.is_file())
+        with tarfile.open(str(first_path), "r:gz") as archive:
+            first_members = {
+                member.name: archive.extractfile(member).read()
+                for member in archive.getmembers()
+            }
+        with tarfile.open(str(second_path), "r:gz") as archive:
+            second_members = {
+                member.name: archive.extractfile(member).read()
+                for member in archive.getmembers()
+            }
+        self.assertEqual(first_members, {
+            "worktrees/cr-old1/a.txt": b"A" * 10})
+        self.assertEqual(second_members, {
+            "worktrees/cr-old2/b.txt": b"B" * 20})
+
+    def test_approval_worktrees_verify_failure_keeps_directory(self):
+        worktrees = self.state / "code" / "worktrees"
+        self.write_worktree_file("cr-old/a.txt", b"A" * 10)
+        self.create_runs_db([
+            ("run-old", "waiting_approval",
+             str(worktrees / "cr-old"), self.OLD),
+        ])
+        with mock.patch.object(
+                retention, "_verify_worktree_archive",
+                side_effect=retention.RetentionError(
+                    "worktree verify boom",
+                    code="approval_worktree_verify_failed")):
+            report = retention.archive_approval_worktrees(
+                self.state, 14, now=self.now)
+        self.assertEqual(report["archived"], 0)
+        self.assertEqual(report["archivePath"], "")
+        self.assertEqual(report["archiveBytes"], 0)
+        self.assertTrue(any(
+            "worktree verify boom" in str(item)
+            for item in report["errors"]))
+        self.assertTrue((worktrees / "cr-old" / "a.txt").is_file())
+        archive_dir = self.state / "archive"
+        self.assertTrue(
+            not archive_dir.exists() or list(archive_dir.iterdir()) == [])
+
+    def test_apply_retention_categories_and_approval_integration(self):
+        self.write_state({
+            "version": 1,
+            "runs": [
+                self.make_run(
+                    "run-old", "done", "2026-01-01T00:00:00Z"),
+                self.make_run(
+                    "run-recent", "running", "2026-12-01T00:00:00Z"),
+            ],
+            "tasks": [], "dispatches": [], "messages": [], "gates": [],
+            "handoffs": [], "coordinatorBindings": {}, "next": 1,
+        })
+        worktree = self.state / "code" / "worktrees" / "cr-old"
+        log = self.write_log("cr-old-agent.log", b"A" * 30)
+        self.write_worktree_file("cr-old/a.txt", b"A" * 10)
+        self.write_worktree_file("cr-old/web/node_modules/x", b"X" * 40)
+        self.create_runs_db([
+            ("run-old", "waiting_approval", str(worktree), self.OLD),
+        ])
+        archive_dir = self.state / "archive"
+        archive_dir.mkdir(mode=0o700, exist_ok=True)
+        old_archive = archive_dir / "release-old.tar.gz"
+        old_archive.write_bytes(b"o" * 30)
+        os.utime(str(old_archive), (self.now_epoch - 40 * 86400,
+                                    self.now_epoch - 40 * 86400))
+        new_archive = archive_dir / "release-new.tar.gz"
+        new_archive.write_bytes(b"n" * 20)
+        os.utime(str(new_archive), (self.now_epoch - 20 * 86400,
+                                    self.now_epoch - 20 * 86400))
+        policy = {
+            "keepRuns": 1,
+            "logMaxBytes": 100000,
+            "logBackups": 2,
+            "logKeepFiles": 100,
+            "logArchiveDays": 0,
+            "archiveKeepCount": 1,
+            "archiveMaxAgeDays": 10,
+            "approvalLogArchiveDays": 7,
+            "approvalWorktreeArchiveDays": 14,
+        }
+
+        databases_only = retention.apply_retention(
+            self.state, self.logs, policy=policy, now=self.now,
+            categories=["databases"])
+        self.assertTrue(databases_only["ok"], databases_only["errors"])
+        self.assertIn("approval", databases_only)
+        self.assertEqual(
+            databases_only["approval"]["logs"]["candidates"], [])
+        self.assertEqual(
+            databases_only["approval"]["worktrees"]["candidates"], [])
+        self.assertTrue(log.exists())
+        self.assertTrue(worktree.is_dir())
+        self.assertTrue(old_archive.exists())
+        self.assertEqual(
+            databases_only["governance"]["categories"], ["databases"])
+
+        approval_only = retention.apply_retention(
+            self.state, self.logs, policy=policy, now=self.now,
+            categories=["approval"])
+        self.assertTrue(approval_only["ok"], approval_only["errors"])
+        self.assertEqual(
+            approval_only["approval"]["logs"]["archived"], 1)
+        self.assertEqual(
+            approval_only["approval"]["logs"]["archivePath"],
+            "archive/logs-20261218T120000Z.tar.gz")
+        self.assertEqual(
+            approval_only["approval"]["worktrees"]["archived"], 1)
+        self.assertEqual(
+            approval_only["approval"]["worktrees"]["archivePath"],
+            "archive/worktrees-20261218T120000Z.tar.gz")
+        self.assertEqual(approval_only["approval"]["worktrees"]["bytes"], 50)
+        self.assertFalse(log.exists())
+        self.assertFalse(worktree.exists())
+        self.assertTrue(old_archive.exists())
+        self.assertTrue(new_archive.exists())
+        self.assertEqual(approval_only["governance"]["categories"], [])
+        self.assertEqual(
+            approval_only["governance"]["archives"]["candidates"], [])
+        self.assertEqual(
+            approval_only["governance"]["backups"]["candidates"], [])
+
+    def test_apply_retention_default_categories_and_zero_days(self):
+        self.write_state({
+            "version": 1,
+            "runs": [],
+            "tasks": [], "dispatches": [], "messages": [], "gates": [],
+            "handoffs": [], "coordinatorBindings": {}, "next": 1,
+        })
+        worktree = self.state / "code" / "worktrees" / "cr-old"
+        log = self.write_log("cr-old-agent.log", b"A" * 30)
+        self.write_worktree_file("cr-old/a.txt", b"A" * 10)
+        self.create_runs_db([
+            ("run-old", "waiting_approval", str(worktree), self.OLD),
+        ])
+        for categories in (None, []):
+            dry = retention.apply_retention(
+                self.state, self.logs, now=self.now,
+                dry_run=True, categories=categories)
+            self.assertTrue(dry["ok"], dry["errors"])
+            self.assertEqual(
+                dry["approval"]["logs"]["wouldArchive"], 1)
+            self.assertEqual(
+                dry["approval"]["logs"]["bytes"], 30)
+            self.assertEqual(
+                dry["approval"]["worktrees"]["wouldArchive"], 1)
+            self.assertEqual(
+                dry["approval"]["worktrees"]["bytes"], 10)
+        self.assertFalse((self.state / "archive").exists())
+        self.assertTrue(log.exists())
+        self.assertTrue(worktree.is_dir())
+
+        disabled = retention.apply_retention(
+            self.state, self.logs, now=self.now,
+            policy={
+                "approvalLogArchiveDays": 0,
+                "approvalWorktreeArchiveDays": 0,
+            })
+        self.assertTrue(disabled["ok"], disabled["errors"])
+        self.assertEqual(
+            disabled["approval"]["logs"]["candidates"], [])
+        self.assertEqual(
+            disabled["approval"]["worktrees"]["candidates"], [])
+        self.assertFalse((self.state / "archive").exists())
+        self.assertTrue(log.exists())
+        self.assertTrue(worktree.is_dir())
+
+    def test_apply_retention_approval_exception_is_isolated(self):
+        self.write_state({
+            "version": 1,
+            "runs": [
+                self.make_run(
+                    "run-old", "done", "2026-01-01T00:00:00Z"),
+                self.make_run(
+                    "run-recent", "running", "2026-12-01T00:00:00Z"),
+            ],
+            "tasks": [], "dispatches": [], "messages": [], "gates": [],
+            "handoffs": [], "coordinatorBindings": {}, "next": 1,
+        })
+        with mock.patch.object(
+                retention, "archive_approval_logs",
+                side_effect=RuntimeError("approval boom")):
+            report = retention.apply_retention(
+                self.state, self.logs,
+                policy={"keepRuns": 1}, now=self.now)
+        self.assertFalse(report["ok"])
+        self.assertIn("approval boom", " ".join(report["errors"]))
+        self.assertTrue(any(
+            detail.get("stage") == "approval"
+            for detail in report["errorDetails"]))
+        self.assertEqual(report["archivedRuns"], 1)
+        self.assertTrue(any(
+            "approval boom" in str(item)
+            for item in report["approval"]["logs"]["errors"]))
+
+
 if __name__ == "__main__":
     unittest.main()

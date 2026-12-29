@@ -15,6 +15,8 @@ import errno
 import fnmatch
 import json
 import os
+import shutil
+import sqlite3
 import stat
 import tarfile
 import tempfile
@@ -47,6 +49,8 @@ DEFAULT_BACKUP_KEEP_OTHERS = 3
 DEFAULT_BACKUP_MAX_AGE_DAYS = 14
 DEFAULT_BRIDGE_STATE_MAX_AGE_DAYS = 7
 DEFAULT_EVIDENCE_KEEP_DAYS = 14
+DEFAULT_APPROVAL_LOG_ARCHIVE_DAYS = 7
+DEFAULT_APPROVAL_WORKTREE_ARCHIVE_DAYS = 14
 MAX_ARCHIVE_KEEP_COUNT = 500
 MAX_ARCHIVE_MAX_AGE_DAYS = 3650
 MAX_BACKUP_KEEP_UPDATER = 10
@@ -54,7 +58,11 @@ MAX_BACKUP_KEEP_OTHERS = 50
 MAX_BACKUP_MAX_AGE_DAYS = 3650
 MAX_BRIDGE_STATE_MAX_AGE_DAYS = 365
 MAX_EVIDENCE_KEEP_DAYS = 3650
+MAX_APPROVAL_ARCHIVE_DAYS = 365
 MAX_LOG_FILES = 500
+APPROVAL_WORKTREE_EXCLUDED_NAMES = frozenset({
+    "node_modules", "__pycache__", ".vite", "dist", ".git",
+})
 
 DEFAULT_POLICY = {
     "keepRuns": DEFAULT_KEEP_RUNS,
@@ -75,6 +83,8 @@ DEFAULT_POLICY = {
     "backupMaxAgeDays": DEFAULT_BACKUP_MAX_AGE_DAYS,
     "bridgeStateMaxAgeDays": DEFAULT_BRIDGE_STATE_MAX_AGE_DAYS,
     "evidenceKeepDays": DEFAULT_EVIDENCE_KEEP_DAYS,
+    "approvalLogArchiveDays": DEFAULT_APPROVAL_LOG_ARCHIVE_DAYS,
+    "approvalWorktreeArchiveDays": DEFAULT_APPROVAL_WORKTREE_ARCHIVE_DAYS,
     "vacuumDatabases": True,
 }
 
@@ -137,6 +147,10 @@ _POLICY_ALIASES = {
     "bridgeStateMaxAgeDays": (
         "bridgeStateMaxAgeDays", "bridge_state_max_age_days"),
     "evidenceKeepDays": ("evidenceKeepDays", "evidence_keep_days"),
+    "approvalLogArchiveDays": (
+        "approvalLogArchiveDays", "approval_log_archive_days"),
+    "approvalWorktreeArchiveDays": (
+        "approvalWorktreeArchiveDays", "approval_worktree_archive_days"),
     "vacuumDatabases": ("vacuumDatabases", "vacuum_databases"),
 }
 
@@ -333,6 +347,12 @@ def _normalize_policy(policy: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
     normalized["evidenceKeepDays"] = _normalize_bounded_limit(
         normalized["evidenceKeepDays"], "evidenceKeepDays",
         1, MAX_EVIDENCE_KEEP_DAYS)
+    normalized["approvalLogArchiveDays"] = _normalize_bounded_limit(
+        normalized["approvalLogArchiveDays"], "approvalLogArchiveDays",
+        0, MAX_APPROVAL_ARCHIVE_DAYS)
+    normalized["approvalWorktreeArchiveDays"] = _normalize_bounded_limit(
+        normalized["approvalWorktreeArchiveDays"],
+        "approvalWorktreeArchiveDays", 0, MAX_APPROVAL_ARCHIVE_DAYS)
     normalized["vacuumDatabases"] = _normalize_bool(
         normalized["vacuumDatabases"])
     return normalized
@@ -2437,6 +2457,612 @@ def _normalize_log_dirs(log_dir: Any) -> List[Path]:
     )
 
 
+_APPROVAL_RUNS_COLUMNS = ("id", "worktree_path", "started_at")
+
+
+def _empty_approval_section_report() -> Dict[str, Any]:
+    return {
+        "candidates": [],
+        "wouldArchive": 0,
+        "archived": 0,
+        "bytes": 0,
+        "archivePath": "",
+        "archiveBytes": 0,
+        "errors": [],
+    }
+
+
+def _empty_approval_report() -> Dict[str, Any]:
+    return {
+        "logs": _empty_approval_section_report(),
+        "worktrees": _empty_approval_section_report(),
+    }
+
+
+def _approval_categories_selected(categories: Any) -> bool:
+    if categories is None:
+        return True
+    if isinstance(categories, str):
+        raw = categories.strip()
+        return not raw or raw == "approval"
+    if isinstance(categories, (list, tuple, set)):
+        items = [
+            item.strip() for item in categories
+            if isinstance(item, str) and item.strip()
+        ]
+        return (not items) or ("approval" in items)
+    return True
+
+
+def _load_waiting_approval_runs(
+        state_dir: Any, errors: List[str]) -> List[Dict[str, Any]]:
+    root = Path(os.fsdecode(state_dir)).expanduser()
+    db_path = root / "agent-office.db"
+    try:
+        info = db_path.lstat()
+    except OSError:
+        return []
+    if not stat.S_ISREG(info.st_mode):
+        return []
+    connection = None
+    rows: List[Any] = []
+    try:
+        connection = sqlite3.connect(str(db_path), timeout=15)
+        tables = {
+            str(row[0]) for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' "
+                "AND name = 'runs'").fetchall()
+        }
+        if "runs" not in tables:
+            return []
+        columns = {
+            str(row[1]) for row in connection.execute(
+                "PRAGMA table_info(runs)").fetchall()
+        }
+        if not set(_APPROVAL_RUNS_COLUMNS) <= columns:
+            return []
+        rows = connection.execute(
+            "SELECT id, worktree_path, started_at FROM runs "
+            "WHERE status = 'waiting_approval' ORDER BY id").fetchall()
+    except Exception as exc:
+        errors.append(
+            "unable to read waiting_approval runs: %s" %
+            _safe_exception_summary(exc))
+        return []
+    finally:
+        if connection is not None:
+            try:
+                connection.close()
+            except Exception:
+                pass
+    out: List[Dict[str, Any]] = []
+    for row in rows:
+        try:
+            row_id = "" if row[0] is None else str(row[0])
+            raw_path = row[1] if isinstance(row[1], str) else ""
+            started_raw = row[2]
+        except (IndexError, TypeError):
+            continue
+        out.append({
+            "id": row_id,
+            "worktree_path": raw_path,
+            "started_at": started_raw,
+        })
+    return out
+
+
+def _approval_run_candidates(
+        state_dir: Any, moment: datetime.datetime, days: int,
+        errors: List[str]) -> List[Dict[str, Any]]:
+    if int(days) <= 0:
+        return []
+    cutoff_seconds = float(days) * 86400.0
+    candidates: List[Dict[str, Any]] = []
+    seen: Set[Tuple[str, str]] = set()
+    for row in _load_waiting_approval_runs(state_dir, errors):
+        raw_path = row.get("worktree_path") or ""
+        if not isinstance(raw_path, str):
+            continue
+        trimmed = raw_path.strip()
+        if not trimmed:
+            continue
+        basename = os.path.basename(trimmed.rstrip("/"))
+        if not basename or basename in (".", ".."):
+            continue
+        started = _timestamp_epoch(row.get("started_at"))
+        if started is None:
+            continue
+        if moment.timestamp() - started < cutoff_seconds:
+            continue
+        token = (basename, trimmed)
+        if token in seen:
+            continue
+        seen.add(token)
+        candidates.append({
+            "id": row.get("id") or "",
+            "worktree_path": trimmed,
+            "basename": basename,
+            "startedAt": row.get("started_at"),
+        })
+    candidates.sort(key=lambda item: (item["basename"], item["id"]))
+    return candidates
+
+
+def _next_approval_archive_path(
+        archive_dir: Path, moment: datetime.datetime, prefix: str) -> Path:
+    stamp = _archive_stamp(moment)
+    candidate = archive_dir / ("%s-%s.tar.gz" % (prefix, stamp))
+    suffix = 2
+    while _lexists(candidate):
+        candidate = archive_dir / (
+            "%s-%s-%d.tar.gz" % (prefix, stamp, suffix))
+        suffix += 1
+    return candidate
+
+
+def _approval_log_dirs(state_dir: Any, log_dir: Any) -> List[Path]:
+    if log_dir is None:
+        return [
+            Path(os.fsdecode(state_dir)).expanduser() / "code" / "logs"
+        ]
+    return _normalize_log_dirs(log_dir)
+
+
+def _approval_archive_relative(final_path: Path, root: Path) -> str:
+    try:
+        return str(final_path.relative_to(root))
+    except ValueError:
+        return final_path.name
+
+
+def archive_approval_logs(
+        state_dir: Any,
+        log_dir: Any = None,
+        archive_days: Any = DEFAULT_APPROVAL_LOG_ARCHIVE_DAYS,
+        now: Any = None,
+        dry_run: bool = False,
+) -> Dict[str, Any]:
+    """Archive logs of long-waiting ``waiting_approval`` runs.
+
+    Candidates are regular files in ``log_dir`` named
+    ``<worktree-basename>-*`` for runs whose ``started_at`` is older than
+    ``archive_days`` days.  Files are packed into a verified private
+    ``archive/logs-<stamp>.tar.gz`` before the originals are unlinked.
+    """
+    report = _empty_approval_section_report()
+    if archive_days is None:
+        archive_days = DEFAULT_APPROVAL_LOG_ARCHIVE_DAYS
+    days = _normalize_bounded_limit(
+        archive_days, "approvalLogArchiveDays",
+        0, MAX_APPROVAL_ARCHIVE_DAYS)
+    moment = _coerce_now(now)
+    if days <= 0:
+        return report
+    errors: List[str] = report["errors"]
+    root = Path(os.fsdecode(state_dir)).expanduser()
+    candidates = _approval_run_candidates(root, moment, days, errors)
+    basenames = sorted({item["basename"] for item in candidates})
+    if not basenames:
+        return report
+    items_by_name: Dict[str, Dict[str, Any]] = {}
+    for directory in _approval_log_dirs(state_dir, log_dir):
+        try:
+            info = directory.lstat()
+        except OSError:
+            continue
+        if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+            continue
+        try:
+            names = sorted(entry.name for entry in directory.iterdir())
+        except OSError as exc:
+            errors.append("unable to list log directory %s: %s" % (
+                directory.name, _safe_exception_summary(exc)))
+            continue
+        for name in names:
+            if name in items_by_name:
+                continue
+            if not any(
+                    name.startswith(base + "-") or
+                    name.startswith(base + ".")
+                    for base in basenames):
+                continue
+            path = directory / name
+            try:
+                child_info = path.lstat()
+            except OSError:
+                continue
+            if (stat.S_ISLNK(child_info.st_mode) or
+                    not stat.S_ISREG(child_info.st_mode)):
+                continue
+            items_by_name[name] = {
+                "name": name,
+                "path": path,
+                "bytes": int(child_info.st_size),
+            }
+    archive_items = [items_by_name[name] for name in sorted(items_by_name)]
+    report["candidates"] = [item["name"] for item in archive_items]
+    report["bytes"] = sum(int(item["bytes"]) for item in archive_items)
+    if not archive_items:
+        return report
+    if dry_run:
+        report["wouldArchive"] = len(archive_items)
+        return report
+
+    archive_dir = root / ARCHIVE_DIR_NAME
+    expected_sizes = {
+        str(item["name"]): int(item["bytes"]) for item in archive_items
+    }
+    tmp_path: Optional[Path] = None
+    final_path: Optional[Path] = None
+    phase = "write"
+    try:
+        _ensure_private_dir(archive_dir, create=True)
+        planned = _next_approval_archive_path(archive_dir, moment, "logs")
+        fd, tmp_name = tempfile.mkstemp(
+            dir=str(archive_dir),
+            prefix="." + planned.name + ".",
+            suffix=".tmp",
+        )
+        os.close(fd)
+        tmp_path = Path(tmp_name)
+        os.chmod(str(tmp_path), 0o600)
+        _write_log_archive(tmp_path, archive_items)
+        os.chmod(str(tmp_path), 0o600)
+        _sync_file(tmp_path)
+        phase = "verify"
+        _verify_log_archive(tmp_path, expected_sizes)
+        phase = "publish"
+        _atomic_replace(str(tmp_path), str(planned))
+        tmp_path = None
+        try:
+            os.chmod(str(planned), 0o600)
+        except OSError:
+            pass
+        _fsync_directory(archive_dir)
+        final_path = planned
+    except Exception as exc:
+        if tmp_path is not None and _lexists(tmp_path):
+            try:
+                os.unlink(str(tmp_path))
+            except OSError:
+                pass
+        message = "approval log archive %s failed: %s" % (
+            "verification" if phase == "verify" else "write",
+            _safe_exception_summary(exc))
+        report["errors"].append(message)
+        report["wouldArchive"] = 0
+        report["archived"] = 0
+        report["archivePath"] = ""
+        report["archiveBytes"] = 0
+        return report
+
+    try:
+        archive_size = int(final_path.stat().st_size)
+    except OSError:
+        archive_size = 0
+    report["archivePath"] = _approval_archive_relative(final_path, root)
+    report["archiveBytes"] = archive_size
+    archived = 0
+    touched_dirs: Set[Path] = set()
+    for item in archive_items:
+        name = str(item["name"])
+        path = item["path"]
+        try:
+            os.unlink(str(path))
+        except FileNotFoundError:
+            archived += 1
+        except OSError as exc:
+            report["errors"].append(
+                "unable to remove archived log %s: %s" % (
+                    name, _safe_exception_summary(exc)))
+        else:
+            archived += 1
+            touched_dirs.add(path.parent)
+    for directory in touched_dirs:
+        try:
+            _fsync_directory(directory)
+        except OSError:
+            pass
+    report["archived"] = archived
+    return report
+
+
+def _approval_tree_bytes(worktree_dir: Path) -> int:
+    """Total original regular-file bytes without following symlinks."""
+    total = 0
+    stack = [worktree_dir]
+    while stack:
+        current = stack.pop()
+        try:
+            names = sorted(os.listdir(str(current)))
+        except OSError:
+            continue
+        for name in names:
+            child = current / name
+            try:
+                info = child.lstat()
+            except OSError:
+                continue
+            if stat.S_ISLNK(info.st_mode):
+                continue
+            if stat.S_ISDIR(info.st_mode):
+                stack.append(child)
+            elif stat.S_ISREG(info.st_mode):
+                total += int(info.st_size)
+    return total
+
+
+def _approval_worktree_members(
+        worktree_dir: Path, basename: str) -> List[Dict[str, Any]]:
+    members: List[Dict[str, Any]] = []
+    for current, dirnames, filenames in os.walk(
+            str(worktree_dir), topdown=True, followlinks=False):
+        current_path = Path(current)
+        kept_dirs = []
+        for name in sorted(dirnames):
+            child = current_path / name
+            try:
+                info = child.lstat()
+            except OSError:
+                continue
+            if name in APPROVAL_WORKTREE_EXCLUDED_NAMES:
+                continue
+            if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+                continue
+            kept_dirs.append(name)
+        dirnames[:] = kept_dirs
+        for name in sorted(filenames):
+            child = current_path / name
+            try:
+                info = child.lstat()
+            except OSError:
+                continue
+            if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+                continue
+            if name in APPROVAL_WORKTREE_EXCLUDED_NAMES:
+                continue
+            rel = child.relative_to(worktree_dir).as_posix()
+            members.append({
+                "name": "worktrees/%s/%s" % (basename, rel),
+                "path": child,
+                "bytes": int(info.st_size),
+            })
+    members.sort(key=lambda item: item["name"])
+    return members
+
+
+def _write_worktree_archive(
+        path: Path, items: Sequence[Mapping[str, Any]]) -> None:
+    with tarfile.open(str(path), "w:gz") as archive:
+        for item in items:
+            archive.add(
+                str(item["path"]),
+                arcname=str(item["name"]),
+                recursive=False,
+            )
+
+
+def _verify_worktree_archive(
+        path: Path, expected: Mapping[str, Mapping[str, Any]]) -> None:
+    try:
+        with tarfile.open(str(path), "r:gz") as archive:
+            members = archive.getmembers()
+            by_name: Dict[str, Any] = {}
+            for member in members:
+                if member.name in by_name:
+                    raise RetentionError(
+                        "approval worktree archive has duplicate member %s" %
+                        member.name,
+                        code="approval_worktree_verify_failed")
+                by_name[member.name] = member
+            if len(members) != len(expected):
+                raise RetentionError(
+                    "approval worktree archive member count mismatch "
+                    "(%d != %d)" % (len(members), len(expected)),
+                    code="approval_worktree_verify_failed")
+            if set(by_name) != set(expected):
+                raise RetentionError(
+                    "approval worktree archive member names mismatch",
+                    code="approval_worktree_verify_failed")
+            for name, item in expected.items():
+                member = by_name[name]
+                if not member.isreg():
+                    raise RetentionError(
+                        "approval worktree archive member %s is not a "
+                        "regular file" % name,
+                        code="approval_worktree_verify_failed")
+                if int(member.size) != int(item.get("bytes") or 0):
+                    raise RetentionError(
+                        "approval worktree archive member %s size mismatch" %
+                        name,
+                        code="approval_worktree_verify_failed")
+                extracted = archive.extractfile(member)
+                if extracted is None:
+                    raise RetentionError(
+                        "approval worktree archive member %s is unreadable" %
+                        name,
+                        code="approval_worktree_verify_failed")
+                try:
+                    with open(str(item["path"]), "rb") as source:
+                        while True:
+                            chunk = extracted.read(65536)
+                            if not chunk:
+                                break
+                            if source.read(len(chunk)) != chunk:
+                                raise RetentionError(
+                                    "approval worktree archive member %s "
+                                    "content mismatch" % name,
+                                    code="approval_worktree_verify_failed")
+                        if source.read(1):
+                            raise RetentionError(
+                                "approval worktree archive member %s "
+                                "content mismatch" % name,
+                                code="approval_worktree_verify_failed")
+                finally:
+                    try:
+                        extracted.close()
+                    except Exception:
+                        pass
+    except RetentionError:
+        raise
+    except (OSError, EOFError, tarfile.TarError) as exc:
+        raise RetentionError(
+            "unable to reopen approval worktree archive (%s)" %
+            _safe_exception_summary(exc),
+            code="approval_worktree_verify_failed")
+
+
+def archive_approval_worktrees(
+        state_dir: Any,
+        archive_days: Any = DEFAULT_APPROVAL_WORKTREE_ARCHIVE_DAYS,
+        now: Any = None,
+        dry_run: bool = False,
+) -> Dict[str, Any]:
+    """Archive worktrees of long-waiting ``waiting_approval`` runs.
+
+    Only existing directories whose real path is strictly inside
+    ``state_dir/code/worktrees`` are considered.  Excluded directories
+    (``node_modules``, ``__pycache__``, ``.vite``, ``dist``, ``.git``) and
+    symlinks are not packed.  The archive is verified (members and bytes)
+    before the candidate directories are removed.  Git is never invoked and
+    branches are left untouched.
+    """
+    report = _empty_approval_section_report()
+    if archive_days is None:
+        archive_days = DEFAULT_APPROVAL_WORKTREE_ARCHIVE_DAYS
+    days = _normalize_bounded_limit(
+        archive_days, "approvalWorktreeArchiveDays",
+        0, MAX_APPROVAL_ARCHIVE_DAYS)
+    moment = _coerce_now(now)
+    if days <= 0:
+        return report
+    errors: List[str] = report["errors"]
+    root = Path(os.fsdecode(state_dir)).expanduser()
+    candidates = _approval_run_candidates(root, moment, days, errors)
+    if not candidates:
+        return report
+    worktrees_root = root / "code" / "worktrees"
+    worktrees_real = os.path.realpath(str(worktrees_root))
+    selected: List[Dict[str, Any]] = []
+    seen_paths: Set[str] = set()
+    for run in candidates:
+        raw_path = run["worktree_path"]
+        candidate_path = Path(raw_path).expanduser()
+        if not candidate_path.is_absolute():
+            candidate_path = root / candidate_path
+        try:
+            info = candidate_path.lstat()
+        except OSError:
+            continue
+        if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+            continue
+        real_path = os.path.realpath(str(candidate_path))
+        if real_path == worktrees_real:
+            continue
+        try:
+            common = os.path.commonpath([worktrees_real, real_path])
+        except ValueError:
+            continue
+        if common != worktrees_real:
+            continue
+        if real_path in seen_paths:
+            continue
+        seen_paths.add(real_path)
+        real_dir = Path(real_path)
+        members = _approval_worktree_members(real_dir, run["basename"])
+        selected.append({
+            "path": real_dir,
+            "basename": run["basename"],
+            "members": members,
+            "bytes": _approval_tree_bytes(real_dir),
+        })
+    selected.sort(key=lambda item: item["basename"])
+    report["candidates"] = [item["basename"] for item in selected]
+    report["bytes"] = sum(int(item["bytes"]) for item in selected)
+    if not selected:
+        return report
+    if dry_run:
+        report["wouldArchive"] = len(selected)
+        return report
+
+    expected: Dict[str, Mapping[str, Any]] = {}
+    for item in selected:
+        for member in item["members"]:
+            expected[str(member["name"])] = member
+    archive_dir = root / ARCHIVE_DIR_NAME
+    tmp_path: Optional[Path] = None
+    final_path: Optional[Path] = None
+    phase = "write"
+    try:
+        _ensure_private_dir(archive_dir, create=True)
+        planned = _next_approval_archive_path(
+            archive_dir, moment, "worktrees")
+        fd, tmp_name = tempfile.mkstemp(
+            dir=str(archive_dir),
+            prefix="." + planned.name + ".",
+            suffix=".tmp",
+        )
+        os.close(fd)
+        tmp_path = Path(tmp_name)
+        os.chmod(str(tmp_path), 0o600)
+        _write_worktree_archive(tmp_path, [
+            member
+            for item in selected
+            for member in item["members"]
+        ])
+        os.chmod(str(tmp_path), 0o600)
+        _sync_file(tmp_path)
+        phase = "verify"
+        _verify_worktree_archive(tmp_path, expected)
+        phase = "publish"
+        _atomic_replace(str(tmp_path), str(planned))
+        tmp_path = None
+        try:
+            os.chmod(str(planned), 0o600)
+        except OSError:
+            pass
+        _fsync_directory(archive_dir)
+        final_path = planned
+    except Exception as exc:
+        if tmp_path is not None and _lexists(tmp_path):
+            try:
+                os.unlink(str(tmp_path))
+            except OSError:
+                pass
+        message = "approval worktree archive %s failed: %s" % (
+            "verification" if phase == "verify" else "write",
+            _safe_exception_summary(exc))
+        report["errors"].append(message)
+        report["wouldArchive"] = 0
+        report["archived"] = 0
+        report["archivePath"] = ""
+        report["archiveBytes"] = 0
+        return report
+
+    try:
+        archive_size = int(final_path.stat().st_size)
+    except OSError:
+        archive_size = 0
+    report["archivePath"] = _approval_archive_relative(final_path, root)
+    report["archiveBytes"] = archive_size
+    archived = 0
+    for item in selected:
+        try:
+            shutil.rmtree(str(item["path"]))
+        except OSError as exc:
+            report["errors"].append(
+                "unable to remove approval worktree %s: %s" % (
+                    item["basename"], _safe_exception_summary(exc)))
+        else:
+            archived += 1
+    try:
+        _fsync_directory(worktrees_root)
+    except OSError:
+        pass
+    report["archived"] = archived
+    return report
+
+
 def _empty_state_error_report(
         policy: Mapping[str, Any],
         dry_run: bool,
@@ -2606,6 +3232,47 @@ def apply_retention(
             if isinstance(detail, dict):
                 error_details.append(dict(detail))
 
+    approval_report = _empty_approval_report()
+    if _approval_categories_selected(categories):
+        try:
+            approval_logs_report = archive_approval_logs(
+                state_dir,
+                log_dir,
+                normalized["approvalLogArchiveDays"],
+                now=moment,
+                dry_run=dry_run,
+            )
+        except Exception as exc:
+            approval_logs_report = _empty_approval_section_report()
+            approval_logs_report["errors"].append(
+                "approval log archive failed: %s" %
+                _safe_exception_summary(exc))
+        approval_report["logs"] = approval_logs_report
+        try:
+            approval_worktrees_report = archive_approval_worktrees(
+                state_dir,
+                normalized["approvalWorktreeArchiveDays"],
+                now=moment,
+                dry_run=dry_run,
+            )
+        except Exception as exc:
+            approval_worktrees_report = _empty_approval_section_report()
+            approval_worktrees_report["errors"].append(
+                "approval worktree archive failed: %s" %
+                _safe_exception_summary(exc))
+        approval_report["worktrees"] = approval_worktrees_report
+        for section, code in (
+                (approval_logs_report, "approval_log_archive_failed"),
+                (approval_worktrees_report,
+                 "approval_worktree_archive_failed")):
+            for message in section.get("errors") or []:
+                errors.append(str(message))
+                error_details.append({
+                    "stage": "approval",
+                    "code": code,
+                    "message": str(message),
+                })
+
     try:
         governance_report = data_governance.apply_governance(
             state_dir,
@@ -2638,6 +3305,7 @@ def apply_retention(
         "policy": _policy_json(normalized),
         "state": state_report,
         "logs": log_reports,
+        "approval": approval_report,
         "governance": governance_report,
         "governanceFreedBytes": int(
             governance_report.get("freedBytes") or 0),

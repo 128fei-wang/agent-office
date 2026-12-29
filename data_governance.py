@@ -10,9 +10,11 @@ deletion) and dry runs never touch the filesystem.
 from __future__ import annotations
 
 import datetime
+import json
 import os
 import shutil
 import sqlite3
+import tempfile
 from pathlib import Path
 
 GOVERNANCE_DEFAULTS = {
@@ -23,8 +25,14 @@ GOVERNANCE_DEFAULTS = {
     "backupMaxAgeDays": 14,
     "bridgeStateMaxAgeDays": 7,
     "evidenceKeepDays": 14,
+    "approvalLogArchiveDays": 7,
+    "approvalWorktreeArchiveDays": 14,
     "vacuumDatabases": True,
 }
+
+GOVERNANCE_HISTORY_FILENAME = "data-governance-history.json"
+GOVERNANCE_HISTORY_VERSION = 1
+GOVERNANCE_HISTORY_LIMIT = 90
 
 ACTIONABLE_CATEGORIES = (
     "archives", "backups", "bridgeState", "evidence", "databases")
@@ -442,6 +450,8 @@ _POLICY_RANGES = {
     "backupMaxAgeDays": (1, 3650),
     "bridgeStateMaxAgeDays": (1, 365),
     "evidenceKeepDays": (1, 3650),
+    "approvalLogArchiveDays": (0, 365),
+    "approvalWorktreeArchiveDays": (0, 365),
 }
 
 
@@ -860,3 +870,184 @@ def apply_governance(
         "wouldFreeBytes": int(would_free),
         "errors": errors,
     }
+
+
+# --------------------------------------------------------------------------- #
+# Governance history (bounded trend log for the governance panel)
+# --------------------------------------------------------------------------- #
+
+def _governance_history_path(state_dir):
+    return _state_path(state_dir) / GOVERNANCE_HISTORY_FILENAME
+
+
+def _atomic_write_private_file(path, payload):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd, tmp_name = tempfile.mkstemp(
+        dir=str(path.parent),
+        prefix="." + path.name + ".",
+        suffix=".tmp",
+    )
+    tmp_path = Path(tmp_name)
+    fd_open = True
+    try:
+        os.fchmod(fd, 0o600)
+        handle = os.fdopen(fd, "wb")
+        fd_open = False
+        with handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(str(tmp_path), str(path))
+        tmp_path = None
+        try:
+            os.chmod(str(path), 0o600)
+        except OSError:
+            pass
+    except Exception:
+        if fd_open:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if tmp_path is not None and os.path.lexists(str(tmp_path)):
+            try:
+                os.unlink(str(tmp_path))
+            except OSError:
+                pass
+        raise
+
+
+def storage_category_bytes(storage):
+    """Return ``{category_key: bytes}`` for a storage snapshot mapping."""
+    out = {}
+    if not isinstance(storage, dict):
+        return out
+    for item in storage.get("categories") or []:
+        if not isinstance(item, dict):
+            continue
+        key = item.get("key")
+        if not isinstance(key, str) or not key:
+            continue
+        try:
+            out[key] = int(item.get("bytes") or 0)
+        except (TypeError, ValueError):
+            out[key] = 0
+    return out
+
+
+def governance_history_entry(storage, kind, ts=None, freed_bytes=0):
+    """Build one normalized history entry from a storage snapshot."""
+    moment = _coerce_now(ts)
+    data = storage if isinstance(storage, dict) else {}
+    try:
+        total_bytes = int(data.get("totalBytes") or 0)
+    except (TypeError, ValueError):
+        total_bytes = 0
+    try:
+        total_files = int(data.get("totalFiles") or 0)
+    except (TypeError, ValueError):
+        total_files = 0
+    try:
+        freed = max(0, int(freed_bytes or 0))
+    except (TypeError, ValueError):
+        freed = 0
+    return {
+        "ts": _iso_utc(moment),
+        "kind": str(kind or "snapshot"),
+        "totalBytes": total_bytes,
+        "totalFiles": total_files,
+        "freedBytes": freed,
+        "categories": storage_category_bytes(data),
+    }
+
+
+def _history_sort_timestamp(entry):
+    if not isinstance(entry, dict):
+        return 0.0
+    ts = entry.get("ts")
+    if not isinstance(ts, str) or not ts.strip():
+        return 0.0
+    try:
+        return _coerce_now(ts).timestamp()
+    except (ValueError, OSError, OverflowError):
+        return 0.0
+
+
+def load_governance_history(state_dir):
+    """Load history entries; missing/corrupt/invalid files yield ``[]``."""
+    path = _governance_history_path(state_dir)
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return []
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(data, dict):
+        return []
+    version = data.get("version")
+    if version is not None and (
+            isinstance(version, bool) or
+            version != GOVERNANCE_HISTORY_VERSION):
+        return []
+    entries = data.get("entries")
+    if not isinstance(entries, list):
+        return []
+    cleaned = [dict(item) for item in entries if isinstance(item, dict)]
+    if len(cleaned) > GOVERNANCE_HISTORY_LIMIT:
+        cleaned = cleaned[-GOVERNANCE_HISTORY_LIMIT:]
+    return cleaned
+
+
+def append_governance_history(state_dir, entry):
+    """Append one entry, trim to the last 90 and atomically write mode 0600."""
+    if not isinstance(entry, dict):
+        raise GovernanceError(
+            "governance history entry must be an object",
+            "invalid_history_entry")
+    entries = load_governance_history(state_dir)
+    entries.append(dict(entry))
+    if len(entries) > GOVERNANCE_HISTORY_LIMIT:
+        entries = entries[-GOVERNANCE_HISTORY_LIMIT:]
+    payload = {
+        "version": GOVERNANCE_HISTORY_VERSION,
+        "entries": entries,
+    }
+    raw = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
+    path = _governance_history_path(state_dir)
+    try:
+        _atomic_write_private_file(path, raw)
+    except GovernanceError:
+        raise
+    except Exception as exc:
+        if isinstance(exc, OSError):
+            detail = (exc.strerror or str(exc).strip() or
+                      exc.__class__.__name__)
+        else:
+            detail = str(exc).strip() or exc.__class__.__name__
+        raise GovernanceError(
+            "unable to write governance history: %s" % detail,
+            "history_write_failed")
+    return entries
+
+
+def governance_history(state_dir, limit=30):
+    """Return up to ``limit`` most recent entries ordered oldest first."""
+    entries = load_governance_history(state_dir)
+    if not entries:
+        return []
+    ordered = sorted(entries, key=_history_sort_timestamp)
+    if limit is None:
+        return ordered
+    if isinstance(limit, bool):
+        count = 30
+    else:
+        try:
+            count = int(limit)
+        except (TypeError, ValueError):
+            count = 30
+    if count <= 0:
+        return []
+    return ordered[-count:]
