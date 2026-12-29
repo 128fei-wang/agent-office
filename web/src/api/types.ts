@@ -2504,9 +2504,19 @@ export interface RetentionStorageSnapshot {
   categories: RetentionStorageCategory[];
 }
 
+export interface RetentionHistoryEntry {
+  ts: string;
+  kind: string;
+  totalBytes: number;
+  totalFiles: number;
+  freedBytes?: number;
+  categories?: Record<string, number>;
+}
+
 export interface RetentionStorageResponse {
   ok?: boolean;
   storage: RetentionStorageSnapshot;
+  history?: RetentionHistoryEntry[];
   error?: string;
   code?: string;
 }
@@ -2549,6 +2559,12 @@ export interface RetentionRunReport {
   logsArchived?: number;
   logsWouldArchive?: number;
   logsRotated?: number;
+  approvalLogsArchived?: number;
+  approvalLogsWouldArchive?: number;
+  approvalWorktreesArchived?: number;
+  approvalWorktreesWouldArchive?: number;
+  approvalFreedBytes?: number;
+  approvalWouldFreeBytes?: number;
   errors?: string[];
   governance?: Record<string, unknown>;
   [key: string]: unknown;

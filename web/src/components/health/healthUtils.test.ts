@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { formatTime } from '../../utils/format';
-import type { RetentionPolicySettings } from '../../api/types';
+import type { RetentionHistoryEntry, RetentionPolicySettings } from '../../api/types';
 import {
   buildRetentionOverrides,
   checkDisplayName,
@@ -11,6 +11,7 @@ import {
   formatGeneratedAt,
   formatHealthCounts,
   formatHealthDetails,
+  formatHistoryTime,
   hasHealthDetails,
   normalizeHealthReport,
   normalizeRetentionPolicySettings,
@@ -20,6 +21,7 @@ import {
   retentionPolicyFormFromSettings,
   sectionOverallStatus,
   sectionTitle,
+  summarizeGovernanceHistory,
   summarizeGovernanceReport,
   summarizeHealthChecks
 } from './healthUtils';
@@ -400,6 +402,190 @@ describe('healthUtils', () => {
     ).toContain('证据清理 4 行');
   });
 
+  it('summarizeGovernanceHistory 覆盖空、单条、多条增长/下降/持平与精度', () => {
+    expect(summarizeGovernanceHistory([])).toBe('暂无治理历史');
+    expect(summarizeGovernanceHistory(null)).toBe('暂无治理历史');
+    expect(summarizeGovernanceHistory(undefined)).toBe('暂无治理历史');
+
+    const entry = (
+      ts: string,
+      totalBytes: number,
+      overrides: Partial<RetentionHistoryEntry> = {}
+    ): RetentionHistoryEntry => ({
+      ts,
+      kind: 'snapshot',
+      totalBytes,
+      totalFiles: 1,
+      freedBytes: 0,
+      ...overrides
+    });
+
+    expect(summarizeGovernanceHistory([entry('2026-12-29T04:00:00Z', 2048)])).toBe(
+      '共 1 条记录：2 KB'
+    );
+
+    expect(
+      summarizeGovernanceHistory([
+        entry('2026-12-29T04:00:00Z', 1024),
+        entry('2026-12-29T04:05:00Z', 3072)
+      ])
+    ).toBe('共 2 条记录：最近 3 KB，较最早 +2 KB（+200%）');
+
+    expect(
+      summarizeGovernanceHistory([
+        entry('2026-12-29T04:00:00Z', 4096),
+        entry('2026-12-29T04:05:00Z', 1024)
+      ])
+    ).toBe('共 2 条记录：最近 1 KB，较最早 -3 KB（-75%）');
+
+    expect(
+      summarizeGovernanceHistory([
+        entry('2026-12-29T04:00:00Z', 2048),
+        entry('2026-12-29T04:05:00Z', 2048)
+      ])
+    ).toBe('共 2 条记录：最近 2 KB，较最早 持平');
+
+    expect(
+      summarizeGovernanceHistory([
+        entry('2026-12-29T04:00:00Z', 100000),
+        entry('2026-12-29T04:05:00Z', 100010)
+      ])
+    ).toBe('共 2 条记录：最近 97.7 KB，较最早 +10 B（0%）');
+
+    expect(
+      summarizeGovernanceHistory([
+        entry('2026-12-29T04:00:00Z', 3072),
+        entry('2026-12-29T04:05:00Z', 4096)
+      ])
+    ).toBe('共 2 条记录：最近 4 KB，较最早 +1 KB（+33%）');
+  });
+
+  it('summarizeGovernanceHistory 存在 cleanup 时追加最近清理释放', () => {
+    const entry = (
+      ts: string,
+      totalBytes: number,
+      overrides: Partial<RetentionHistoryEntry> = {}
+    ): RetentionHistoryEntry => ({
+      ts,
+      kind: 'snapshot',
+      totalBytes,
+      totalFiles: 1,
+      freedBytes: 0,
+      ...overrides
+    });
+
+    expect(
+      summarizeGovernanceHistory([
+        entry('2026-12-29T04:00:00Z', 2048),
+        entry('2026-12-29T04:05:00Z', 1024, { kind: 'cleanup', freedBytes: 512 }),
+        entry('2026-12-29T04:10:00Z', 1024),
+        entry('2026-12-29T04:15:00Z', 1024, { kind: 'cleanup', freedBytes: 1536 }),
+        entry('2026-12-29T04:20:00Z', 1024)
+      ])
+    ).toBe('共 5 条记录：最近 1 KB，较最早 -1 KB（-50%）；最近清理释放 1.5 KB');
+
+    expect(
+      summarizeGovernanceHistory([
+        entry('2026-12-29T04:00:00Z', 1024),
+        entry('2026-12-29T04:05:00Z', 2048, { kind: 'cleanup', freedBytes: 1024 })
+      ])
+    ).toBe('共 2 条记录：最近 2 KB，较最早 +1 KB（+100%）；最近清理释放 1 KB');
+
+    expect(
+      summarizeGovernanceHistory([
+        entry('2026-12-29T04:05:00Z', 2048, { kind: 'cleanup', freedBytes: 1024 })
+      ])
+    ).toBe('共 1 条记录：2 KB；最近清理释放 1 KB');
+  });
+
+  it('formatHistoryTime 输出 MM-DD HH:mm 并容错', () => {
+    expect(formatHistoryTime('2026-12-29T04:05:00Z')).toMatch(/^\d{2}-\d{2} \d{2}:\d{2}$/);
+    expect(formatHistoryTime('not-a-date')).toBe('not-a-date');
+    expect(formatHistoryTime('')).toBe('');
+    expect(formatHistoryTime(null)).toBe('');
+  });
+
+  it('summarizeGovernanceReport 有审批归档字段时追加文案，零值或缺省不加', () => {
+    expect(
+      summarizeGovernanceReport({
+        ok: true,
+        dryRun: true,
+        governanceWouldFreeBytes: 2048,
+        archivesWouldPrune: 2,
+        backupsWouldPrune: 1,
+        bridgeStatesWouldPrune: 3,
+        logsWouldArchive: 4,
+        logsRotated: 5,
+        approvalLogsWouldArchive: 2,
+        approvalWorktreesWouldArchive: 1,
+        errors: []
+      })
+    ).toBe(
+      '预览：可释放 2 KB（归档 2、备份 1、桥状态 3）；日志将归档 4 个 / 轮转 5 个；审批日志将归档 2 个；审批工作树将归档 1 个'
+    );
+
+    expect(
+      summarizeGovernanceReport({
+        ok: true,
+        dryRun: false,
+        governanceFreedBytes: 1024,
+        archivesPruned: 1,
+        backupsPruned: 1,
+        bridgeStatesPruned: 1,
+        databasesVacuumed: 1,
+        databaseBytesBefore: 4096,
+        databaseBytesAfter: 2048,
+        evidencePruned: 5,
+        logsArchived: 2,
+        logsRotated: 3,
+        approvalLogsArchived: 3,
+        approvalWorktreesArchived: 2,
+        errors: []
+      })
+    ).toBe(
+      '已释放 1 KB（归档 1、备份 1、桥状态 1、数据库 VACUUM 1：4 KB → 2 KB）；日志归档 2 个、轮转 3 个、证据清理 5 行、审批日志归档 3 个、审批工作树归档 2 个'
+    );
+
+    expect(
+      summarizeGovernanceReport({
+        dryRun: true,
+        governance: {
+          wouldFreeBytes: 4096,
+          archives: { wouldDelete: 1 },
+          backups: { wouldDelete: 2 },
+          bridgeStates: { wouldDelete: 3 },
+          errors: []
+        },
+        logsWouldArchive: 0,
+        logsRotated: 1,
+        approvalLogsWouldArchive: 0,
+        approvalWorktreesWouldArchive: 0,
+        errors: []
+      })
+    ).toBe('预览：可释放 4 KB（归档 1、备份 2、桥状态 3）；日志将归档 0 个 / 轮转 1 个');
+
+    expect(
+      summarizeGovernanceReport({
+        dryRun: false,
+        governance: {
+          freedBytes: 1024,
+          archives: { deleted: 1 },
+          backups: { deleted: 1 },
+          bridgeStates: { deleted: 1 },
+          databases: { vacuumed: 1, bytesBefore: 4096, bytesAfter: 2048 },
+          errors: []
+        },
+        logsArchived: 2,
+        logsRotated: 3,
+        approvalLogsArchived: 0,
+        approvalWorktreesArchived: 0,
+        errors: []
+      })
+    ).toBe(
+      '已释放 1 KB（归档 1、备份 1、桥状态 1、数据库 VACUUM 1：4 KB → 2 KB）；日志归档 2 个、轮转 3 个'
+    );
+  });
+
   describe('留存策略设置辅助', () => {
     const policyDefaults: Record<string, number | boolean> = {
       keepRuns: 80,
@@ -412,6 +598,8 @@ describe('healthUtils', () => {
       backupMaxAgeDays: 14,
       bridgeStateMaxAgeDays: 7,
       evidenceKeepDays: 14,
+      approvalLogArchiveDays: 7,
+      approvalWorktreeArchiveDays: 14,
       vacuumDatabases: true
     };
 
@@ -423,7 +611,9 @@ describe('healthUtils', () => {
       archiveMaxAgeDays: [1, 3650],
       backupMaxAgeDays: [1, 3650],
       bridgeStateMaxAgeDays: [1, 365],
-      evidenceKeepDays: [1, 3650]
+      evidenceKeepDays: [1, 3650],
+      approvalLogArchiveDays: [0, 365],
+      approvalWorktreeArchiveDays: [0, 365]
     };
 
     function makeSettings(
@@ -561,6 +751,49 @@ describe('healthUtils', () => {
       const hugeForm = retentionPolicyFormFromSettings(settings);
       hugeForm.values.keepRuns = '10001';
       expect(buildRetentionOverrides(settings, hugeForm).ok).toBe(false);
+    });
+
+    it('待验收归档两项回填 7/14、支持差异保存与 0..365 校验，旧响应缺省回退默认值', () => {
+      const settings = makeSettings();
+      const form = retentionPolicyFormFromSettings(settings);
+      expect(form.values.approvalLogArchiveDays).toBe('7');
+      expect(form.values.approvalWorktreeArchiveDays).toBe('14');
+
+      form.values.approvalLogArchiveDays = '0';
+      form.values.approvalWorktreeArchiveDays = '365';
+      expect(buildRetentionOverrides(settings, form)).toEqual({
+        ok: true,
+        overrides: { approvalLogArchiveDays: 0, approvalWorktreeArchiveDays: 365 }
+      });
+
+      form.values.approvalLogArchiveDays = '3';
+      form.values.approvalWorktreeArchiveDays = '30';
+      expect(buildRetentionOverrides(settings, form)).toEqual({
+        ok: true,
+        overrides: { approvalLogArchiveDays: 3, approvalWorktreeArchiveDays: 30 }
+      });
+
+      for (const raw of ['-1', '366', 'abc', '1.5']) {
+        const bad = retentionPolicyFormFromSettings(settings);
+        bad.values.approvalLogArchiveDays = raw;
+        const result = buildRetentionOverrides(settings, bad);
+        expect(result.ok).toBe(false);
+        expect(result.error).toContain('不合法');
+      }
+      const badWorktree = retentionPolicyFormFromSettings(settings);
+      badWorktree.values.approvalWorktreeArchiveDays = '366';
+      expect(buildRetentionOverrides(settings, badWorktree).ok).toBe(false);
+
+      const legacy: RetentionPolicySettings = {
+        overrides: {},
+        effective: {},
+        defaults: {},
+        bounds: {}
+      };
+      const legacyForm = retentionPolicyFormFromSettings(legacy);
+      expect(legacyForm.values.approvalLogArchiveDays).toBe('7');
+      expect(legacyForm.values.approvalWorktreeArchiveDays).toBe('14');
+      expect(buildRetentionOverrides(legacy, legacyForm)).toEqual({ ok: true, overrides: {} });
     });
   });
 });
