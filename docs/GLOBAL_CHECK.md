@@ -709,6 +709,6 @@ bash scripts/deep-check.sh
 - 新增（2.27.0，治理二期管控）：留存策略设置文件 + `GET/POST /data/retention/settings`（有效策略：默认 ← env ← 覆盖）；`evidenceKeepDays` + 快照 `evidence` 类目 + `apply_governance` evidence 清理（VACUUM 前）；前端治理台工作树释放（复用 `/extensions/workbench/cleanup`）、留存策略表单、证据报告；`bridge.py` 未改动。
 - Python 全量（2026-12-29）：`python3 -m unittest discover -s tests` **1336 项 OK（699.240s）**（较 v2.26.0 +15：留存策略设置/证据治理/API/摘要）。
 - 前端检查（2026-12-29）：`bash scripts/check-web.sh` 一次全绿（typecheck、**132 个测试文件 / 1738 项 Vitest**（+23）、lint OK、format:check、build、mock E2E + **20 套真实 bridge E2E**、EXIT=0）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
-- 三轮发布门禁（2026-12-29）：待回填。
+- 三轮发布门禁（最终提交 `7aa43ad`）：`RELEASE GATE: PASS (2.27.0)` **3/3 轮**一次通过（约 49.4 分钟；S1 行数预算 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1336 项 OK 702.180s；S2 隔离 bridge 3/3 页面 2.5s；S5 安装副本 3/3 页面 2.1s；S6 三轮 1336 项 OK 686.173s / 689.229s / 703.572s（OK skipped=1）+ 45/45 浏览器自检页 53.4s / 54.5s / 59.2s；S8 health version=2.27.0 bootId=3bd8959a；S9 通过）。
 - 部署与真实入口走查（2026-12-29）：待回填。
 - 2.27.0 尚未完成：待回填。
