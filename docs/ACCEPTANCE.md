@@ -66,7 +66,7 @@
 - **运行证据治理**：`evidenceKeepDays` 策略与校验；快照 `evidence` 类目（不重复计入总量）；`apply_governance` `evidence` 动作（done/failed 超期清理、保留 waiting_approval、孤儿行、VACUUM 前执行）；摘要 `evidenceWouldPrune`/`evidencePruned`。
 - **前端治理台**：工作树释放（预览/确认/刷新/错误）；留存策略设置（回填/差异提交/恢复默认/校验/提示）；证据报告文案；CSS 仅用 `var(--ao-*)`；保留 v2.26 全部 testid。
 - **工作台作业**：T2270-1、T2270-2 由 Claude Code Worker 并行完成，主线程在独立 worktree 复测并手动 merge。
-- **独立复验（2026-12-29）**：待回填。
+- **独立复验（2026-12-29，干净 worktree）**：`python3 -m unittest discover -s tests` **1336 项 OK（699.240s）**（较 v2.26.0 的 1321 项 +15）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564，work.html 14009 ≤ 14009）；`bash scripts/check-web.sh` 一次全绿（typecheck、**132 个测试文件 / 1738 项 Vitest**（+23）、lint OK、format:check、build、mock E2E + **20 套真实 bridge E2E**、EXIT=0）；Worker 复测：T2270-1 `test_data_governance + test_retention + test_retention_service` 76 项 OK、T2270-2 `health + mainsession` 35 文件 / 463 项 OK；合并后目标后端测试 119 项 OK。
 - **发布门禁与部署**：待回填。
 - **尚未完成（如实列出）**：待回填。
 

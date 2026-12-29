@@ -8,7 +8,7 @@
 - **运行证据治理**：`evidenceKeepDays`（默认 14 天，1..3650）；存储快照新增 `evidence` 类目（从 `agent-office.db` 的 `run_evidence` 统计行数/字节，不计入 `totalBytes` 避免与 `databases` 重复）；`apply_governance` 新增 `evidence` 动作（清理 `done/failed` 且超期的运行证据，保留 `waiting_approval`，孤儿证据行（run 不存在）也可清理；排在 `databases` VACUUM 之前，同一轮回收空间）；报告/摘要新增 `evidence` 段与 `evidenceWouldPrune`/`evidencePruned`。
 - **前端治理台管控**：`HealthPanel` 数据治理区新增 ① 工作树释放（复用既有 `/extensions/workbench/cleanup`：预览可释放 → 确认释放 → 刷新快照，testid `data-governance-worktrees*`）；② 留存策略设置表单（9 个字段、校验、仅提交差异、恢复默认、保存/失败提示，`retention-policy-*`）；③ 报告文案追加证据清理行数；沿用 v2.26 全部 testid/文案；`bridge.py` 未改动。
 - **开发作业**：T2270-1（`disp-…`）、T2270-2（`disp-…`）由 Claude Code Worker 并行完成；主线程在独立 worktree 复核并手动 merge。
-- **验证（2.27.0）**：待回填。
+- **验证（2.27.0）**：干净 worktree 独立复验——`python3 -m unittest discover -s tests` **1336 项 OK（699.240s）**（较 v2.26.0 +15）；`bash scripts/check-web.sh` 一次全绿（typecheck、**132 个测试文件 / 1738 项 Vitest**（+23）、lint OK、format:check、build、mock E2E + **20 套真实 bridge E2E**、EXIT=0）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）；三轮发布门禁与部署见 `docs/ACCEPTANCE.md` / `docs/GLOBAL_CHECK.md`。
 
 ## [2.26.0] - 2026-12-28
 
