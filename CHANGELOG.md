@@ -1,5 +1,15 @@
 # Changelog
 
+## [2.27.0] - 2026-12-29
+
+### 治理二期：管控（v2.27.0）
+
+- **留存策略可调**：新增 `data-retention-settings.json`（v1，0600，`overrides` 覆盖 15 个策略键：`keepRuns`/`keepTasks`/`keepDispatches`/`keepMessages`/`keepQueue`/`logKeepFiles`/`logArchiveDays`/`archiveKeepCount`/`archiveMaxAgeDays`/`backupKeepUpdater`/`backupKeepOthers`/`backupMaxAgeDays`/`bridgeStateMaxAgeDays`/`evidenceKeepDays`/`vacuumDatabases`）；`retention_service` 有效策略 = 默认 ← 环境变量 ← 设置覆盖，`run_once` 每次重读即时生效，`status_payload()["policy"]` 返回有效策略；`GET/POST /data/retention/settings`（严格校验 400 `invalid_settings`，`overrides: {}` 清除覆盖）。
+- **运行证据治理**：`evidenceKeepDays`（默认 14 天，1..3650）；存储快照新增 `evidence` 类目（从 `agent-office.db` 的 `run_evidence` 统计行数/字节，不计入 `totalBytes` 避免与 `databases` 重复）；`apply_governance` 新增 `evidence` 动作（清理 `done/failed` 且超期的运行证据，保留 `waiting_approval`，孤儿证据行（run 不存在）也可清理；排在 `databases` VACUUM 之前，同一轮回收空间）；报告/摘要新增 `evidence` 段与 `evidenceWouldPrune`/`evidencePruned`。
+- **前端治理台管控**：`HealthPanel` 数据治理区新增 ① 工作树释放（复用既有 `/extensions/workbench/cleanup`：预览可释放 → 确认释放 → 刷新快照，testid `data-governance-worktrees*`）；② 留存策略设置表单（9 个字段、校验、仅提交差异、恢复默认、保存/失败提示，`retention-policy-*`）；③ 报告文案追加证据清理行数；沿用 v2.26 全部 testid/文案；`bridge.py` 未改动。
+- **开发作业**：T2270-1（`disp-…`）、T2270-2（`disp-…`）由 Claude Code Worker 并行完成；主线程在独立 worktree 复核并手动 merge。
+- **验证（2.27.0）**：待回填。
+
 ## [2.26.0] - 2026-12-28
 
 ### 数据膨胀治理 + 上下文治理（v2.26.0；任务编号沿用 T2250-*，版本号避开并行会话的 v2.25.0）
