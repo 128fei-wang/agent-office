@@ -459,6 +459,29 @@ def _record_snapshot_history(
     return True
 
 
+def _cleanup_freed_bytes(
+        before_storage: Any, after_storage: Any,
+        summary: Dict[str, Any]) -> int:
+    """Bytes released by this cleanup run.
+
+    The before/after snapshot delta is authoritative, but unrelated growth
+    between the two snapshots (WAL flushes, bridge writes) can mask a small
+    real release. Fall back to the action-level totals in that case.
+    """
+    before = int((before_storage or {}).get("totalBytes") or 0) \
+        if isinstance(before_storage, dict) else 0
+    after = int((after_storage or {}).get("totalBytes") or 0) \
+        if isinstance(after_storage, dict) else 0
+    snapshot_freed = max(0, before - after)
+    action_freed = 0
+    for key in ("bytesSaved", "governanceFreedBytes", "approvalFreedBytes"):
+        try:
+            action_freed += max(0, int((summary or {}).get(key) or 0))
+        except (TypeError, ValueError):
+            continue
+    return max(snapshot_freed, action_freed)
+
+
 def _record_cleanup_history(
         state_dir: Any, before_storage: Any, now: Any, summary: Dict[str, Any],
 ) -> bool:
@@ -480,10 +503,7 @@ def _record_cleanup_history(
     )
     if not changed:
         return False
-    freed = max(
-        0,
-        int(before_storage.get("totalBytes") or 0) -
-        int(after_storage.get("totalBytes") or 0))
+    freed = _cleanup_freed_bytes(before_storage, after_storage, summary)
     entry = data_governance.governance_history_entry(
         after_storage, "cleanup", ts=now, freed_bytes=freed)
     try:

@@ -604,6 +604,27 @@ class RetentionServiceTest(RetentionServiceTestBase):
             mocked.assert_called_once_with(
                 dry_run=True, confirm=False, categories=None)
 
+    def test_cleanup_freed_bytes_prefers_action_totals_over_masked_delta(self):
+        # Unrelated growth between snapshots masks a small real release.
+        freed = retention_service._cleanup_freed_bytes(
+            {"totalBytes": 1000}, {"totalBytes": 1050},
+            {"approvalFreedBytes": 8466})
+        self.assertEqual(freed, 8466)
+        # Snapshot delta wins when it is larger than the action totals.
+        freed = retention_service._cleanup_freed_bytes(
+            {"totalBytes": 5000}, {"totalBytes": 1000},
+            {"governanceFreedBytes": 100})
+        self.assertEqual(freed, 4000)
+        # No change at all -> zero; invalid/negative values are ignored.
+        freed = retention_service._cleanup_freed_bytes(
+            {"totalBytes": 10}, {"totalBytes": 10},
+            {"bytesSaved": "bad", "governanceFreedBytes": -5,
+             "approvalFreedBytes": None})
+        self.assertEqual(freed, 0)
+        freed = retention_service._cleanup_freed_bytes(
+            None, None, {"bytesSaved": 7, "approvalFreedBytes": 3})
+        self.assertEqual(freed, 10)
+
 
 class RetentionSettingsTest(RetentionServiceTestBase):
     EXPOSED_KEYS = (
