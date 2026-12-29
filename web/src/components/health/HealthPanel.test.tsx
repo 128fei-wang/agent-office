@@ -1,14 +1,22 @@
 import { type ComponentProps } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { RetentionRunReport, RetentionStorageSnapshot } from '../../api/types';
+import type {
+  RetentionPolicySettings,
+  RetentionRunReport,
+  RetentionStorageSnapshot,
+  WorktreeCleanupResponse
+} from '../../api/types';
 import { HealthPanel } from './HealthPanel';
 import { formatGeneratedAt, type HealthReport } from './healthUtils';
 
 const apiMocks = vi.hoisted(() => ({
   getRetentionStorage: vi.fn(),
   getRetentionStatus: vi.fn(),
-  runRetention: vi.fn()
+  runRetention: vi.fn(),
+  cleanupWorkbenchWorktrees: vi.fn(),
+  getRetentionSettings: vi.fn(),
+  setRetentionSettings: vi.fn()
 }));
 
 vi.mock('../../api/client', () => ({
@@ -74,6 +82,97 @@ function makeRunReport(overrides: Partial<RetentionRunReport> = {}): RetentionRu
     logsRotated: 3,
     errors: [],
     ...overrides
+  };
+}
+
+function makeWorktreePreview(
+  overrides: Partial<WorktreeCleanupResponse> = {}
+): WorktreeCleanupResponse {
+  return {
+    ok: true,
+    dryRun: true,
+    keepDays: 7,
+    scanned: 5,
+    eligible: 3,
+    keptActive: 2,
+    keptRecent: 1,
+    released: 0,
+    alreadyReleased: 0,
+    retained: 0,
+    branchesDeleted: 0,
+    branchesRetained: 1,
+    branchesAbsent: 0,
+    errors: 0,
+    plan: {
+      inspected: 5,
+      unknown: 0,
+      releaseWorktrees: 3,
+      alreadyReleasedWorktrees: 0,
+      retainWorktrees: 1,
+      retainWorktreeReasons: {},
+      deleteBranches: 2,
+      retainBranches: 1,
+      retainBranchReasons: {},
+      absentBranches: 0,
+      reclaimableBytes: 2048
+    },
+    ...overrides
+  };
+}
+
+function makeWorktreeResult(
+  overrides: Partial<WorktreeCleanupResponse> = {}
+): WorktreeCleanupResponse {
+  return {
+    ...makeWorktreePreview(),
+    dryRun: false,
+    released: 3,
+    branchesDeleted: 2,
+    ...overrides
+  };
+}
+
+function makePolicySettings(
+  overrides: Partial<RetentionPolicySettings> = {}
+): RetentionPolicySettings {
+  const defaults: Record<string, number | boolean> = {
+    keepRuns: 80,
+    keepTasks: 2000,
+    keepDispatches: 2000,
+    keepMessages: 5000,
+    keepQueue: 5000,
+    logKeepFiles: 120,
+    logArchiveDays: 14,
+    archiveKeepCount: 20,
+    archiveMaxAgeDays: 60,
+    backupKeepUpdater: 1,
+    backupKeepOthers: 3,
+    backupMaxAgeDays: 14,
+    bridgeStateMaxAgeDays: 7,
+    evidenceKeepDays: 14,
+    vacuumDatabases: true
+  };
+  const bounds: Record<string, [number, number]> = {
+    keepRuns: [1, 10000],
+    logKeepFiles: [1, 5000],
+    logArchiveDays: [1, 3650],
+    archiveKeepCount: [1, 500],
+    archiveMaxAgeDays: [1, 3650],
+    backupMaxAgeDays: [1, 3650],
+    bridgeStateMaxAgeDays: [1, 365],
+    evidenceKeepDays: [1, 3650]
+  };
+  const baseOverrides = overrides.overrides ?? {};
+  return {
+    overrides: baseOverrides,
+    effective: {
+      ...defaults,
+      ...baseOverrides,
+      ...(overrides.effective ?? {})
+    },
+    defaults: overrides.defaults ?? defaults,
+    bounds: overrides.bounds ?? bounds,
+    settingsPath: overrides.settingsPath ?? 'data-retention-settings.json'
   };
 }
 
@@ -158,6 +257,17 @@ beforeEach(() => {
   apiMocks.getRetentionStorage.mockResolvedValue({ ok: true, storage: makeStorage() });
   apiMocks.getRetentionStatus.mockResolvedValue({ ok: true, retention: { configured: true } });
   apiMocks.runRetention.mockResolvedValue({ ok: true, report: makePreviewReport() });
+  apiMocks.cleanupWorkbenchWorktrees.mockResolvedValue(makeWorktreePreview());
+  apiMocks.getRetentionSettings.mockResolvedValue({
+    ok: true,
+    settings: makePolicySettings()
+  });
+  apiMocks.setRetentionSettings.mockImplementation(
+    async (overrides: Record<string, number | boolean>) => ({
+      ok: true,
+      settings: makePolicySettings({ overrides })
+    })
+  );
 });
 
 afterEach(() => {
@@ -600,5 +710,417 @@ describe('HealthPanel', () => {
     fireEvent.click(screen.getByTestId('health-refresh'));
     await waitFor(() => expect(apiMocks.getRetentionStorage).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(apiMocks.getRetentionStatus).toHaveBeenCalledTimes(2));
+  });
+
+  it('快照无工作树占用时不渲染工作树释放区', async () => {
+    apiMocks.getRetentionStorage.mockResolvedValue({
+      ok: true,
+      storage: makeStorage({
+        totalBytes: 512,
+        totalFiles: 2,
+        categories: [
+          {
+            key: 'worktrees',
+            label: '工作树',
+            bytes: 0,
+            files: 0,
+            count: 0,
+            actionable: false,
+            hint: ''
+          },
+          {
+            key: 'logs',
+            label: '运行日志',
+            bytes: 512,
+            files: 2,
+            count: 2,
+            actionable: true,
+            hint: '归档 / 轮转旧日志'
+          }
+        ]
+      })
+    });
+    renderPanel();
+    await screen.findByTestId('data-governance-total');
+    expect(screen.queryByTestId('data-governance-worktrees')).not.toBeInTheDocument();
+  });
+
+  it('快照存在工作树占用时显示工作树释放区，预览调用 dryRun=true 并展示报告与启用确认释放', async () => {
+    apiMocks.cleanupWorkbenchWorktrees.mockResolvedValueOnce(makeWorktreePreview());
+    renderPanel();
+
+    const section = await screen.findByTestId('data-governance-worktrees');
+    expect(section).toHaveTextContent(
+      '工作树占用较大时，可在此预览并释放已终结运行的工作树（与工作树看板同一套安全清理）'
+    );
+    const previewButton = screen.getByTestId('data-governance-worktree-preview');
+    const runButton = screen.getByTestId('data-governance-worktree-run');
+    expect(previewButton).toHaveTextContent('预览可释放');
+    expect(runButton).toHaveTextContent('确认释放');
+    expect(runButton).toBeDisabled();
+
+    fireEvent.click(previewButton);
+    await waitFor(() =>
+      expect(apiMocks.cleanupWorkbenchWorktrees).toHaveBeenCalledWith({ dryRun: true })
+    );
+    const report = await screen.findByTestId('data-governance-worktree-report');
+    expect(report).toHaveAttribute('role', 'status');
+    expect(report).toHaveTextContent('可释放 3 个工作树（2 KB）、删除 2 个分支；保留活跃运行 2 个');
+    expect(runButton).toBeEnabled();
+  });
+
+  it('工作树预览响应缺少 plan 时防御式回退 eligible 与缺省字段', async () => {
+    apiMocks.cleanupWorkbenchWorktrees.mockResolvedValueOnce(
+      makeWorktreePreview({ plan: undefined, eligible: 4, keptActive: 1 })
+    );
+    renderPanel();
+    await screen.findByTestId('data-governance-total');
+    fireEvent.click(screen.getByTestId('data-governance-worktree-preview'));
+    const report = await screen.findByTestId('data-governance-worktree-report');
+    expect(report).toHaveTextContent('可释放 4 个工作树（0 B）、删除 0 个分支；保留活跃运行 1 个');
+  });
+
+  it('确认释放工作树调用 dryRun=false，展示结果并重新加载快照与保留状态', async () => {
+    const secondStorage = makeStorage({
+      totalBytes: 512,
+      totalFiles: 1,
+      categories: [
+        {
+          key: 'worktrees',
+          label: '工作树',
+          bytes: 512,
+          files: 1,
+          count: 1,
+          actionable: false,
+          hint: '剩余工作树'
+        }
+      ]
+    });
+    apiMocks.getRetentionStorage
+      .mockResolvedValueOnce({ ok: true, storage: makeStorage() })
+      .mockResolvedValueOnce({ ok: true, storage: secondStorage });
+    apiMocks.cleanupWorkbenchWorktrees
+      .mockResolvedValueOnce(makeWorktreePreview())
+      .mockResolvedValueOnce(makeWorktreeResult());
+
+    renderPanel();
+    await screen.findByTestId('data-governance-total');
+    expect(apiMocks.getRetentionStorage).toHaveBeenCalledTimes(1);
+    expect(apiMocks.getRetentionStatus).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByTestId('data-governance-worktree-preview'));
+    await waitFor(() => expect(screen.getByTestId('data-governance-worktree-run')).toBeEnabled());
+
+    fireEvent.click(screen.getByTestId('data-governance-worktree-run'));
+    await waitFor(() =>
+      expect(apiMocks.cleanupWorkbenchWorktrees).toHaveBeenLastCalledWith({ dryRun: false })
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId('data-governance-worktree-report')).toHaveTextContent(
+        '已释放 3 个工作树、删除 2 个分支'
+      )
+    );
+    await waitFor(() => expect(apiMocks.getRetentionStorage).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(apiMocks.getRetentionStatus).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(screen.getByTestId('data-governance-total')).toHaveTextContent('512 B · 1 个文件')
+    );
+    expect(screen.getByTestId('data-governance-worktree-run')).toBeDisabled();
+  });
+
+  it('工作树预览失败显示错误文案且确认按钮保持禁用', async () => {
+    apiMocks.cleanupWorkbenchWorktrees.mockRejectedValueOnce(new Error('preview down'));
+    renderPanel();
+    await screen.findByTestId('data-governance-total');
+
+    fireEvent.click(screen.getByTestId('data-governance-worktree-preview'));
+    const alert = await screen.findByTestId('data-governance-worktree-error');
+    expect(alert).toHaveAttribute('role', 'alert');
+    expect(alert).toHaveTextContent('工作树预览失败，请重试');
+    expect(screen.getByTestId('data-governance-worktree-run')).toBeDisabled();
+    expect(screen.queryByTestId('data-governance-worktree-report')).not.toBeInTheDocument();
+  });
+
+  it('工作树释放失败显示错误文案', async () => {
+    apiMocks.cleanupWorkbenchWorktrees
+      .mockResolvedValueOnce(makeWorktreePreview())
+      .mockRejectedValueOnce(new Error('run down'));
+    renderPanel();
+    await screen.findByTestId('data-governance-total');
+
+    fireEvent.click(screen.getByTestId('data-governance-worktree-preview'));
+    await waitFor(() => expect(screen.getByTestId('data-governance-worktree-run')).toBeEnabled());
+    fireEvent.click(screen.getByTestId('data-governance-worktree-run'));
+    const alert = await screen.findByTestId('data-governance-worktree-error');
+    expect(alert).toHaveAttribute('role', 'alert');
+    expect(alert).toHaveTextContent('工作树释放失败，请重试');
+  });
+
+  it('工作树预览与释放进行中按钮禁用并暴露 aria-busy', async () => {
+    const preview = deferred<WorktreeCleanupResponse>();
+    const run = deferred<WorktreeCleanupResponse>();
+    apiMocks.cleanupWorkbenchWorktrees
+      .mockReturnValueOnce(preview.promise)
+      .mockReturnValueOnce(run.promise);
+    renderPanel();
+    await screen.findByTestId('data-governance-total');
+
+    const previewButton = screen.getByTestId('data-governance-worktree-preview');
+    const runButton = screen.getByTestId('data-governance-worktree-run');
+    fireEvent.click(previewButton);
+    expect(previewButton).toBeDisabled();
+    expect(previewButton).toHaveAttribute('aria-busy', 'true');
+    expect(runButton).toBeDisabled();
+
+    await act(async () => {
+      preview.resolve(makeWorktreePreview());
+      await preview.promise;
+    });
+    await waitFor(() => expect(previewButton).toBeEnabled());
+    expect(previewButton).not.toHaveAttribute('aria-busy');
+    expect(runButton).toBeEnabled();
+
+    fireEvent.click(runButton);
+    expect(runButton).toBeDisabled();
+    expect(runButton).toHaveAttribute('aria-busy', 'true');
+    expect(previewButton).toBeDisabled();
+
+    await act(async () => {
+      run.resolve(makeWorktreeResult());
+      await run.promise;
+    });
+    await waitFor(() => expect(previewButton).toBeEnabled());
+    expect(runButton).not.toHaveAttribute('aria-busy');
+    expect(runButton).toBeDisabled();
+  });
+
+  it('打开策略设置后加载并回填有效策略值，点击刷新会重新加载策略', async () => {
+    apiMocks.getRetentionSettings.mockResolvedValueOnce({
+      ok: true,
+      settings: makePolicySettings({
+        overrides: { evidenceKeepDays: 7 },
+        effective: { evidenceKeepDays: 7 }
+      })
+    });
+    renderPanel();
+    await screen.findByTestId('data-governance-total');
+    await waitFor(() => expect(apiMocks.getRetentionSettings).toHaveBeenCalledTimes(1));
+
+    expect(screen.queryByTestId('retention-policy-keepRuns')).not.toBeInTheDocument();
+    const openButton = screen.getByTestId('data-governance-policy-open');
+    expect(openButton).toHaveTextContent('策略设置');
+    fireEvent.click(openButton);
+
+    expect(await screen.findByTestId('retention-policy-keepRuns')).toHaveValue('80');
+    expect(screen.getByTestId('retention-policy-logKeepFiles')).toHaveValue('120');
+    expect(screen.getByTestId('retention-policy-logArchiveDays')).toHaveValue('14');
+    expect(screen.getByTestId('retention-policy-archiveKeepCount')).toHaveValue('20');
+    expect(screen.getByTestId('retention-policy-archiveMaxAgeDays')).toHaveValue('60');
+    expect(screen.getByTestId('retention-policy-backupMaxAgeDays')).toHaveValue('14');
+    expect(screen.getByTestId('retention-policy-bridgeStateMaxAgeDays')).toHaveValue('7');
+    expect(screen.getByTestId('retention-policy-evidenceKeepDays')).toHaveValue('7');
+    expect(screen.getByTestId('retention-policy-vacuumDatabases')).toBeChecked();
+    expect(
+      screen.getByText('保存后下次清理生效；与默认值相同的项不会写入覆盖')
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('data-governance-refresh'));
+    await waitFor(() => expect(apiMocks.getRetentionSettings).toHaveBeenCalledTimes(2));
+  });
+
+  it('保存策略只提交与默认值不同的差异项，成功后提示并刷新表单', async () => {
+    apiMocks.setRetentionSettings.mockResolvedValueOnce({
+      ok: true,
+      settings: makePolicySettings({
+        overrides: { evidenceKeepDays: 7 },
+        effective: { evidenceKeepDays: 7 }
+      })
+    });
+    renderPanel();
+    await screen.findByTestId('data-governance-total');
+    fireEvent.click(screen.getByTestId('data-governance-policy-open'));
+    const input = await screen.findByTestId('retention-policy-evidenceKeepDays');
+    expect(input).toHaveValue('14');
+
+    fireEvent.change(input, { target: { value: '7' } });
+    fireEvent.click(screen.getByTestId('retention-policy-save'));
+    await waitFor(() =>
+      expect(apiMocks.setRetentionSettings).toHaveBeenCalledWith({ evidenceKeepDays: 7 })
+    );
+    const saved = await screen.findByTestId('retention-policy-saved');
+    expect(saved).toHaveAttribute('role', 'status');
+    expect(saved).toHaveTextContent('策略已保存，下次清理生效');
+    await waitFor(() =>
+      expect(screen.getByTestId('retention-policy-evidenceKeepDays')).toHaveValue('7')
+    );
+  });
+
+  it('保存策略保留服务端已有的其它 override 键', async () => {
+    apiMocks.getRetentionSettings.mockResolvedValueOnce({
+      ok: true,
+      settings: makePolicySettings({
+        overrides: { keepTasks: 1234, backupKeepUpdater: 2, evidenceKeepDays: 7 },
+        effective: { evidenceKeepDays: 7 }
+      })
+    });
+    apiMocks.setRetentionSettings.mockResolvedValueOnce({
+      ok: true,
+      settings: makePolicySettings({
+        overrides: { keepTasks: 1234, backupKeepUpdater: 2, evidenceKeepDays: 5 },
+        effective: { evidenceKeepDays: 5 }
+      })
+    });
+    renderPanel();
+    await screen.findByTestId('data-governance-total');
+    fireEvent.click(screen.getByTestId('data-governance-policy-open'));
+    const input = await screen.findByTestId('retention-policy-evidenceKeepDays');
+    await waitFor(() => expect(input).toHaveValue('7'));
+
+    fireEvent.change(input, { target: { value: '5' } });
+    fireEvent.click(screen.getByTestId('retention-policy-save'));
+    await waitFor(() =>
+      expect(apiMocks.setRetentionSettings).toHaveBeenCalledWith({
+        keepTasks: 1234,
+        backupKeepUpdater: 2,
+        evidenceKeepDays: 5
+      })
+    );
+  });
+
+  it('清空数字输入视为使用默认并移除该覆盖项', async () => {
+    apiMocks.getRetentionSettings.mockResolvedValueOnce({
+      ok: true,
+      settings: makePolicySettings({
+        overrides: { evidenceKeepDays: 7 },
+        effective: { evidenceKeepDays: 7 }
+      })
+    });
+    renderPanel();
+    await screen.findByTestId('data-governance-total');
+    fireEvent.click(screen.getByTestId('data-governance-policy-open'));
+    const input = await screen.findByTestId('retention-policy-evidenceKeepDays');
+    await waitFor(() => expect(input).toHaveValue('7'));
+
+    fireEvent.change(input, { target: { value: '' } });
+    fireEvent.click(screen.getByTestId('retention-policy-save'));
+    await waitFor(() => expect(apiMocks.setRetentionSettings).toHaveBeenCalledWith({}));
+  });
+
+  it('恢复默认提交空覆盖并刷新表单与提示', async () => {
+    apiMocks.getRetentionSettings.mockResolvedValueOnce({
+      ok: true,
+      settings: makePolicySettings({
+        overrides: { evidenceKeepDays: 7 },
+        effective: { evidenceKeepDays: 7 }
+      })
+    });
+    apiMocks.setRetentionSettings.mockResolvedValueOnce({
+      ok: true,
+      settings: makePolicySettings()
+    });
+    renderPanel();
+    await screen.findByTestId('data-governance-total');
+    fireEvent.click(screen.getByTestId('data-governance-policy-open'));
+    const input = await screen.findByTestId('retention-policy-evidenceKeepDays');
+    await waitFor(() => expect(input).toHaveValue('7'));
+
+    const reset = screen.getByTestId('retention-policy-reset');
+    expect(reset).toHaveTextContent('恢复默认');
+    fireEvent.click(reset);
+    await waitFor(() => expect(apiMocks.setRetentionSettings).toHaveBeenCalledWith({}));
+    await waitFor(() =>
+      expect(screen.getByTestId('retention-policy-evidenceKeepDays')).toHaveValue('14')
+    );
+    expect(await screen.findByTestId('retention-policy-saved')).toHaveTextContent(
+      '策略已保存，下次清理生效'
+    );
+  });
+
+  it('策略前端校验失败时不发请求并提示不合法', async () => {
+    renderPanel();
+    await screen.findByTestId('data-governance-total');
+    fireEvent.click(screen.getByTestId('data-governance-policy-open'));
+    const input = await screen.findByTestId('retention-policy-evidenceKeepDays');
+
+    for (const raw of ['abc', '1.5', '3651']) {
+      fireEvent.change(input, { target: { value: raw } });
+      fireEvent.click(screen.getByTestId('retention-policy-save'));
+      const error = await screen.findByTestId('retention-policy-error');
+      expect(error).toHaveAttribute('role', 'alert');
+      expect(error).toHaveTextContent('不合法');
+      expect(apiMocks.setRetentionSettings).not.toHaveBeenCalled();
+    }
+  });
+
+  it('策略保存失败显示错误提示', async () => {
+    apiMocks.setRetentionSettings.mockRejectedValueOnce(new Error('save down'));
+    renderPanel();
+    await screen.findByTestId('data-governance-total');
+    fireEvent.click(screen.getByTestId('data-governance-policy-open'));
+    const input = await screen.findByTestId('retention-policy-evidenceKeepDays');
+    fireEvent.change(input, { target: { value: '7' } });
+    fireEvent.click(screen.getByTestId('retention-policy-save'));
+    const error = await screen.findByTestId('retention-policy-error');
+    expect(error).toHaveAttribute('role', 'alert');
+    expect(error).toHaveTextContent('保存失败，请重试');
+    expect(screen.queryByTestId('retention-policy-saved')).not.toBeInTheDocument();
+  });
+
+  it('恢复默认失败显示错误提示', async () => {
+    apiMocks.setRetentionSettings.mockRejectedValueOnce(new Error('reset down'));
+    renderPanel();
+    await screen.findByTestId('data-governance-total');
+    fireEvent.click(screen.getByTestId('data-governance-policy-open'));
+    await screen.findByTestId('retention-policy-reset');
+    fireEvent.click(screen.getByTestId('retention-policy-reset'));
+    const error = await screen.findByTestId('retention-policy-error');
+    expect(error).toHaveAttribute('role', 'alert');
+    expect(error).toHaveTextContent('保存失败，请重试');
+  });
+
+  it('策略保存进行中按钮禁用并暴露 aria-busy', async () => {
+    const pendingSave = deferred<unknown>();
+    apiMocks.setRetentionSettings.mockReturnValueOnce(pendingSave.promise);
+    renderPanel();
+    await screen.findByTestId('data-governance-total');
+    fireEvent.click(screen.getByTestId('data-governance-policy-open'));
+    const input = await screen.findByTestId('retention-policy-evidenceKeepDays');
+    fireEvent.change(input, { target: { value: '7' } });
+
+    const save = screen.getByTestId('retention-policy-save');
+    const reset = screen.getByTestId('retention-policy-reset');
+    fireEvent.click(save);
+    expect(save).toBeDisabled();
+    expect(save).toHaveAttribute('aria-busy', 'true');
+    expect(reset).toBeDisabled();
+
+    await act(async () => {
+      pendingSave.resolve({
+        ok: true,
+        settings: makePolicySettings({ overrides: { evidenceKeepDays: 7 } })
+      });
+      await pendingSave.promise;
+    });
+    await waitFor(() => expect(save).toBeEnabled());
+    expect(save).not.toHaveAttribute('aria-busy');
+  });
+
+  it('留存策略加载失败只影响策略区，不阻塞快照与清理', async () => {
+    apiMocks.getRetentionSettings.mockRejectedValueOnce(new Error('settings down'));
+    renderPanel();
+
+    const error = await screen.findByTestId('data-governance-policy-error');
+    expect(error).toHaveAttribute('role', 'alert');
+    expect(error).toHaveTextContent('留存策略加载失败');
+    expect(await screen.findByTestId('data-governance-total')).toHaveTextContent(
+      '2.5 KB · 5 个文件'
+    );
+    expect(screen.getByTestId('data-governance-worktrees')).toBeInTheDocument();
+    expect(screen.queryByTestId('data-governance-error')).not.toBeInTheDocument();
+    expect(screen.getAllByTestId('health-check-item')).toHaveLength(6);
+
+    fireEvent.click(screen.getByTestId('data-governance-preview'));
+    await waitFor(() => expect(apiMocks.runRetention).toHaveBeenCalledWith({ dryRun: true }));
+    expect(screen.queryByTestId('data-governance-error')).not.toBeInTheDocument();
   });
 });

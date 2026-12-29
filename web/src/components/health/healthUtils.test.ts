@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { formatTime } from '../../utils/format';
+import type { RetentionPolicySettings } from '../../api/types';
 import {
+  buildRetentionOverrides,
   checkDisplayName,
   checkStatusLabel,
   countHealthSection,
@@ -11,8 +13,11 @@ import {
   formatHealthDetails,
   hasHealthDetails,
   normalizeHealthReport,
+  normalizeRetentionPolicySettings,
   overallLabel,
   overallStatus,
+  resolveRetentionPolicyBounds,
+  retentionPolicyFormFromSettings,
   sectionOverallStatus,
   sectionTitle,
   summarizeGovernanceReport,
@@ -302,5 +307,260 @@ describe('healthUtils', () => {
     );
 
     expect(summarizeGovernanceReport(null)).toBe('');
+  });
+
+  it('summarizeGovernanceReport 存在证据字段时追加证据文案，缺失时保持旧文案', () => {
+    expect(
+      summarizeGovernanceReport({
+        ok: true,
+        dryRun: true,
+        governanceWouldFreeBytes: 2048,
+        archivesWouldPrune: 2,
+        backupsWouldPrune: 1,
+        bridgeStatesWouldPrune: 3,
+        evidenceWouldPrune: 7,
+        logsWouldArchive: 4,
+        logsRotated: 5,
+        errors: []
+      })
+    ).toBe(
+      '预览：可释放 2 KB（归档 2、备份 1、桥状态 3）；日志将归档 4 个 / 轮转 5 个；证据将清理 7 行'
+    );
+
+    expect(
+      summarizeGovernanceReport({
+        ok: true,
+        dryRun: false,
+        governanceFreedBytes: 1024,
+        archivesPruned: 1,
+        backupsPruned: 1,
+        bridgeStatesPruned: 1,
+        databasesVacuumed: 1,
+        databaseBytesBefore: 4096,
+        databaseBytesAfter: 2048,
+        evidencePruned: 5,
+        logsArchived: 2,
+        logsRotated: 3,
+        errors: []
+      })
+    ).toBe(
+      '已释放 1 KB（归档 1、备份 1、桥状态 1、数据库 VACUUM 1：4 KB → 2 KB）；日志归档 2 个、轮转 3 个、证据清理 5 行'
+    );
+
+    expect(
+      summarizeGovernanceReport({
+        ok: true,
+        dryRun: true,
+        governanceWouldFreeBytes: 2048,
+        archivesWouldPrune: 2,
+        backupsWouldPrune: 1,
+        bridgeStatesWouldPrune: 3,
+        evidenceWouldPrune: 0,
+        logsWouldArchive: 4,
+        logsRotated: 5,
+        errors: []
+      })
+    ).toBe('预览：可释放 2 KB（归档 2、备份 1、桥状态 3）；日志将归档 4 个 / 轮转 5 个');
+
+    expect(
+      summarizeGovernanceReport({
+        dryRun: true,
+        governance: {
+          wouldFreeBytes: 4096,
+          archives: { wouldDelete: 1 },
+          backups: { wouldDelete: 2 },
+          bridgeStates: { wouldDelete: 3 },
+          evidence: { wouldDelete: 3 },
+          errors: []
+        },
+        logsWouldArchive: 0,
+        logsRotated: 1,
+        errors: []
+      })
+    ).toBe(
+      '预览：可释放 4 KB（归档 1、备份 2、桥状态 3）；日志将归档 0 个 / 轮转 1 个；证据将清理 3 行'
+    );
+
+    expect(
+      summarizeGovernanceReport({
+        dryRun: false,
+        governance: {
+          freedBytes: 1024,
+          archives: { deleted: 1 },
+          backups: { deleted: 1 },
+          bridgeStates: { deleted: 1 },
+          evidence: { deleted: 4 },
+          databases: { vacuumed: 1, bytesBefore: 4096, bytesAfter: 2048 },
+          errors: []
+        },
+        logsArchived: 2,
+        logsRotated: 3,
+        errors: []
+      })
+    ).toContain('证据清理 4 行');
+  });
+
+  describe('留存策略设置辅助', () => {
+    const policyDefaults: Record<string, number | boolean> = {
+      keepRuns: 80,
+      keepTasks: 2000,
+      logKeepFiles: 120,
+      logArchiveDays: 14,
+      archiveKeepCount: 20,
+      archiveMaxAgeDays: 60,
+      backupKeepUpdater: 1,
+      backupMaxAgeDays: 14,
+      bridgeStateMaxAgeDays: 7,
+      evidenceKeepDays: 14,
+      vacuumDatabases: true
+    };
+
+    const policyBounds: Record<string, [number, number]> = {
+      keepRuns: [1, 10000],
+      logKeepFiles: [1, 5000],
+      logArchiveDays: [1, 3650],
+      archiveKeepCount: [1, 500],
+      archiveMaxAgeDays: [1, 3650],
+      backupMaxAgeDays: [1, 3650],
+      bridgeStateMaxAgeDays: [1, 365],
+      evidenceKeepDays: [1, 3650]
+    };
+
+    function makeSettings(
+      overrides: Record<string, number | boolean> = {}
+    ): RetentionPolicySettings {
+      return {
+        overrides,
+        effective: { ...policyDefaults, ...overrides },
+        defaults: { ...policyDefaults },
+        bounds: { ...policyBounds },
+        settingsPath: 'data-retention-settings.json'
+      };
+    }
+
+    it('normalizeRetentionPolicySettings 解析响应并缺省补齐 bounds', () => {
+      const normalized = normalizeRetentionPolicySettings({
+        ok: true,
+        settings: {
+          overrides: { evidenceKeepDays: 7 },
+          effective: { ...policyDefaults, evidenceKeepDays: 7 },
+          defaults: policyDefaults,
+          bounds: { evidenceKeepDays: [1, 30] },
+          settingsPath: 'data-retention-settings.json'
+        }
+      });
+      expect(normalized).not.toBeNull();
+      expect(normalized?.overrides).toEqual({ evidenceKeepDays: 7 });
+      expect(normalized?.bounds.evidenceKeepDays).toEqual([1, 30]);
+      expect(normalized?.bounds.archiveKeepCount).toEqual([1, 500]);
+      expect(normalized?.settingsPath).toBe('data-retention-settings.json');
+
+      expect(normalizeRetentionPolicySettings({ ok: false })).toBeNull();
+      expect(normalizeRetentionPolicySettings(null)).toBeNull();
+      expect(normalizeRetentionPolicySettings({ ok: true })).toBeNull();
+      expect(resolveRetentionPolicyBounds({ keepRuns: ['bad', 10] }).keepRuns).toEqual([0, 10000]);
+    });
+
+    it('retentionPolicyFormFromSettings 回填 effective 值并在缺失时回退 defaults', () => {
+      const form = retentionPolicyFormFromSettings({
+        overrides: {},
+        effective: { evidenceKeepDays: 7, vacuumDatabases: false },
+        defaults: policyDefaults,
+        bounds: policyBounds
+      });
+      expect(form.values.evidenceKeepDays).toBe('7');
+      expect(form.values.keepRuns).toBe('80');
+      expect(form.values.archiveKeepCount).toBe('20');
+      expect(form.vacuumDatabases).toBe(false);
+
+      const fallback = retentionPolicyFormFromSettings({
+        overrides: {},
+        effective: {},
+        defaults: policyDefaults,
+        bounds: policyBounds
+      });
+      expect(fallback.values.evidenceKeepDays).toBe('14');
+      expect(fallback.vacuumDatabases).toBe(true);
+    });
+
+    it('buildRetentionOverrides 只提交差异并移除与默认值相等的键', () => {
+      const settings = makeSettings();
+      const form = retentionPolicyFormFromSettings(settings);
+      form.values.evidenceKeepDays = '7';
+      expect(buildRetentionOverrides(settings, form)).toEqual({
+        ok: true,
+        overrides: { evidenceKeepDays: 7 }
+      });
+
+      const overridden = makeSettings({ evidenceKeepDays: 7 });
+      const unchanged = retentionPolicyFormFromSettings(overridden);
+      expect(buildRetentionOverrides(overridden, unchanged)).toEqual({
+        ok: true,
+        overrides: { evidenceKeepDays: 7 }
+      });
+
+      const backToDefault = retentionPolicyFormFromSettings(overridden);
+      backToDefault.values.evidenceKeepDays = '14';
+      expect(buildRetentionOverrides(overridden, backToDefault)).toEqual({
+        ok: true,
+        overrides: {}
+      });
+
+      const cleared = retentionPolicyFormFromSettings(overridden);
+      cleared.values.evidenceKeepDays = '';
+      expect(buildRetentionOverrides(overridden, cleared)).toEqual({ ok: true, overrides: {} });
+    });
+
+    it('buildRetentionOverrides 保留服务端其它 override 键并处理 VACUUM 布尔项', () => {
+      const settings = makeSettings({
+        keepTasks: 1234,
+        backupKeepUpdater: 2,
+        evidenceKeepDays: 7
+      });
+      const form = retentionPolicyFormFromSettings(settings);
+      form.values.evidenceKeepDays = '5';
+      form.vacuumDatabases = false;
+      expect(buildRetentionOverrides(settings, form)).toEqual({
+        ok: true,
+        overrides: {
+          keepTasks: 1234,
+          backupKeepUpdater: 2,
+          evidenceKeepDays: 5,
+          vacuumDatabases: false
+        }
+      });
+
+      form.vacuumDatabases = true;
+      expect(buildRetentionOverrides(settings, form)).toEqual({
+        ok: true,
+        overrides: { keepTasks: 1234, backupKeepUpdater: 2, evidenceKeepDays: 5 }
+      });
+    });
+
+    it('buildRetentionOverrides 校验非整数与越界并返回含「不合法」的错误', () => {
+      const settings = makeSettings();
+      for (const raw of ['abc', '1.5', '0', '3651', '-1']) {
+        const form = retentionPolicyFormFromSettings(settings);
+        form.values.evidenceKeepDays = raw;
+        const result = buildRetentionOverrides(settings, form);
+        expect(result.ok).toBe(false);
+        expect(result.error).toContain('不合法');
+      }
+
+      const tightBounds = makeSettings();
+      tightBounds.bounds = { ...policyBounds, evidenceKeepDays: [1, 30] };
+      const validForm = retentionPolicyFormFromSettings(tightBounds);
+      validForm.values.evidenceKeepDays = '30';
+      expect(buildRetentionOverrides(tightBounds, validForm)).toEqual({
+        ok: true,
+        overrides: { evidenceKeepDays: 30 }
+      });
+      validForm.values.evidenceKeepDays = '31';
+      expect(buildRetentionOverrides(tightBounds, validForm).ok).toBe(false);
+
+      const hugeForm = retentionPolicyFormFromSettings(settings);
+      hugeForm.values.keepRuns = '10001';
+      expect(buildRetentionOverrides(settings, hugeForm).ok).toBe(false);
+    });
   });
 });

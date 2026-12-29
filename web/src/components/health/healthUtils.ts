@@ -1,5 +1,5 @@
 import { formatTime } from '../../utils/format';
-import type { RetentionRunReport } from '../../api/types';
+import type { RetentionPolicySettings, RetentionRunReport } from '../../api/types';
 
 export type HealthCheckStatus = 'ok' | 'warn' | 'error' | 'skip';
 
@@ -518,6 +518,203 @@ export function formatBytes(value: unknown): string {
   return `${text} ${BYTE_UNITS[unitIndex]}`;
 }
 
+export interface RetentionPolicyFieldDefinition {
+  key: string;
+  label: string;
+  testId: string;
+}
+
+export const RETENTION_POLICY_NUMERIC_FIELDS: ReadonlyArray<RetentionPolicyFieldDefinition> = [
+  { key: 'keepRuns', label: '编排运行保留数', testId: 'retention-policy-keepRuns' },
+  { key: 'logKeepFiles', label: '日志保留文件数', testId: 'retention-policy-logKeepFiles' },
+  { key: 'logArchiveDays', label: '日志归档天数', testId: 'retention-policy-logArchiveDays' },
+  { key: 'archiveKeepCount', label: '归档保留个数', testId: 'retention-policy-archiveKeepCount' },
+  { key: 'archiveMaxAgeDays', label: '归档最大天数', testId: 'retention-policy-archiveMaxAgeDays' },
+  { key: 'backupMaxAgeDays', label: '备份最大天数', testId: 'retention-policy-backupMaxAgeDays' },
+  {
+    key: 'bridgeStateMaxAgeDays',
+    label: '桥临时状态最大天数',
+    testId: 'retention-policy-bridgeStateMaxAgeDays'
+  },
+  {
+    key: 'evidenceKeepDays',
+    label: '运行证据保留天数',
+    testId: 'retention-policy-evidenceKeepDays'
+  }
+];
+
+export const RETENTION_POLICY_VACUUM_KEY = 'vacuumDatabases';
+export const RETENTION_POLICY_VACUUM_TEST_ID = 'retention-policy-vacuumDatabases';
+
+export const RETENTION_POLICY_FALLBACK_BOUNDS: Record<string, [number, number]> = {
+  keepRuns: [0, 10000],
+  logKeepFiles: [0, 10000],
+  logArchiveDays: [0, 3650],
+  archiveKeepCount: [1, 500],
+  archiveMaxAgeDays: [1, 3650],
+  backupMaxAgeDays: [1, 3650],
+  bridgeStateMaxAgeDays: [1, 365],
+  evidenceKeepDays: [1, 3650]
+};
+
+export interface RetentionPolicyFormInput {
+  values: Record<string, string>;
+  vacuumDatabases: boolean;
+}
+
+function sanitizePolicyMap(value: unknown): Record<string, number | boolean> {
+  const row = asRecord(value);
+  const out: Record<string, number | boolean> = {};
+  if (!row) return out;
+  for (const [key, entry] of Object.entries(row)) {
+    if (typeof entry === 'boolean') {
+      out[key] = entry;
+    } else if (typeof entry === 'number' && Number.isFinite(entry)) {
+      out[key] = entry;
+    }
+  }
+  return out;
+}
+
+export function resolveRetentionPolicyBounds(raw: unknown): Record<string, [number, number]> {
+  const out: Record<string, [number, number]> = { ...RETENTION_POLICY_FALLBACK_BOUNDS };
+  const row = asRecord(raw);
+  if (!row) return out;
+  for (const [key, entry] of Object.entries(row)) {
+    if (!Array.isArray(entry) || entry.length < 2) continue;
+    const min = entry[0];
+    const max = entry[1];
+    if (
+      typeof min === 'number' &&
+      Number.isFinite(min) &&
+      typeof max === 'number' &&
+      Number.isFinite(max) &&
+      min <= max
+    ) {
+      out[key] = [min, max];
+    }
+  }
+  return out;
+}
+
+export function normalizeRetentionPolicySettings(payload: unknown): RetentionPolicySettings | null {
+  const root = asRecord(payload);
+  if (!root) return null;
+  if (root.ok === false) return null;
+  const source = asRecord(root.settings) ?? root;
+  if (!hasOwn(source, 'overrides') && !hasOwn(source, 'effective') && !hasOwn(source, 'defaults')) {
+    return null;
+  }
+  const overrides = sanitizePolicyMap(source.overrides);
+  const defaults = sanitizePolicyMap(source.defaults);
+  const effective = sanitizePolicyMap(source.effective);
+  const settings: RetentionPolicySettings = {
+    overrides,
+    effective: Object.keys(effective).length > 0 ? effective : { ...defaults },
+    defaults,
+    bounds: resolveRetentionPolicyBounds(source.bounds)
+  };
+  if (typeof source.settingsPath === 'string' && source.settingsPath.trim()) {
+    settings.settingsPath = source.settingsPath;
+  }
+  return settings;
+}
+
+export function retentionPolicyFormFromSettings(
+  settings: RetentionPolicySettings | null | undefined
+): RetentionPolicyFormInput {
+  const effective = asRecord(settings?.effective) ?? {};
+  const defaults = asRecord(settings?.defaults) ?? {};
+  const values: Record<string, string> = {};
+  for (const field of RETENTION_POLICY_NUMERIC_FIELDS) {
+    const rawValue = effective[field.key] ?? defaults[field.key];
+    if (typeof rawValue === 'number' && Number.isFinite(rawValue)) {
+      values[field.key] = String(rawValue);
+    } else if (typeof rawValue === 'string' && rawValue.trim()) {
+      values[field.key] = rawValue.trim();
+    } else {
+      values[field.key] = '';
+    }
+  }
+  const effectiveVacuum = effective[RETENTION_POLICY_VACUUM_KEY];
+  const defaultVacuum = defaults[RETENTION_POLICY_VACUUM_KEY];
+  const vacuumDatabases =
+    typeof effectiveVacuum === 'boolean'
+      ? effectiveVacuum
+      : typeof defaultVacuum === 'boolean'
+        ? defaultVacuum
+        : true;
+  return { values, vacuumDatabases };
+}
+
+function parsePolicyLimit(
+  raw: unknown,
+  bounds: [number, number]
+): { ok: true; value: number | null } | { ok: false } {
+  const text = typeof raw === 'string' ? raw.trim() : typeof raw === 'number' ? String(raw) : '';
+  if (!text) return { ok: true, value: null };
+  if (!/^-?\d+$/.test(text)) return { ok: false };
+  const parsed = Number(text);
+  if (!Number.isFinite(parsed) || !Number.isInteger(parsed)) return { ok: false };
+  if (parsed < bounds[0] || parsed > bounds[1]) return { ok: false };
+  return { ok: true, value: parsed };
+}
+
+export interface RetentionPolicyOverridesResult {
+  ok: boolean;
+  overrides?: Record<string, number | boolean>;
+  error?: string;
+}
+
+export function buildRetentionOverrides(
+  settings: RetentionPolicySettings | null | undefined,
+  form: RetentionPolicyFormInput
+): RetentionPolicyOverridesResult {
+  const defaults = sanitizePolicyMap(settings?.defaults);
+  const bounds = resolveRetentionPolicyBounds(settings?.bounds);
+  const overrides: Record<string, number | boolean> = {
+    ...sanitizePolicyMap(settings?.overrides)
+  };
+
+  for (const field of RETENTION_POLICY_NUMERIC_FIELDS) {
+    if (!hasOwn(form.values, field.key)) continue;
+    const range = bounds[field.key] ?? RETENTION_POLICY_FALLBACK_BOUNDS[field.key];
+    const parsed = parsePolicyLimit(form.values[field.key], range);
+    if (!parsed.ok) {
+      return {
+        ok: false,
+        error: `${field.label} 不合法（需为 ${range[0]}–${range[1]} 的整数）`
+      };
+    }
+    if (parsed.value === null) {
+      delete overrides[field.key];
+      continue;
+    }
+    const defaultValue = defaults[field.key];
+    if (
+      typeof defaultValue === 'number' &&
+      Number.isFinite(defaultValue) &&
+      defaultValue === parsed.value
+    ) {
+      delete overrides[field.key];
+    } else {
+      overrides[field.key] = parsed.value;
+    }
+  }
+
+  const defaultVacuum =
+    typeof defaults[RETENTION_POLICY_VACUUM_KEY] === 'boolean'
+      ? (defaults[RETENTION_POLICY_VACUUM_KEY] as boolean)
+      : true;
+  if (form.vacuumDatabases === defaultVacuum) {
+    delete overrides[RETENTION_POLICY_VACUUM_KEY];
+  } else {
+    overrides[RETENTION_POLICY_VACUUM_KEY] = form.vacuumDatabases;
+  }
+
+  return { ok: true, overrides };
+}
+
 function nestedGovernance(report: RetentionRunReport): Record<string, unknown> | null {
   return asRecord(report.governance);
 }
@@ -583,9 +780,18 @@ export function summarizeGovernanceReport(report: RetentionRunReport | null | un
       'bridgeStates',
       'wouldDelete'
     );
+    const evidenceWouldPrune = pickCount(
+      report.evidenceWouldPrune,
+      governance,
+      'evidence',
+      'wouldDelete'
+    );
     const wouldArchive = pickNumber(report.logsWouldArchive);
     const rotated = pickNumber(report.logsRotated);
     text = `预览：可释放 ${formatBytes(bytes)}（归档 ${archives}、备份 ${backups}、桥状态 ${bridgeStates}）；日志将归档 ${wouldArchive} 个 / 轮转 ${rotated} 个`;
+    if (evidenceWouldPrune > 0) {
+      text += `；证据将清理 ${evidenceWouldPrune} 行`;
+    }
   } else {
     const bytes = pickNumber(report.governanceFreedBytes, governance?.freedBytes);
     const archives = pickCount(report.archivesPruned, governance, 'archives', 'deleted');
@@ -600,9 +806,13 @@ export function summarizeGovernanceReport(report: RetentionRunReport | null | un
     const vacuumed = pickNumber(report.databasesVacuumed, databasesBucket?.vacuumed);
     const before = pickNumber(report.databaseBytesBefore, databasesBucket?.bytesBefore);
     const after = pickNumber(report.databaseBytesAfter, databasesBucket?.bytesAfter);
+    const evidencePruned = pickCount(report.evidencePruned, governance, 'evidence', 'deleted');
     const archived = pickNumber(report.logsArchived);
     const rotated = pickNumber(report.logsRotated);
     text = `已释放 ${formatBytes(bytes)}（归档 ${archives}、备份 ${backups}、桥状态 ${bridgeStates}、数据库 VACUUM ${vacuumed}：${formatBytes(before)} → ${formatBytes(after)}）；日志归档 ${archived} 个、轮转 ${rotated} 个`;
+    if (evidencePruned > 0) {
+      text += `、证据清理 ${evidencePruned} 行`;
+    }
   }
 
   if (errors.length > 0) {

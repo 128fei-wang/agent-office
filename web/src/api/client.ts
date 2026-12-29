@@ -132,6 +132,7 @@ import type {
   AgentSessionContextResponse,
   AgentContextSettings,
   AgentContextSettingsResponse,
+  RetentionPolicySettingsResponse,
   RetentionStorageResponse,
   RetentionRunBody,
   RetentionRunResponse,
@@ -621,6 +622,16 @@ export const api = {
     request<RetentionStorageResponse>('/data/retention/storage', { timeoutMs: 45000 }),
   getRetentionStatus: () =>
     request<RetentionStatusResponse>('/data/retention', { timeoutMs: 15000 }),
+  getRetentionSettings: () =>
+    request<RetentionPolicySettingsResponse>('/data/retention/settings', {
+      timeoutMs: 15000
+    }),
+  setRetentionSettings: (overrides: Record<string, number | boolean>) =>
+    request<RetentionPolicySettingsResponse>('/data/retention/settings', {
+      method: 'POST',
+      body: { overrides },
+      timeoutMs: 15000
+    }),
   runRetention: (body: RetentionRunBody) =>
     request<RetentionRunResponse>('/data/retention/run', {
       method: 'POST',
