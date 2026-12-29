@@ -14,7 +14,7 @@
 ![pnpm](https://img.shields.io/badge/package_manager-pnpm-f69220.svg)
 ![Python](https://img.shields.io/badge/python-3.9%2B-blue.svg)
 ![PRs welcome](https://img.shields.io/badge/PRs-welcome-ff69b4.svg)
-![Version](https://img.shields.io/badge/version-2.27.0-55d6c2.svg)
+![Version](https://img.shields.io/badge/version-2.28.0-55d6c2.svg)
 
 > **See the AI team. Ship the work.**<br>
 > Who's on it · How far · What shipped.
@@ -35,8 +35,9 @@ The default `/` entry is the **React 18 + TypeScript + Vite 6 + pnpm + Zustand**
 
 The traditional zero-build demo pages remain available, including the pixel office, Trace Lab, Mission Control, Workbench and Star Ring. They still serve as legacy entries, bookmarks, compatibility pages and local simulations. The main product, however, requires installing dependencies and building the React workspace as described below; "zero build" is no longer an accurate description of the default entry.
 
-## Recent updates (v1.93 → v2.27.0)
+## Recent updates (v1.93 → v2.28.0)
 
+- **Governance phase 3 · archive & trends (v2.28.0)**: stale pending-approval runs stop growing disk forever — their logs (7-day default) and worktrees (14-day default, excluding node_modules / dist / .git and other generated files) are packed into `archive/*.tar.gz`; originals are removed only after the archive is reopened and verified (git branches are never deleted). The governance panel gains a history curve: throttled snapshots plus a `cleanup` record per changing cleanup (freed bytes, per-category sizes, delta summary and mini trend bars).
 - **Governance phase 2 · controls (v2.27.0)**: the data-governance panel gains editable retention policy settings (run count, logs, archives, backups, bridge state, run-evidence retention days, VACUUM; applied on the next cleanup, resettable); run evidence (old run diffs/outputs) is now part of the storage snapshot and can be pruned (14-day default, pending approvals kept, reclaimed by VACUUM in the same run); when worktrees occupy space, the panel offers preview-then-release using the same safe cleanup as the worktree board.
 - **Data bloat + context governance (v2.26.0)**: System Health gains a Data Governance section — a 12-category storage snapshot (worktrees / logs / archives / backups / sessions / databases / orchestration / bridge state / permission audit, etc.) with preview-then-confirm cleanup (conservative archive, backup and stale bridge-state pruning plus SQLite VACUUM); the main-session context budget is configurable (16K default, 16K–200K, global), with 70% warning / 90% critical thresholds, a usage ledger (turns, input/output tokens, cost, peak/average, last 12 turns), handoff suggestions with a highlighted handoff action at high/critical levels, and a separate handoff-bundle budget.
 - **Trust ladder + forecast (v2.24.0)**: *"Stars record the past; I deduce the future."* Auto-allow grows from one switch into a three-step trust ladder (off / low·medium risk only / everything including high risk) plus timed trust (30 min / 1 hour, countdown, auto-revert to per-request confirmation on expiry); before turning it on, a forecast from the last 7 days of permission audit shows what would be auto-allowed, how many are high risk, and the past average wait; stopping or expiry produces a forecast-vs-actual trust receipt; stale permission entries of exited sessions no longer trigger 503 noise.

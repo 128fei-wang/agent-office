@@ -54,6 +54,7 @@
 | 2026-12-28 | v2.24.0 部署后真实入口走查（5173，用户已手动开启自动允许） | 主会话视图对已退出旧会话历史里残留的未解决权限条目也发起自动 allow，宿主不在 → `POST …/permissions/<id>` 返回 503 控制台噪音（探测 `consoleErrors` 0→1） | 前端自动应答兜底仅对 `status === "waiting_permission"` 的当前会话生效，并加回归测试 | 中 | v2.24.0（主线程修复 `e18aee5`） | 已修复（重新部署后只读走查与 final_sweep 全部 `consoleErrors=0`；最终门禁 3/3） | `wt/func/verify_v2240.cjs`、`wt/v2240-gate6.log` |
 | 2026-12-28 | v2.26.0 数据治理 + 上下文治理独立复验（check-web 第 1–3 次运行） | 前三次分别遇 legacy 工作台 Composer 发送 `waitForResponse` 20s 超时、黄金流程全部断言通过后 teardown `fs.rmSync` `ENOTEMPTY`、既有 Inspector 用例负载偶发（单跑 16/16 通过） | 记录为环境型 flake；第四次 check-web 全绿（132 文件 / 1715 项 + 20 套真实 bridge E2E）；门禁 3/3 一次通过 | 低 | 无代码改动 | 已确认（第 4 次全绿；门禁 3/3） | `wt/v2260-checkweb4.log`、`wt/v2260-gate.log` |
 | 2026-12-29 | v2.27.0 部署后真实入口走查（5173） | 治理快照把本次 2 个 Worker 工作树（367.7 MB）计入「工作树」并显示释放区，但清理接口按设计保留 `waiting_approval`（review 中任务）工作树，预览可释放为 0 | 符合预期：安全清理只释放终态运行；review 中任务的工作树由主线程在合并后手动移除（本次释放 367.7 MB） | 低 | 无代码改动 | 已确认（移除后真实占用回落；只读走查/预览与 final_sweep 全绿 consoleErrors=0） | `wt/func/verify_v2270_readonly.cjs`、`wt/v2270-sweep.log` |
+| 2026-12-29 | v2.28.0 临时 state 复验：清理后历史 cleanup 条目 | 清理释放 8 KB，但前后快照差被无关增长（+50 KB）抵消，历史摘要显示「最近清理释放 0 B」 | `_cleanup_freed_bytes` 取 `max(快照差, 动作级释放之和 bytesSaved+governanceFreedBytes+approvalFreedBytes)` | 中 | v2.28.0（主线程复核修复 `5c2a6cb`，+1 回归测试） | 已修复（复验 UI 摘要「最近清理释放 8 KB」；全量 1367 项 OK；门禁 3/3） | `wt/func/harness_v2280_temp.sh`、`wt/v2280-gate2.log` |
 
 ## 开工前预判观察项（重点验证，未发生不记入上表）
 
