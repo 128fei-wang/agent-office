@@ -1,0 +1,58 @@
+{
+  "version": "2.28.0",
+  "sessionId": "ags-6aca9e97759b",
+  "source": "Agent Office workbench /agent-sessions/<id>/workers",
+  "note": "v2.28.0 治理三期：待验收/审批资源自动归档（approvalLogArchiveDays/approvalWorktreeArchiveDays）+ 治理历史曲线（data-governance-history.json、storage history、cleanup 记录）。T2280-1 后端、T2280-2 前端由 Claude Code Worker 并行完成；主线程在各自 worktree 复核并提交 ao/cr-* 分支，再在独立 worktree（feature/v2.28.0-approval-archive-history，基于 v2.27.0 tag 89d5f76）手动 merge。",
+  "workers": [
+    {
+      "title": "T2280-1 · 后端审批归档与治理历史",
+      "dispatchId": "disp-73d76d450ab8",
+      "runId": "run-98c5cba2a30e",
+      "taskId": "otask-0a3a510614d3",
+      "status": "completed",
+      "taskStatus": "review",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-04f024c8d3",
+      "baseBranch": "feature/v2.28.0-approval-archive-history",
+      "diffStat": "6 files changed, +2211 -3",
+      "changedFiles": [
+        "data_governance.py",
+        "retention.py",
+        "retention_service.py",
+        "tests/test_data_governance.py",
+        "tests/test_retention.py",
+        "tests/test_retention_service.py"
+      ],
+      "error": "",
+      "createdAt": "2026-12-29T04:22:31Z",
+      "endedAt": "2026-12-29T04:37:27Z",
+      "elapsedMs": 896000
+    },
+    {
+      "title": "T2280-2 · 前端策略新增与历史曲线",
+      "dispatchId": "disp-648c559c3ebf",
+      "runId": "run-35e4ec6f9763",
+      "taskId": "otask-0595eeb51909",
+      "status": "completed",
+      "taskStatus": "review",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-18889015e9",
+      "baseBranch": "feature/v2.28.0-approval-archive-history",
+      "diffStat": "6 files changed, +677 -8",
+      "changedFiles": [
+        "web/src/api/types.ts",
+        "web/src/components/health/HealthPanel.test.tsx",
+        "web/src/components/health/HealthPanel.tsx",
+        "web/src/components/health/health.css",
+        "web/src/components/health/healthUtils.test.ts",
+        "web/src/components/health/healthUtils.ts"
+      ],
+      "error": "",
+      "createdAt": "2026-12-29T04:22:34Z",
+      "endedAt": "2026-12-29T04:25:15Z",
+      "elapsedMs": 161000
+    }
+  ]
+}

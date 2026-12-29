@@ -715,10 +715,10 @@ bash scripts/deep-check.sh
 
 ## 2.28.0（2026-12-29）
 
-最近一次本机结果（2026-12-29，2.28.0）：Python 全量待回填；前端待回填；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在干净 worktree 执行。
+最近一次本机结果（2026-12-29，2.28.0）：Python 全量 1367 项 OK；前端 132 文件 / 1749 项 Vitest + 20 套真实 bridge E2E 通过、lint OK；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在干净 worktree 执行；主线程复验修复 `5c2a6cb`（cleanup 历史 freedBytes 回退动作级）。
 - 新增（2.28.0，治理三期）：waiting_approval 运行的日志/工作树自动归档（`approvalLogArchiveDays`/`approvalWorktreeArchiveDays`，tar.gz 校验后才删，保留分支）；`data-governance-history.json` 历史曲线 + storage 响应 `history` + run_once cleanup 记录；前端策略表单两字段与历史趋势区；`bridge.py` 未改动。
-- Python 全量（2026-12-29）：待回填。
-- 前端检查（2026-12-29）：待回填。
+- Python 全量（2026-12-29）：`python3 -m unittest discover -s tests` **1367 项 OK（690.215s）**（较 v2.27.0 +31：审批日志/工作树归档、历史曲线、策略新键、修复回归）。
+- 前端检查（2026-12-29）：`bash scripts/check-web.sh` 一次全绿（typecheck、**132 个测试文件 / 1749 项 Vitest**（+11）、lint OK、format:check、build、mock E2E + **20 套真实 bridge E2E**、EXIT=0）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
 - 三轮发布门禁（2026-12-29）：待回填。
 - 部署与真实入口走查（2026-12-29）：待回填。
 - 2.28.0 尚未完成：待回填。

@@ -66,7 +66,7 @@
 - **治理历史**：`data-governance-history.json`（上限 90、0600）；storage 响应 `history` 与快照节流；`run_once` 清理前后快照与 `cleanup` 条目。
 - **前端治理台**：策略表单两个新字段；历史区摘要 + 迷你趋势条 + 空态；报告文案审批归档字段；CSS 仅用 `var(--ao-*)`；保留 v2.27 全部 testid。
 - **工作台作业**：T2280-1、T2280-2 由 Claude Code Worker 并行完成，主线程在独立 worktree 复测并手动 merge。
-- **独立复验（2026-12-29）**：待回填。
+- **独立复验（2026-12-29，干净 worktree）**：`python3 -m unittest discover -s tests` **1367 项 OK（690.215s）**（较 v2.27.0 的 1336 项 +31）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564，work.html 14009 ≤ 14009）；`bash scripts/check-web.sh` 一次全绿（typecheck、**132 个测试文件 / 1749 项 Vitest**（+11）、lint OK、format:check、build、mock E2E + **20 套真实 bridge E2E**、EXIT=0）；Worker 复测：T2280-1 `test_data_governance + test_retention + test_retention_service` 106 项 OK、T2280-2 `health + mainsession` 35 文件 / 474 项 OK；合并后目标后端测试 106 项 OK；主线程复验修复 `5c2a6cb`（`_cleanup_freed_bytes`：快照差被无关增长抵消时回退动作级释放字节，+1 回归测试，107 项 OK）。
 - **发布门禁与部署**：待回填。
 - **尚未完成（如实列出）**：待回填。
 

@@ -8,7 +8,7 @@
 - **治理历史曲线**：新增 `data-governance-history.json`（v1，0600，上限 90 条）；`GET /data/retention/storage` 节流记录 `snapshot` 条目（≥300s 或上次非 snapshot）并在响应返回 `history`（最近 30 条升序）；`run_once`（非 dryRun）在有变化时前后快照对比追加 `cleanup` 条目（`freedBytes`、清理后 `totalBytes/totalFiles`、`categories`）；dryRun 不写历史，历史写失败不影响清理。
 - **前端治理台**：策略表单新增两项（`retention-policy-approvalLogArchiveDays` / `retention-policy-approvalWorktreeArchiveDays`）；新增治理历史区（`data-governance-history-section`：摘要 + 最近 12 条迷你趋势条，cleanup 条目高亮并在 title 标注清理释放；空态）；报告文案追加审批日志/工作树归档数量；`bridge.py` 未改动。
 - **开发作业**：T2280-1、T2280-2 由 Claude Code Worker 并行完成；主线程在独立 worktree 复核并手动 merge。
-- **验证（2.28.0）**：待回填。
+- **验证（2.28.0）**：干净 worktree 独立复验——`python3 -m unittest discover -s tests` **1367 项 OK（690.215s）**（较 v2.27.0 +31）；`bash scripts/check-web.sh` 一次全绿（typecheck、**132 个测试文件 / 1749 项 Vitest**（+11）、lint OK、format:check、build、mock E2E + **20 套真实 bridge E2E**、EXIT=0）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）；主线程复验修复 `5c2a6cb`（清理后总量被无关增长抵消时，历史 `cleanup` 条目的 `freedBytes` 回退为动作级释放之和：状态节省 + 治理释放 + 审批归档释放，含 1 项回归测试）；三轮发布门禁与部署见 `docs/ACCEPTANCE.md` / `docs/GLOBAL_CHECK.md`。
 
 ## [2.27.0] - 2026-12-29
 
